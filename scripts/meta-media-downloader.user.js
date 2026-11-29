@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      6.6.3
+// @version      6.7.0
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -66,6 +66,9 @@
   const thumbnailEntries=new Map();
   const THUMB_ANCHOR='tm-threads-thumbnail-anchor';
   let scrollDiscovery=null;
+  const watchedThreadAnchors=new Set(),pendingThreadAnchors=new Set();
+  const threadCardCache=new WeakMap(),threadEntriesByCard=new WeakMap();
+  let threadObserver=null,fullThreadDiscovery=true;
   let viewerEntry=null, viewerOrigin=null, viewerTimer=null;
   let viewerResizeObserver=null, observedViewerMedia=null;
   const metadataLimit = 64 * 1024 * 1024;
@@ -568,7 +571,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.6.3',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.7.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -906,7 +909,7 @@
     capturePreviewSeen = false;
     if (captureCheckTimer) clearTimeout(captureCheckTimer);
     captureCheckTimer = null;
-    schedule();
+    fullThreadDiscovery=true;schedule();
   }
 
   function checkCopyCapture() {
@@ -1027,6 +1030,7 @@
   }
   function removeThumb(entry){
     entry.group.remove();thumbnailEntries.delete(entry.node);
+    threadEntriesByCard.get(entry.card)?.delete(entry);
     if(entry.owned&&!entry.host.querySelector('.'+THUMB))entry.host.classList.remove(THUMB_ANCHOR);
   }
   function thumbEntryValid(entry,card,identity){
@@ -1037,13 +1041,20 @@
   function attach(anchor,visited){
     if(captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
     if(!nearViewport(anchor,innerHeight*2))return;
-    const identity=identityFrom(anchor.href),card=findCard(anchor,identity);
+    const identity=identityFrom(anchor.href);
+    let cached=threadCardCache.get(anchor),card=cached?.code===identity.code?cached.card:null;
+    if(!card?.isConnected||!card.contains(anchor)||!validCard(card,identity)){
+      card=findCard(anchor,identity);
+      if(card)threadCardCache.set(anchor,{code:identity.code,card});
+    }
     if(!validCard(card,identity)||visited.has(card))return;
     visited.add(card);
     const nodes=threadThumbNodes(card,identity);
     // Clean recycled or replaced nodes before adding a new local button.
-    for(const entry of thumbnailEntries.values()){
-      if(entry.card===card&&(!nodes.includes(entry.node)||!thumbEntryValid(entry,card,identity)))removeThumb(entry);
+    let cardEntries=threadEntriesByCard.get(card);
+    if(!cardEntries){cardEntries=new Set();threadEntriesByCard.set(card,cardEntries);}
+    for(const entry of cardEntries){
+      if(!nodes.includes(entry.node)||!thumbEntryValid(entry,card,identity))removeThumb(entry);
     }
     for(const node of nodes){
       const existing=thumbnailEntries.get(node);
@@ -1063,7 +1074,8 @@
       button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node),true);
       group.appendChild(button);
       host.appendChild(group);
-      thumbnailEntries.set(node,{node,card,identity,group,host,owned});
+      const entry={node,card,identity,group,host,owned};
+      thumbnailEntries.set(node,entry);cardEntries.add(entry);
     }
   }
 
@@ -1350,29 +1362,63 @@
     scheduleViewer();
     // Discover new cards once scrolling settles; local CSS moves existing buttons natively.
     if(scrollDiscovery!==null)clearTimeout(scrollDiscovery);
-    scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;schedule();},180);
+    if(!threadObserver)scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;fullThreadDiscovery=true;schedule();},180);
   }
   function ownThreadNode(node){
     return node?.nodeType===1&&!!node.closest('.'+BTN);
   }
   function relevantThreadMutation(records){
-    return records.some(r=>{
-      if(ownThreadNode(r.target))return false;
-      const nodes=[...r.addedNodes,...r.removedNodes];
-      return nodes.some(n=>n.nodeType===1&&!ownThreadNode(n));
-    });
+    return records.some(r=>!ownThreadNode(r.target)&&
+      [...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!ownThreadNode(n)));
   }
-
+  function watchThreadAnchor(anchor){
+    if(!isTimeLink(anchor)||ownThreadNode(anchor))return;
+    if(!watchedThreadAnchors.has(anchor)){
+      watchedThreadAnchors.add(anchor);threadObserver?.observe(anchor);
+    }
+    if(!threadObserver||nearViewport(anchor,innerHeight*2))pendingThreadAnchors.add(anchor);
+  }
+  function discoverThreadAnchors(root){
+    if(root?.nodeType!==1&&root!==document)return;
+    if(root.matches?.(POST_LINK))watchThreadAnchor(root);
+    for(const anchor of root.querySelectorAll(POST_LINK))watchThreadAnchor(anchor);
+  }
+  function dirtyThreadMedia(node){
+    // Resolve only the nearest post-sized ancestor containing one timestamp.
+    // Existing cached card identities remain validated again before use.
+    for(let p=node?.nodeType===1?node:node?.parentElement,d=0;p&&p!==document.body&&d<12;p=p.parentElement,d++){
+      const links=[...p.querySelectorAll(POST_LINK)].filter(isTimeLink);
+      const codes=new Set(links.map(a=>identityFrom(a.href)?.code));
+      if(codes.size>1)break;
+      if(links.length){for(const a of links){threadCardCache.delete(a);watchThreadAnchor(a);}break;}
+    }
+  }
+  function handleThreadMutations(records){
+    if(!relevantThreadMutation(records))return;
+    for(const r of records){
+      if(ownThreadNode(r.target))continue;
+      const changed=[...r.addedNodes,...r.removedNodes].filter(n=>n.nodeType===1&&!ownThreadNode(n));
+      if(!changed.length)continue;
+      for(const n of r.addedNodes)if(n.nodeType===1&&!ownThreadNode(n))discoverThreadAnchors(n);
+      dirtyThreadMedia(r.target);
+    }
+    schedule();
+  }
   function scan() {
-    scanTimer = null;
-    if (captureMode) return;
+    scanTimer=null;
+    if(captureMode)return;
+    if(fullThreadDiscovery){
+      fullThreadDiscovery=false;discoverThreadAnchors(document);
+    }
+    for(const anchor of watchedThreadAnchors){
+      if(!anchor.isConnected){threadObserver?.unobserve(anchor);watchedThreadAnchors.delete(anchor);pendingThreadAnchors.delete(anchor);}
+    }
     for(const entry of thumbnailEntries.values()){
       if(!entry.node.isConnected||!entry.card.isConnected||!entry.group.isConnected||
-         !entry.host.contains(entry.node)||!entry.card.contains(entry.host)||
-         !nearViewport(entry.card,innerHeight*2))removeThumb(entry);
+         !entry.host.contains(entry.node)||!entry.card.contains(entry.host))removeThumb(entry);
     }
-    const visited=new Set();
-    for(const anchor of document.querySelectorAll(POST_LINK))attach(anchor,visited);
+    const visited=new Set(),pending=[...pendingThreadAnchors];pendingThreadAnchors.clear();
+    for(const anchor of pending)if(anchor.isConnected)attach(anchor,visited);
     if(viewerMayBeOpen())syncViewer();
   }
 
@@ -1381,7 +1427,13 @@
     scanTimer = window.setTimeout(scan, CONFIG.scanDelayMs);
   }
 
-  if (document.body) {
+  if(document.body){
+    if(typeof IntersectionObserver==='function'){
+      threadObserver=new IntersectionObserver(entries=>{
+        for(const e of entries)if(e.isIntersecting)pendingThreadAnchors.add(e.target);
+        if(pendingThreadAnchors.size)schedule();
+      },{rootMargin:'200% 0px'});
+    }
     document.addEventListener('click',e=>{
       if(viewerEntry&&e.target instanceof Element){
         const close=viewerClose(viewerEntry.root);
@@ -1396,18 +1448,16 @@
       if(!ownThreadNode(e.target)&&viewerMayBeOpen())scheduleViewer();
     },true);
     document.addEventListener('loadedmetadata',e=>{
-      if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){scheduleViewer();schedule();}
+      if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){dirtyThreadMedia(e.target);scheduleViewer();schedule();}
     },true);
-    document.addEventListener('resize',e=>{if(e.target?.tagName==='VIDEO'){scheduleViewer();schedule();}},true);
+    document.addEventListener('resize',e=>{if(e.target?.tagName==='VIDEO'){dirtyThreadMedia(e.target);scheduleViewer();schedule();}},true);
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&viewerEntry){removeViewer();viewerOrigin=null;}if(['ArrowLeft','ArrowRight','Escape'].includes(e.key))scheduleViewer();},true);
-    new MutationObserver(records=>{
-      if(relevantThreadMutation(records))schedule();
-    }).observe(document.body,{childList:true,subtree:true});
+    new MutationObserver(handleThreadMutations).observe(document.body,{childList:true,subtree:true});
     document.addEventListener('load', event => {
-      if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)) schedule();
+      if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)){dirtyThreadMedia(event.target);schedule();}
     }, true);
-    window.addEventListener('popstate', schedule);
-    window.addEventListener('resize',()=>{scheduleViewer();schedule();},{passive:true});
+    window.addEventListener('popstate',()=>{fullThreadDiscovery=true;schedule();});
+    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleViewer();schedule();},{passive:true});
     schedule();
   }
 
@@ -2296,8 +2346,7 @@
           .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
       }
       if(!selected){group.hidden=true;return;}
-      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      const media=intersection(igPaintedBounds(selected.node,selected.rect),viewport);
+      const media=igPaintedBounds(selected.node,selected.rect);
       if(media.width<80||media.height<45){group.hidden=true;return;}
       group.hidden=false;
       const w=group.offsetWidth||76,h=group.offsetHeight||36;
@@ -2307,9 +2356,11 @@
       const parent=group.offsetParent||host,box=parent.getBoundingClientRect();
       // Absolute coordinates are relative to the actual containing block,
       // not the article header or the full media wrapper.
-      group.style.right='auto';
-      group.style.left=Math.round(pos.left-box.left-(parent.clientLeft||0)+(parent.scrollLeft||0))+'px';
-      group.style.top=Math.round(pos.top-box.top-(parent.clientTop||0)+(parent.scrollTop||0))+'px';
+      const left=Math.round(pos.left-box.left-(parent.clientLeft||0)+(parent.scrollLeft||0))+'px';
+      const top=Math.round(pos.top-box.top-(parent.clientTop||0)+(parent.scrollTop||0))+'px';
+      if(group.style.right!=='auto')group.style.right='auto';
+      if(group.style.left!==left)group.style.left=left;
+      if(group.style.top!==top)group.style.top=top;
     }
     function positionVideoFallback(video,entry){
       const r=playableRect(video);
@@ -2382,7 +2433,12 @@
     }
     function reconcileVideoFallbacks(){
       fallbackLayoutPending=false;
-      for(const entry of mediaToolbars.values())positionMediaOverlay(entry);
+      for(const entry of mediaToolbars.values()){
+        if(!entry.group.isConnected||!entry.host.isConnected||!entry.scope.isConnected){
+          mediaToolbars.delete(entry.group);entry.group.remove();continue;
+        }
+        if(nearViewport(entry.host,innerHeight*.5))positionMediaOverlay(entry);
+      }
       if(storyIdentity()){
         for(const entry of videoFallbacks.values())entry.group.remove();
         videoFallbacks.clear();
@@ -2454,7 +2510,7 @@
     }
     function scanGridThumbnails(){
       for(const link of document.querySelectorAll('a[href*="/p/"],a[href*="/reel/"],a[href*="/reels/"]')){
-        if(link.closest('article,header,nav,aside,[role="dialog"],[aria-modal="true"]'))continue;
+        if(link.closest('article,header,nav,aside,[role="dialog"],[aria-modal="true"]')||!nearViewport(link,innerHeight))continue;
         const id=igIdentity(link.href);
         if(!id)continue;
         const images=[...link.querySelectorAll('img,video')].filter(n=>{
@@ -2507,6 +2563,7 @@
       const route=igIdentity(location.href);
       if(!route)scanGridThumbnails();
       for(const article of articles){
+        if(!nearViewport(article,innerHeight))continue;
         const id=postIdentity(article);
         const frame=mediaHost(article);
         if(!frame)continue;
@@ -2569,16 +2626,24 @@
       if(!actions)return;
       actions.act(e,e.code==='KeyI'?'open':e.shiftKey||!actions.all?'current':'all');
     });
-    new MutationObserver(scheduleIG).observe(document.body,{childList:true,subtree:true});
+    let igScrollTimer=null;
+    const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS);
+    new MutationObserver(records=>{
+      if(records.some(r=>!ownIG(r.target)&&[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!ownIG(n))))scheduleIG();
+    }).observe(document.body,{childList:true,subtree:true});
     window.addEventListener('popstate',scheduleIG);
     window.addEventListener('resize',scheduleIG,{passive:true});
-    window.addEventListener('scroll',scheduleVideoFallbacks,{passive:true,capture:true});
+    window.addEventListener('scroll',()=>{
+      scheduleVideoFallbacks();
+      if(igScrollTimer!==null)clearTimeout(igScrollTimer);
+      igScrollTimer=setTimeout(()=>{igScrollTimer=null;scheduleIG();},180);
+    },{passive:true,capture:true});
     document.addEventListener('transitionend',scheduleVideoFallbacks,true);
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 6.6.3 Instagram loaded');
+    console.info('[Meta Media Downloader] 6.7.0 Instagram loaded');
   }
 
-  console.info('[Meta Media Downloader] 6.6.3 Threads loaded');
+  console.info('[Meta Media Downloader] 6.7.0 Threads loaded');
 })();
