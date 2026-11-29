@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      6.8.0
+// @version      6.9.0
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -13,6 +13,9 @@
 // @match        https://instagram.com/*
 // @grant        GM_download
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @connect      fbcdn.net
 // @connect      cdninstagram.com
 // @noframes
@@ -71,6 +74,51 @@
   let threadObserver=null,fullThreadDiscovery=true;
   let viewerEntry=null, viewerOrigin=null, viewerTimer=null;
   let viewerResizeObserver=null, observedViewerMedia=null;
+  // Private per-script Tampermonkey settings.
+  const SETTING_DEFAULTS=Object.freeze({metadata:true,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
+  const SETTINGS_KEY='mmd-settings-v1';
+  function normalizeSettings(value){
+    const out={...SETTING_DEFAULTS};
+    if(value&&typeof value==='object')for(const key of Object.keys(out))
+      if(typeof value[key]==='boolean')out[key]=value[key];
+    return Object.freeze(out);
+  }
+  function loadSettings(){
+    try{return normalizeSettings(typeof GM_getValue==='function'?GM_getValue(SETTINGS_KEY,{}):{});}
+    catch(_){return normalizeSettings(null);}
+  }
+  const settings=loadSettings();
+  function registerSettings(){
+    if(typeof GM_registerMenuCommand!=='function'||typeof GM_setValue!=='function')return;
+    const labels={metadata:'內嵌 Metadata',thumbnails:'縮圖下載按鈕',fullMedia:'完整媒體下載按鈕',
+      progress:'下載進度通知',debug:'Debug Mode',hoverOnly:'縮圖滑鼠懸停顯示',largeIcons:'大型下載圖示'};
+    for(const [key,label] of Object.entries(labels)){
+      GM_registerMenuCommand(label+'：'+(settings[key]?'開啟':'關閉'),()=>{
+        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,next);
+        alert(label+' 已'+(next[key]?'開啟':'關閉')+'。重新整理頁面後生效。');
+      });
+    }
+    GM_registerMenuCommand('查看本次診斷紀錄',()=>{
+      const report=runtime.report();alert(report.length?JSON.stringify(report,null,2):'尚無下載診斷紀錄。');
+    });
+    GM_registerMenuCommand('重設預設設定',()=>{
+      GM_setValue(SETTINGS_KEY,{...SETTING_DEFAULTS});alert('已恢復預設設定，重新整理頁面後生效。');
+    });
+  }
+  function applyMediaPreferences(){
+    const root=document.documentElement;
+    if(settings.largeIcons)root.classList.add('mmd-large-icons');
+    if(settings.hoverOnly)root.classList.add('mmd-hover-thumbs');
+    const style=document.createElement('style');
+    style.textContent=[
+      '.mmd-large-icons .tm-threads-v5-download button,.mmd-large-icons .meta-media-ig-tools button{width:36px!important;height:36px!important;min-width:36px!important}',
+      '.mmd-large-icons .tm-threads-v5-download svg,.mmd-large-icons .meta-media-ig-tools svg{width:26px!important;height:26px!important}',
+      '.mmd-large-icons .tm-threads-media-thumb{width:48px!important;height:44px!important}',
+      '@media(hover:hover){.mmd-hover-thumbs .tm-threads-media-thumb,.mmd-hover-thumbs .meta-media-ig-grid-thumb{opacity:0}.mmd-hover-thumbs :hover>.tm-threads-media-thumb,.mmd-hover-thumbs :hover>.meta-media-ig-grid-thumb,.mmd-hover-thumbs .tm-threads-media-thumb:focus-within,.mmd-hover-thumbs .meta-media-ig-grid-thumb:focus-within{opacity:1}}'
+    ].join('');
+    (document.head||root).appendChild(style);
+  }
+
   // Shared runtime: bounded in-memory cache and non-sensitive diagnostics.
   const runtime=(()=>{
     const cache=new Map(),inflight=new Map(),jobs=new Map(),diagnostics=[];
@@ -83,8 +131,9 @@
     async function resolve(key,loader,complete){
       const now=Date.now();
       for(const [k,v] of cache)if(v.until<=now)cache.delete(k);
-      if(cache.has(key))return cache.get(key).value;
-      if(inflight.has(key))return inflight.get(key);
+      if(cache.has(key)){if(settings.debug)log('cache','hit');return cache.get(key).value;}
+      if(inflight.has(key)){if(settings.debug)log('cache','coalesced');return inflight.get(key);}
+      if(settings.debug)log('cache','miss');
       const promise=Promise.resolve().then(loader).then(value=>{
         if(complete(value)){
           if(cache.size>=maxCache)cache.delete(cache.keys().next().value);
@@ -95,7 +144,7 @@
       inflight.set(key,promise);return promise;
     }
     function render(message){
-      if(!document.body||captureMode)return;
+      if(!settings.progress||!document.body||captureMode)return;
       if(!notice){
         notice=document.createElement('div');notice.className='mmd-runtime-notice';
         notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
@@ -138,6 +187,7 @@
   let capturePreviewSeen = false;
   let captureCheckTimer = null;
 
+  registerSettings();applyMediaPreferences();
   if (/^(?:www\.)?instagram\.com$/i.test(location.hostname)) {
     initInstagram();
     return;
@@ -636,7 +686,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.8.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.9.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -745,7 +795,7 @@
   async function saveMedia(file,meta,valid=()=>true){
     const ext=mediaExtension(file.url,file.type);
     // No extra read for formats this version cannot safely rewrite.
-    if(['.jpg','.jpeg','.png','.mp4'].includes(ext)&&metadataHost(file.url)){
+    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)&&metadataHost(file.url)){
       let blob=null,finalExt=ext;
       try{
         const raw=await readMediaForMetadata(file.url);
@@ -765,7 +815,7 @@
     }
     if(!valid())return 'cancelled';
     await downloadOne(file.url,mediaName(file,meta,ext));
-    runtime.log('metadata','original');return 'original';
+    runtime.log('metadata',settings.metadata?'original':'disabled');return 'original';
   }
 
   async function downloadPost(event,card,identity,group,button,mode,viewer=null,thumb=null) {
@@ -1115,7 +1165,7 @@
       entry.card===card&&samePost(entry.identity,identity);
   }
   function attach(anchor,visited){
-    if(captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
+    if(!settings.thumbnails||captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
     if(!nearViewport(anchor,innerHeight*2))return;
     const identity=identityFrom(anchor.href);
     let cached=threadCardCache.get(anchor),card=cached?.code===identity.code?cached.card:null;
@@ -1399,7 +1449,7 @@
     entry.group.style.top=Math.round(pos.top)+'px';
   }
   function syncViewer(){
-    if(captureMode||isCopyPreviewVisible()){removeViewer();return;}
+    if(!settings.fullMedia||captureMode||isCopyPreviewVisible()){removeViewer();return;}
     const candidate=findViewer();
     if(!candidate){
       if(viewerEntry&&viewerRect(viewerEntry.root)&&(viewerEntry.routeBound?viewerRoute(location.href):viewerClose(viewerEntry.root))){
@@ -1426,7 +1476,7 @@
     document.body.appendChild(group);viewerEntry=entry;document.body.classList.add('tm-threads-viewer-open');positionViewer(entry,candidate);
   }
   function viewerMayBeOpen(){
-    return !!(viewerEntry||viewerRoute(location.href)||
+    return settings.fullMedia&&!!(viewerEntry||viewerRoute(location.href)||
       viewerOrigin&&Date.now()-viewerOrigin.at<8000||
       document.querySelector('[role="dialog"],[aria-modal="true"]'));
   }
@@ -2130,7 +2180,8 @@
     }
 
     function controls(scope,key,resolver,owner,options={}){
-      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false}=options;
+      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false}=options;
+      if((thumbnail||key.startsWith('avatar:'))?!settings.thumbnails:!settings.fullMedia)return;
       const mediaOverlay=!floating&&!portal&&!key.startsWith('avatar:');
       // Post buttons belong to the media, never the native header menu.
       const slot=!mediaOverlay&&more?menuInsertion(more,scope):null;
@@ -2143,6 +2194,7 @@
       const group=document.createElement('div');
       group.className=CLASS+(portal?' '+CLASS+'-video-portal':floating?' '+CLASS+'-floating':mediaOverlay?' '+CLASS+'-media-overlay':slot?' '+CLASS+'-header':'');
       group.dataset.metaMediaKey=key;
+      if(thumbnail)group.classList.add('meta-media-ig-grid-thumb');
       const current=document.createElement('button');
       current.type='button';current.dataset.action='current';
       const all=allResolver?document.createElement('button'):null;
@@ -2534,6 +2586,7 @@
         positionStoryToolbar(document.querySelector('.'+CLASS+'-story-inset'));
         return;
       }
+      if(!settings.fullMedia)return;
       for(const [video,entry] of videoFallbacks){
         if(!video.isConnected||!entry.group.isConnected){
           entry.group.remove();videoFallbacks.delete(video);
@@ -2617,7 +2670,7 @@
           const cover=mediaPath(node.tagName==='VIDEO'?node.poster:directURL(node));
           const data=await gridPostData(id);
           return gridCurrent(data,id,cover);
-        },null,{host:link,validate:valid});
+        },null,{host:link,validate:valid,thumbnail:true});
       }
     }
 
@@ -2653,7 +2706,8 @@
       }
       const articles=[...document.querySelectorAll('article')];
       const route=igIdentity(location.href);
-      if(!route)scanGridThumbnails();
+      if(!route&&settings.thumbnails)scanGridThumbnails();
+      if(!settings.fullMedia)return;
       for(const article of articles){
         if(!nearViewport(article,innerHeight))continue;
         const id=postIdentity(article);
@@ -2734,8 +2788,8 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 6.8.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 6.9.0 Instagram loaded');
   }
 
-  console.info('[Meta Media Downloader] 6.8.0 Threads loaded');
+  console.info('[Meta Media Downloader] 6.9.0 Threads loaded');
 })();
