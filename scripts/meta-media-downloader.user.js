@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      6.6.2
+// @version      6.6.3
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -64,8 +64,8 @@
   const MORE_GAP = 8;
   const VIEWER='tm-threads-media-viewer',THUMB='tm-threads-media-thumb';
   const thumbnailEntries=new Map();
-  const THUMB_LAYER='tm-threads-thumbnail-layer';
-  let thumbLayer=null,thumbFrame=null,scrollDiscovery=null;
+  const THUMB_ANCHOR='tm-threads-thumbnail-anchor';
+  let scrollDiscovery=null;
   let viewerEntry=null, viewerOrigin=null, viewerTimer=null;
   let viewerResizeObserver=null, observedViewerMedia=null;
   const metadataLimit = 64 * 1024 * 1024;
@@ -91,8 +91,9 @@
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
     '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;backdrop-filter:blur(8px);pointer-events:auto}',
     '.'+VIEWER+'[hidden]{display:none!important}',
-    '.'+THUMB_LAYER+'{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
-    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:auto;left:0;top:0;z-index:1;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
+    '.'+THUMB_ANCHOR+'{position:relative}',
+    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
+    'body.tm-threads-viewer-open .'+THUMB+'{display:none!important}',
     '.'+THUMB+'[hidden]{display:none!important}',
     '.'+THUMB+' button:hover{background:rgba(255,255,255,.22)}'
   ].join('');
@@ -567,7 +568,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.6.2',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.6.3',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -934,7 +935,9 @@
     // Physical removal, rather than just CSS hiding, prevents inclusion in
     // screenshots even if the renderer ignores external stylesheets.
     document.querySelectorAll('.' + BTN).forEach(button => button.remove());
-    stopViewerObservation();thumbnailEntries.clear();thumbLayer?.remove();thumbLayer=null;viewerEntry=null;viewerOrigin=null;
+    stopViewerObservation();
+    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    viewerEntry=null;viewerOrigin=null;document.body.classList.remove('tm-threads-viewer-open');
     checkCopyCapture();
   }
 
@@ -957,39 +960,23 @@
     const videoCover=type==='image'&&!!tile?.querySelector('svg[aria-label*="Play" i], [aria-label*="Play video" i], [aria-label*="播放影片"], [aria-label*="播放視頻"]');
     return {node,type,url,path:threadsMediaPath(url),poster:threadsMediaPath(node.poster),videoCover};
   }
-  function threadThumbRect(node,card){
-    const full=node.getBoundingClientRect(),st=getComputedStyle(node);
-    if(full.width<100||full.height<90||st.display==='none'||st.visibility==='hidden')return null;
-    let rect=threadsIntersection(full,card.getBoundingClientRect());
-    for(let p=node.parentElement;p&&p!==card;p=p.parentElement){
-      const css=getComputedStyle(p),r=p.getBoundingClientRect();
-      const x=/hidden|clip|auto|scroll/.test(css.overflowX),y=/hidden|clip|auto|scroll/.test(css.overflowY);
-      if(x||y)rect=threadsIntersection(rect,{left:x?r.left:rect.left,right:x?r.right:rect.right,top:y?r.top:rect.top,bottom:y?r.bottom:rect.bottom});
-    }
-    const video=node.tagName==='VIDEO';
-    const painted=paintedMediaRect(full,video?node.videoWidth:node.naturalWidth,video?node.videoHeight:node.naturalHeight,st.objectFit,st.objectPosition);
-    rect=threadsIntersection(rect,painted);
-    return rect.width>=84&&rect.height>=48?rect:null;
-  }
-  // Keep all injected thumbnail controls outside native React post cards.
-  // In particular do not change position, overflow, or sizing of a card.
-  function getThumbLayer(){
-    if(thumbLayer?.isConnected)return thumbLayer;
-    thumbLayer=document.createElement('div');
-    thumbLayer.className=THUMB_LAYER;
-    document.body.appendChild(thumbLayer);return thumbLayer;
-  }
   function nearViewport(node,margin=0){
     const r=node.getBoundingClientRect();
     return r.width>0&&r.height>0&&r.right>0&&r.left<innerWidth&&
       r.bottom> -margin&&r.top<innerHeight+margin;
   }
+  function thumbFullRect(node){
+    const r=node.getBoundingClientRect(),st=getComputedStyle(node);
+    return r.width>=100&&r.height>=90&&st.display!=='none'&&st.visibility!=='hidden'?r:null;
+  }
   function threadThumbNodes(card,identity){
     const candidates=[];
+    // Discover full slide bounds, including horizontally clipped slides.
+    // A partially visible slide must keep its real corner, not acquire a
+    // new corner at the carousel viewport edge.
     for(const node of card.querySelectorAll('img,video')){
-      if(!nearViewport(node,innerHeight*.5)||!belongsToPost(node,identity,card)||
-        /profile picture|avatar|頭像|大頭貼/i.test(node.alt||''))continue;
-      const rect=threadThumbRect(node,card);
+      if(!belongsToPost(node,identity,card)||/profile picture|avatar|頭像|大頭貼/i.test(node.alt||''))continue;
+      const rect=thumbFullRect(node);
       if(rect)candidates.push({node,rect});
     }
     const videos=candidates.filter(x=>x.node.tagName==='VIDEO');
@@ -998,76 +985,85 @@
       return r.width*r.height>=Math.min(x.rect.width*x.rect.height,v.rect.width*v.rect.height)*.75;
     })).map(x=>x.node);
   }
+  function sameThumbBox(a,b){
+    const dx=Math.max(3,a.width*.015),dy=Math.max(3,a.height*.015);
+    return Math.abs(a.left-b.left)<=dx&&Math.abs(a.right-b.right)<=dx&&
+      Math.abs(a.top-b.top)<=dy&&Math.abs(a.bottom-b.bottom)<=dy;
+  }
+  function safeStaticThumbHost(host){
+    // Only a small single-media wrapper can be made relative. Never change
+    // an entire post or a wrapper that positions native overlay controls
+    // against some outside containing block.
+    if(!host.matches('div,span,li,figure')||host.matches('[role="button"],[role="link"]'))return false;
+    for(const child of host.querySelectorAll('*')){
+      if(child.closest('.'+BTN))continue;
+      const style=getComputedStyle(child);
+      if(style.position==='fixed'||style.position==='sticky')return false;
+      if(style.position==='absolute'&&(!child.offsetParent||!host.contains(child.offsetParent)))return false;
+    }
+    return true;
+  }
+  function thumbHost(node,card){
+    const full=thumbFullRect(node);
+    if(!full)return null;
+    let fallback=null;
+    // Do not place buttons in <picture>, <video> or the whole card.
+    // Prefer an already positioned native container of exactly one slide.
+    for(let host=node.parentElement,depth=0;host&&host!==card&&depth<10;host=host.parentElement,depth++){
+      if(!host.matches('div,span,li,figure,a'))continue;
+      if(!sameThumbBox(full,host.getBoundingClientRect()))continue;
+      const other=[...host.querySelectorAll('img,video')].some(n=>{
+        if(n===node)return false;
+        const r=thumbFullRect(n);
+        return r&&!sameThumbBox(full,r);
+      });
+      if(other)continue;
+      const css=getComputedStyle(host);
+      if(css.display==='contents'||css.display==='inline')continue;
+      if(css.position!=='static')return {host,owned:host.classList.contains(THUMB_ANCHOR)};
+      if(!fallback&&safeStaticThumbHost(host))fallback={host,owned:true};
+    }
+    return fallback;
+  }
   function removeThumb(entry){
     entry.group.remove();thumbnailEntries.delete(entry.node);
+    if(entry.owned&&!entry.host.querySelector('.'+THUMB))entry.host.classList.remove(THUMB_ANCHOR);
   }
-  function thumbPosition(entry){
-    const {node,card,group}=entry;
-    if(!node.isConnected||!card.isConnected||!group.isConnected||!card.contains(node))return {remove:true};
-    if(captureMode||viewerEntry||!nearViewport(node))return null;
-    const r=threadThumbRect(node,card);
-    if(!r)return null;
-    const visible=threadsIntersection(r,{left:0,top:0,right:innerWidth,bottom:innerHeight});
-    const w=40,h=36;
-    // Anchor to the original media corner, not to the scrolling viewport.
-    // Hide while that corner is clipped instead of letting it float over text.
-    const pos=viewerToolbarPosition(r,r,w,h);
-    if(r.width<w||r.height<h||pos.left<visible.left||pos.top<visible.top||
-       pos.left+w>visible.right||pos.top+h>visible.bottom)return null;
-    // Respect sticky headers, native menus and other overlays. Ignore only
-    // our own non-layout toolbar when hit-testing the underlying content.
-    const points=[[2,2],[w-2,2],[w/2,h/2],[2,h-2],[w-2,h-2]];
-    if(!points.every(([x,y])=>{
-      const stack=document.elementsFromPoint(pos.left+x,pos.top+y);
-      const top=stack.find(el=>!el.closest('.'+THUMB_LAYER));
-      return !!top&&card.contains(top)&&!top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]');
-    }))return null;
-    return {left:Math.round(pos.left),top:Math.round(pos.top)};
+  function thumbEntryValid(entry,card,identity){
+    return entry?.group.isConnected&&entry.node.isConnected&&entry.host.isConnected&&
+      entry.host.contains(entry.node)&&entry.group.parentElement===entry.host&&
+      entry.card===card&&samePost(entry.identity,identity);
   }
-  function layoutThreadThumbs(){
-    thumbFrame=null;
-    // Read geometry first, then write DOM state. This prevents repeated
-    // forced synchronous layout for each successive thumbnail.
-    const plans=[...thumbnailEntries.values()].map(entry=>({entry,pos:thumbPosition(entry)}));
-    for(const {entry,pos} of plans){
-      if(pos?.remove){removeThumb(entry);continue;}
-      const group=entry.group;
-      if(group.hidden===!!pos)group.hidden=!pos;
-      if(!pos)continue;
-      const transform='translate3d('+pos.left+'px,'+pos.top+'px,0)';
-      if(group.style.transform!==transform)group.style.transform=transform;
-    }
-  }
-  function scheduleThumbLayout(){
-    if(thumbFrame!==null)return;
-    thumbFrame=requestAnimationFrame(layoutThreadThumbs);
-  }
-  function attach(anchor,visited) {
+  function attach(anchor,visited){
     if(captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
-    // A timestamp can be just above a tall visible video. Keep a generous
-    // discovery margin; layout itself only displays fully visible corners.
     if(!nearViewport(anchor,innerHeight*2))return;
     const identity=identityFrom(anchor.href),card=findCard(anchor,identity);
     if(!validCard(card,identity)||visited.has(card))return;
     visited.add(card);
     const nodes=threadThumbNodes(card,identity);
+    // Clean recycled or replaced nodes before adding a new local button.
+    for(const entry of thumbnailEntries.values()){
+      if(entry.card===card&&(!nodes.includes(entry.node)||!thumbEntryValid(entry,card,identity)))removeThumb(entry);
+    }
     for(const node of nodes){
-      const old=thumbnailEntries.get(node);
-      if(old&&old.group.isConnected&&old.card===card&&samePost(old.identity,identity))continue;
-      if(old)removeThumb(old);
-      const group=document.createElement('div');group.className=BTN+' '+THUMB;group.hidden=true;
+      const existing=thumbnailEntries.get(node);
+      if(thumbEntryValid(existing,card,identity))continue;
+      if(existing)removeThumb(existing);
+      const slot=thumbHost(node,card);
+      // If there is no safe one-media containing block, omit the thumbnail
+      // button rather than reintroduce a drifting viewport overlay. The
+      // full media viewer remains available.
+      if(!slot||slot.host.querySelector('.'+THUMB))continue;
+      const {host,owned}=slot;
+      if(owned)host.classList.add(THUMB_ANCHOR);
+      const group=document.createElement('div');group.className=BTN+' '+THUMB;
       group.addEventListener('pointerdown',e=>e.stopPropagation());
       const button=document.createElement('button');button.type='button';button.dataset.action='current';
-      const label='下載此圖片／影片';
-      button.title=label;button.setAttribute('aria-label',label);downloadIcon(button,'current');
+      button.title='下載此圖片／影片';button.setAttribute('aria-label',button.title);downloadIcon(button,'current');
       button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node),true);
       group.appendChild(button);
-      getThumbLayer().appendChild(group);
-      thumbnailEntries.set(node,{node,card,identity,group});
-    }
-    // Only validate and prune this card's entries once per discovery pass.
-    for(const entry of thumbnailEntries.values()){
-      if(entry.card===card&&!nodes.includes(entry.node))removeThumb(entry);
+      host.appendChild(group);
+      thumbnailEntries.set(node,{node,card,identity,group,host,owned});
     }
   }
 
@@ -1243,6 +1239,7 @@
   function removeViewer(){
     stopViewerObservation();
     if(viewerEntry){viewerEntry.group.remove();viewerEntry=null;}
+    document.body.classList.remove('tm-threads-viewer-open');
   }
   // A replaced element can span the viewport while object-fit:contain
   // displays a much smaller image/video inside it. Measure the painted
@@ -1338,7 +1335,7 @@
       button.title=label;button.setAttribute('aria-label',label);downloadIcon(button,mode);
       button.addEventListener('click',e=>downloadPost(e,card,id,group,button,mode,entry),true);group.appendChild(button);
     }
-    document.body.appendChild(group);viewerEntry=entry;positionViewer(entry,candidate);
+    document.body.appendChild(group);viewerEntry=entry;document.body.classList.add('tm-threads-viewer-open');positionViewer(entry,candidate);
   }
   function viewerMayBeOpen(){
     return !!(viewerEntry||viewerRoute(location.href)||
@@ -1347,16 +1344,16 @@
   }
   function scheduleViewer(){
     if(viewerTimer!==null||!viewerMayBeOpen())return;
-    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();scheduleThumbLayout();},90);
+    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();},90);
   }
   function onThreadScroll(){
-    scheduleThumbLayout();scheduleViewer();
-    // Discover new cards once scrolling settles, not on every frame.
+    scheduleViewer();
+    // Discover new cards once scrolling settles; local CSS moves existing buttons natively.
     if(scrollDiscovery!==null)clearTimeout(scrollDiscovery);
     scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;schedule();},180);
   }
   function ownThreadNode(node){
-    return node?.nodeType===1&&!!node.closest('.'+BTN+',.'+THUMB_LAYER);
+    return node?.nodeType===1&&!!node.closest('.'+BTN);
   }
   function relevantThreadMutation(records){
     return records.some(r=>{
@@ -1371,12 +1368,12 @@
     if (captureMode) return;
     for(const entry of thumbnailEntries.values()){
       if(!entry.node.isConnected||!entry.card.isConnected||!entry.group.isConnected||
-         !nearViewport(entry.node,innerHeight))removeThumb(entry);
+         !entry.host.contains(entry.node)||!entry.card.contains(entry.host)||
+         !nearViewport(entry.card,innerHeight*2))removeThumb(entry);
     }
     const visited=new Set();
     for(const anchor of document.querySelectorAll(POST_LINK))attach(anchor,visited);
     if(viewerMayBeOpen())syncViewer();
-    scheduleThumbLayout();
   }
 
   function schedule() {
@@ -1397,12 +1394,11 @@
     document.addEventListener('scroll',onThreadScroll,{passive:true,capture:true});
     document.addEventListener('transitionend',e=>{
       if(!ownThreadNode(e.target)&&viewerMayBeOpen())scheduleViewer();
-      scheduleThumbLayout();
     },true);
     document.addEventListener('loadedmetadata',e=>{
-      if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){scheduleThumbLayout();scheduleViewer();schedule();}
+      if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){scheduleViewer();schedule();}
     },true);
-    document.addEventListener('resize',e=>{if(e.target?.tagName==='VIDEO'){scheduleThumbLayout();scheduleViewer();}},true);
+    document.addEventListener('resize',e=>{if(e.target?.tagName==='VIDEO'){scheduleViewer();schedule();}},true);
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&viewerEntry){removeViewer();viewerOrigin=null;}if(['ArrowLeft','ArrowRight','Escape'].includes(e.key))scheduleViewer();},true);
     new MutationObserver(records=>{
       if(relevantThreadMutation(records))schedule();
@@ -1411,7 +1407,7 @@
       if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)) schedule();
     }, true);
     window.addEventListener('popstate', schedule);
-    window.addEventListener('resize',()=>{scheduleThumbLayout();scheduleViewer();schedule();},{passive:true});
+    window.addEventListener('resize',()=>{scheduleViewer();schedule();},{passive:true});
     schedule();
   }
 
@@ -2581,8 +2577,8 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 6.6.2 Instagram loaded');
+    console.info('[Meta Media Downloader] 6.6.3 Instagram loaded');
   }
 
-  console.info('[Meta Media Downloader] 6.6.2 Threads loaded');
+  console.info('[Meta Media Downloader] 6.6.3 Threads loaded');
 })();
