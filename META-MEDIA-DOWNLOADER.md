@@ -1,4 +1,4 @@
-# Meta Media Downloader 6.4.0
+# Meta Media Downloader 7.0.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -40,3 +40,23 @@ Threads implementation retains its original MIT attribution. Reviewed user-expor
 - Viewer identity comes from the exact /media route, a unique viewer link, or a recent explicit click on media in a single identified post. Current media is sampled at click time in the actual viewer, with viewport/clipping/hit-test checks. No ordinal is invented if exact file matching fails.
 - Copy as image removes feed and viewer controls. Instagram and the 6.3.0 filename/XMP implementations remain intact (version provenance updated). No new permissions.
 - Synthetic identity/route and isolation checks passed. The current browser tab showed the ordinary feed, not the opened viewer; live viewer layout and download verification remain outstanding.
+
+
+## 7.0.0 cumulative optimization release
+
+- 6.7.0: Threads observes timestamps with IntersectionObserver, discovers added subtrees, invalidates cached card associations on native mutations, and indexes entries per card. Native thumbnail-relative CSS is retained. Instagram excludes its own mutations, limits work to near-viewport entries, and anchors regular media controls to local media geometry instead of the browser viewport. Instagram discovery still performs bounded-frequency scans; special viewer/story/fallback positioning remains dynamic.
+- 6.8.0: 30-second, 32-record in-memory cache for complete exact post responses, coalesced requests, per-action job locks, item-count progress notifications, and local stage/status diagnostics. Filenames include the original post ID (or a stable source/path hash when unavailable). The XMP writer supplies Blob parts instead of an additional concatenated full-size array; 64 MiB metadata limit and original-file fallback remain. Filenames are now YYYYMMDD_platform_account_postID_ordinal.ext.
+- 6.9.0: Tampermonkey menu toggles for metadata, thumbnails, full media, progress, debug, thumbnail hover-only display and larger icons. Settings require refresh and are stored in Tampermonkey's private per-script storage. New GM_getValue, GM_setValue and GM_registerMenuCommand grants; no additional network hosts. Diagnostic records are bounded, local, and contain only timestamps and stage/status codes.
+- 7.0.0: five ordered source fragments under src/meta-media-downloader; common runtime/media/metadata helpers and independent site adapters. The generated scripts/meta-media-downloader.user.js remains the sole installable script, without remote dependencies.
+
+### Developer workflow
+
+Edit the source fragments, then regenerate and check:
+
+```sh
+node tools/build-meta-media-downloader.cjs
+node tools/build-meta-media-downloader.cjs --check
+node tests/meta-media-downloader.test.cjs
+```
+
+The generated script was verified to equal the concatenated source fragments, with 32 synthetic regression checks passing in the JavaScript test harness. Live browser acceptance, performance measurements and download interoperability still require verification. No main-branch merge. Stable rollback baseline: 6.6.3 commit 846d028c06fc9c486137204624438685508e3d7f.
