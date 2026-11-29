@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      6.6.1
+// @version      6.6.2
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -64,6 +64,8 @@
   const MORE_GAP = 8;
   const VIEWER='tm-threads-media-viewer',THUMB='tm-threads-media-thumb';
   const thumbnailEntries=new Map();
+  const THUMB_LAYER='tm-threads-thumbnail-layer';
+  let thumbLayer=null,thumbFrame=null,scrollDiscovery=null;
   let viewerEntry=null, viewerOrigin=null, viewerTimer=null;
   let viewerResizeObserver=null, observedViewerMedia=null;
   const metadataLimit = 64 * 1024 * 1024;
@@ -89,7 +91,8 @@
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
     '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;backdrop-filter:blur(8px);pointer-events:auto}',
     '.'+VIEWER+'[hidden]{display:none!important}',
-    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:auto;top:0;z-index:10;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;backdrop-filter:blur(8px);pointer-events:auto}',
+    '.'+THUMB_LAYER+'{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
+    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:auto;left:0;top:0;z-index:1;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
     '.'+THUMB+'[hidden]{display:none!important}',
     '.'+THUMB+' button:hover{background:rgba(255,255,255,.22)}'
   ].join('');
@@ -564,7 +567,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.6.1',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.6.2',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -931,7 +934,7 @@
     // Physical removal, rather than just CSS hiding, prevents inclusion in
     // screenshots even if the renderer ignores external stylesheets.
     document.querySelectorAll('.' + BTN).forEach(button => button.remove());
-    stopViewerObservation();thumbnailEntries.clear();viewerEntry=null;viewerOrigin=null;
+    stopViewerObservation();thumbnailEntries.clear();thumbLayer?.remove();thumbLayer=null;viewerEntry=null;viewerOrigin=null;
     checkCopyCapture();
   }
 
@@ -968,64 +971,103 @@
     rect=threadsIntersection(rect,painted);
     return rect.width>=84&&rect.height>=48?rect:null;
   }
+  // Keep all injected thumbnail controls outside native React post cards.
+  // In particular do not change position, overflow, or sizing of a card.
+  function getThumbLayer(){
+    if(thumbLayer?.isConnected)return thumbLayer;
+    thumbLayer=document.createElement('div');
+    thumbLayer.className=THUMB_LAYER;
+    document.body.appendChild(thumbLayer);return thumbLayer;
+  }
+  function nearViewport(node,margin=0){
+    const r=node.getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.right>0&&r.left<innerWidth&&
+      r.bottom> -margin&&r.top<innerHeight+margin;
+  }
   function threadThumbNodes(card,identity){
-    const nodes=[...card.querySelectorAll('img,video')].filter(node=>
-      belongsToPost(node,identity,card)&&!node.closest('.'+BTN)&&
-      !/profile picture|avatar|頭像|大頭貼/i.test(node.alt||'')&&
-      threadThumbRect(node,card));
-    const videos=nodes.filter(node=>node.tagName==='VIDEO');
-    return nodes.filter(node=>node.tagName==='VIDEO'||!videos.some(v=>{
-      const a=threadThumbRect(node,card),b=threadThumbRect(v,card);
-      if(!a||!b)return false;
-      const r=threadsIntersection(a,b);
-      return r.width*r.height>=Math.min(a.width*a.height,b.width*b.height)*.75;
-    }));
-  }
-  function positionThreadThumb(entry){
-    const {node,card,identity,group}=entry;
-    if(!node.isConnected||!group.isConnected||!validCard(card,identity)||!belongsToPost(node,identity,card)){
-      group.remove();thumbnailEntries.delete(node);return;
+    const candidates=[];
+    for(const node of card.querySelectorAll('img,video')){
+      if(!nearViewport(node,innerHeight*.5)||!belongsToPost(node,identity,card)||
+        /profile picture|avatar|頭像|大頭貼/i.test(node.alt||''))continue;
+      const rect=threadThumbRect(node,card);
+      if(rect)candidates.push({node,rect});
     }
+    const videos=candidates.filter(x=>x.node.tagName==='VIDEO');
+    return candidates.filter(x=>x.node.tagName==='VIDEO'||!videos.some(v=>{
+      const r=threadsIntersection(x.rect,v.rect);
+      return r.width*r.height>=Math.min(x.rect.width*x.rect.height,v.rect.width*v.rect.height)*.75;
+    })).map(x=>x.node);
+  }
+  function removeThumb(entry){
+    entry.group.remove();thumbnailEntries.delete(entry.node);
+  }
+  function thumbPosition(entry){
+    const {node,card,group}=entry;
+    if(!node.isConnected||!card.isConnected||!group.isConnected||!card.contains(node))return {remove:true};
+    if(captureMode||viewerEntry||!nearViewport(node))return null;
     const r=threadThumbRect(node,card);
-    if(!r){group.hidden=true;return;}
-    group.hidden=false;
-    const w=group.offsetWidth||76,h=group.offsetHeight||36;
-    if(r.width<w||r.height<h){group.hidden=true;return;}
+    if(!r)return null;
+    const visible=threadsIntersection(r,{left:0,top:0,right:innerWidth,bottom:innerHeight});
+    const w=40,h=36;
+    // Anchor to the original media corner, not to the scrolling viewport.
+    // Hide while that corner is clipped instead of letting it float over text.
     const pos=viewerToolbarPosition(r,r,w,h);
-    const parent=group.offsetParent||card,base=parent.getBoundingClientRect();
-    group.style.right='auto';
-    group.style.left=Math.round(pos.left-base.left-(parent.clientLeft||0)+(parent.scrollLeft||0))+'px';
-    group.style.top=Math.round(pos.top-base.top-(parent.clientTop||0)+(parent.scrollTop||0))+'px';
+    if(r.width<w||r.height<h||pos.left<visible.left||pos.top<visible.top||
+       pos.left+w>visible.right||pos.top+h>visible.bottom)return null;
+    // Respect sticky headers, native menus and other overlays. Ignore only
+    // our own non-layout toolbar when hit-testing the underlying content.
+    const points=[[2,2],[w-2,2],[w/2,h/2],[2,h-2],[w-2,h-2]];
+    if(!points.every(([x,y])=>{
+      const stack=document.elementsFromPoint(pos.left+x,pos.top+y);
+      const top=stack.find(el=>!el.closest('.'+THUMB_LAYER));
+      return !!top&&card.contains(top)&&!top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]');
+    }))return null;
+    return {left:Math.round(pos.left),top:Math.round(pos.top)};
   }
-  function attach(anchor) {
-    if(captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
-    const identity=identityFrom(anchor.href),card=findCard(anchor,identity);
-    if(!validCard(card,identity))return;
-    const nodes=threadThumbNodes(card,identity);
-    if(getComputedStyle(card).position==='static')card.style.position='relative';
-    for(const entry of thumbnailEntries.values()){
-      if(entry.card===card&&!nodes.includes(entry.node)){
-        entry.group.remove();thumbnailEntries.delete(entry.node);
-      }
+  function layoutThreadThumbs(){
+    thumbFrame=null;
+    // Read geometry first, then write DOM state. This prevents repeated
+    // forced synchronous layout for each successive thumbnail.
+    const plans=[...thumbnailEntries.values()].map(entry=>({entry,pos:thumbPosition(entry)}));
+    for(const {entry,pos} of plans){
+      if(pos?.remove){removeThumb(entry);continue;}
+      const group=entry.group;
+      if(group.hidden===!!pos)group.hidden=!pos;
+      if(!pos)continue;
+      const transform='translate3d('+pos.left+'px,'+pos.top+'px,0)';
+      if(group.style.transform!==transform)group.style.transform=transform;
     }
+  }
+  function scheduleThumbLayout(){
+    if(thumbFrame!==null)return;
+    thumbFrame=requestAnimationFrame(layoutThreadThumbs);
+  }
+  function attach(anchor,visited) {
+    if(captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
+    // A timestamp can be just above a tall visible video. Keep a generous
+    // discovery margin; layout itself only displays fully visible corners.
+    if(!nearViewport(anchor,innerHeight*2))return;
+    const identity=identityFrom(anchor.href),card=findCard(anchor,identity);
+    if(!validCard(card,identity)||visited.has(card))return;
+    visited.add(card);
+    const nodes=threadThumbNodes(card,identity);
     for(const node of nodes){
       const old=thumbnailEntries.get(node);
-      if(old&&old.group.isConnected&&old.card===card&&samePost(old.identity,identity)){
-        positionThreadThumb(old);continue;
-      }
-      if(old){old.group.remove();thumbnailEntries.delete(node);}
-      const group=document.createElement('div');group.className=BTN+' '+THUMB;
+      if(old&&old.group.isConnected&&old.card===card&&samePost(old.identity,identity))continue;
+      if(old)removeThumb(old);
+      const group=document.createElement('div');group.className=BTN+' '+THUMB;group.hidden=true;
       group.addEventListener('pointerdown',e=>e.stopPropagation());
-      for(const mode of ['current']){
-        const button=document.createElement('button');button.type='button';button.dataset.action=mode;
-        const label='下載此圖片／影片';
-        button.title=label;button.setAttribute('aria-label',label);downloadIcon(button,mode);
-        button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,mode,null,node),true);
-        group.appendChild(button);
-      }
-      card.appendChild(group);
-      const entry={node,card,identity,group};thumbnailEntries.set(node,entry);
-      positionThreadThumb(entry);
+      const button=document.createElement('button');button.type='button';button.dataset.action='current';
+      const label='下載此圖片／影片';
+      button.title=label;button.setAttribute('aria-label',label);downloadIcon(button,'current');
+      button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node),true);
+      group.appendChild(button);
+      getThumbLayer().appendChild(group);
+      thumbnailEntries.set(node,{node,card,identity,group});
+    }
+    // Only validate and prune this card's entries once per discovery pass.
+    for(const entry of thumbnailEntries.values()){
+      if(entry.card===card&&!nodes.includes(entry.node))removeThumb(entry);
     }
   }
 
@@ -1298,19 +1340,43 @@
     }
     document.body.appendChild(group);viewerEntry=entry;positionViewer(entry,candidate);
   }
+  function viewerMayBeOpen(){
+    return !!(viewerEntry||viewerRoute(location.href)||
+      viewerOrigin&&Date.now()-viewerOrigin.at<8000||
+      document.querySelector('[role="dialog"],[aria-modal="true"]'));
+  }
   function scheduleViewer(){
-    if(viewerTimer!==null)return;
-    viewerTimer=setTimeout(()=>{viewerTimer=null;if(!captureMode)for(const entry of thumbnailEntries.values())positionThreadThumb(entry);syncViewer();},90);
+    if(viewerTimer!==null||!viewerMayBeOpen())return;
+    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();scheduleThumbLayout();},90);
+  }
+  function onThreadScroll(){
+    scheduleThumbLayout();scheduleViewer();
+    // Discover new cards once scrolling settles, not on every frame.
+    if(scrollDiscovery!==null)clearTimeout(scrollDiscovery);
+    scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;schedule();},180);
+  }
+  function ownThreadNode(node){
+    return node?.nodeType===1&&!!node.closest('.'+BTN+',.'+THUMB_LAYER);
+  }
+  function relevantThreadMutation(records){
+    return records.some(r=>{
+      if(ownThreadNode(r.target))return false;
+      const nodes=[...r.addedNodes,...r.removedNodes];
+      return nodes.some(n=>n.nodeType===1&&!ownThreadNode(n));
+    });
   }
 
   function scan() {
     scanTimer = null;
     if (captureMode) return;
-    for(const entry of thumbnailEntries.values())positionThreadThumb(entry);
-    for (const anchor of document.querySelectorAll(POST_LINK)) {
-      attach(anchor);
+    for(const entry of thumbnailEntries.values()){
+      if(!entry.node.isConnected||!entry.card.isConnected||!entry.group.isConnected||
+         !nearViewport(entry.node,innerHeight))removeThumb(entry);
     }
-    syncViewer();
+    const visited=new Set();
+    for(const anchor of document.querySelectorAll(POST_LINK))attach(anchor,visited);
+    if(viewerMayBeOpen())syncViewer();
+    scheduleThumbLayout();
   }
 
   function schedule() {
@@ -1328,17 +1394,24 @@
       }
       rememberMediaClick(e);
     },true);
-    document.addEventListener('scroll',scheduleViewer,{passive:true,capture:true});
-    document.addEventListener('transitionend',schedule,true);
-    document.addEventListener('loadedmetadata',scheduleViewer,true);
-    document.addEventListener('resize',e=>{if(e.target?.tagName==='VIDEO')scheduleViewer();},true);
+    document.addEventListener('scroll',onThreadScroll,{passive:true,capture:true});
+    document.addEventListener('transitionend',e=>{
+      if(!ownThreadNode(e.target)&&viewerMayBeOpen())scheduleViewer();
+      scheduleThumbLayout();
+    },true);
+    document.addEventListener('loadedmetadata',e=>{
+      if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){scheduleThumbLayout();scheduleViewer();schedule();}
+    },true);
+    document.addEventListener('resize',e=>{if(e.target?.tagName==='VIDEO'){scheduleThumbLayout();scheduleViewer();}},true);
     document.addEventListener('keydown',e=>{if(e.key==='Escape'&&viewerEntry){removeViewer();viewerOrigin=null;}if(['ArrowLeft','ArrowRight','Escape'].includes(e.key))scheduleViewer();},true);
-    new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(records=>{
+      if(relevantThreadMutation(records))schedule();
+    }).observe(document.body,{childList:true,subtree:true});
     document.addEventListener('load', event => {
-      if (event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO') schedule();
+      if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)) schedule();
     }, true);
     window.addEventListener('popstate', schedule);
-    window.addEventListener('resize', schedule, { passive: true });
+    window.addEventListener('resize',()=>{scheduleThumbLayout();scheduleViewer();schedule();},{passive:true});
     schedule();
   }
 
@@ -2508,8 +2581,8 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 6.6.1 Instagram loaded');
+    console.info('[Meta Media Downloader] 6.6.2 Instagram loaded');
   }
 
-  console.info('[Meta Media Downloader] 6.6.1 Threads loaded');
+  console.info('[Meta Media Downloader] 6.6.2 Threads loaded');
 })();
