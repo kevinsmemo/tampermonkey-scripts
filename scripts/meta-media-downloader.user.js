@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      6.7.0
+// @version      6.8.0
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -71,6 +71,66 @@
   let threadObserver=null,fullThreadDiscovery=true;
   let viewerEntry=null, viewerOrigin=null, viewerTimer=null;
   let viewerResizeObserver=null, observedViewerMedia=null;
+  // Shared runtime: bounded in-memory cache and non-sensitive diagnostics.
+  const runtime=(()=>{
+    const cache=new Map(),inflight=new Map(),jobs=new Map(),diagnostics=[];
+    const ttl=30000,maxCache=32,maxLog=60;
+    let notice=null,hideTimer=null;
+    function log(stage,status){
+      diagnostics.push({time:new Date().toISOString(),stage,status});
+      if(diagnostics.length>maxLog)diagnostics.shift();
+    }
+    async function resolve(key,loader,complete){
+      const now=Date.now();
+      for(const [k,v] of cache)if(v.until<=now)cache.delete(k);
+      if(cache.has(key))return cache.get(key).value;
+      if(inflight.has(key))return inflight.get(key);
+      const promise=Promise.resolve().then(loader).then(value=>{
+        if(complete(value)){
+          if(cache.size>=maxCache)cache.delete(cache.keys().next().value);
+          cache.set(key,{value,until:Date.now()+ttl});
+        }
+        return value;
+      }).finally(()=>inflight.delete(key));
+      inflight.set(key,promise);return promise;
+    }
+    function render(message){
+      if(!document.body||captureMode)return;
+      if(!notice){
+        notice=document.createElement('div');notice.className='mmd-runtime-notice';
+        notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
+        Object.assign(notice.style,{position:'fixed',right:'18px',bottom:'18px',zIndex:'2147483000',
+          padding:'10px 14px',borderRadius:'9px',background:'rgba(20,20,20,.92)',color:'#fff',
+          font:'13px system-ui,sans-serif',pointerEvents:'none',maxWidth:'min(360px,80vw)'});
+      }
+      if(!notice.isConnected)document.body.appendChild(notice);
+      if(hideTimer!==null)clearTimeout(hideTimer);
+      notice.textContent=jobs.size>1?message+'（'+jobs.size+' 項工作進行中）':message;
+      if(!jobs.size)hideTimer=setTimeout(()=>{notice?.remove();hideTimer=null;},3500);
+    }
+    function start(key){
+      if(jobs.has(key))return null;
+      const id={key};jobs.set(key,id);log('resolve','started');render('正在解析媒體…');return id;
+    }
+    function progress(id,index,total){if(id&&jobs.get(id.key)===id)render('下載中 '+index+' / '+total);}
+    function finish(id,status,message){
+      if(!id||jobs.get(id.key)!==id)return;
+      jobs.delete(id.key);log('download',status);render(message);
+    }
+    return {resolve,log,start,progress,finish,report:()=>diagnostics.map(x=>({...x}))};
+  })();
+  function completeMediaRecord(data){
+    return !!data?.files?.length&&data.total===data.files.length&&!data.missing&&!data.unavailableVideos&&!data.domOnly;
+  }
+  function stableHash(value){
+    let h=2166136261;
+    for(const c of String(value||''))h=Math.imul(h^c.charCodeAt(0),16777619);
+    return (h>>>0).toString(16).padStart(8,'0');
+  }
+  function downloadJobKey(platform,code,mode,snapshot){
+    return platform+':'+code+':'+mode+(mode==='current'?':'+stableHash(snapshot?.path||snapshot?.poster||snapshot?.url||'unknown'):'');
+  }
+
   const metadataLimit = 64 * 1024 * 1024;
   let scanTimer = null;
   let captureMode = false;
@@ -309,7 +369,11 @@
     return null;
   }
 
-  async function permalinkPostMedia(identity) {
+  function permalinkPostMedia(identity){
+    return runtime.resolve(location.origin+':threads:'+identity.user+':'+identity.code,
+      ()=>fetchPermalinkPostMedia(identity),completeMediaRecord);
+  }
+  async function fetchPermalinkPostMedia(identity) {
     // Same-origin, explicit-click GET. No proxy or third-party downloader.
     try {
       const path = '/@' + encodeURIComponent(identity.user) + '/post/' +
@@ -558,10 +622,11 @@
     // prevents different unknown attachments from sharing a filename.
     let suffix=ordinal;
     if(ordinal==='NA'){
-      let h=2166136261;for(const c of threadsMediaPath(file.url)||'')h=Math.imul(h^c.charCodeAt(0),16777619);
-      suffix+='-'+(h>>>0).toString(16).padStart(8,'0');
+      suffix+='-'+stableHash(threadsMediaPath(file.url));
     }
-    return [twDate(meta.published),meta.platform,clean(meta.account),suffix].join('_')+extension;
+    const postKey=meta.code&&/^[A-Za-z0-9_-]{1,40}$/.test(String(meta.code))?
+      String(meta.code):'m'+stableHash(meta.source||threadsMediaPath(file.url));
+    return [twDate(meta.published),meta.platform,clean(meta.account),postKey,suffix].join('_')+extension;
   }
   function xmlText(v) {
     return String(v??'').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,'')
@@ -571,7 +636,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.7.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'6.8.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -594,7 +659,7 @@
     for(const b of bytes){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}
     return (c^0xffffffff)>>>0;
   }
-  function xmpEmbed(bytes,packet){
+  function xmpEmbed(bytes,packet,partsOnly=false){
     const encoder=new TextEncoder(),payload=encoder.encode(packet),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     if(payload.length>60000||bytes.length<12)return null;
     if(bytes[0]===255&&bytes[1]===216){
@@ -614,7 +679,8 @@
       if(!scan||bytes[bytes.length-2]!==255||bytes[bytes.length-1]!==217)return null;
       const data=joinBytes(encoder.encode('http://ns.adobe.com/xap/1.0/\0'),payload);
       const header=new Uint8Array(4);header.set([255,225]);new DataView(header.buffer).setUint16(2,data.length+2);
-      return {bytes:joinBytes(bytes.subarray(0,insert),header,data,bytes.subarray(insert)),ext:'.jpg',mime:'image/jpeg'};
+      const parts=[bytes.subarray(0,insert),header,data,bytes.subarray(insert)];
+      return {...(partsOnly?{parts}:{bytes:joinBytes(...parts)}),ext:'.jpg',mime:'image/jpeg'};
     }
     if(bytes[0]===137&&ascii(bytes,1,3)==='PNG'&&bytes[4]===13&&bytes[5]===10&&bytes[6]===26&&bytes[7]===10){
       let p=8,insert=-1,hasHeader=false;
@@ -631,7 +697,8 @@
       const chunk=new Uint8Array(data.length+12),dv=new DataView(chunk.buffer);
       dv.setUint32(0,data.length);chunk.set(encoder.encode('iTXt'),4);chunk.set(data,8);
       dv.setUint32(8+data.length,crc32(chunk.subarray(4,8+data.length)));
-      return {bytes:joinBytes(bytes.subarray(0,insert),chunk,bytes.subarray(insert)),ext:'.png',mime:'image/png'};
+      const parts=[bytes.subarray(0,insert),chunk,bytes.subarray(insert)];
+      return {...(partsOnly?{parts}:{bytes:joinBytes(...parts)}),ext:'.png',mime:'image/png'};
     }
     // ISO BMFF MP4: append top-level Adobe XMP UUID, never move mdat/moov.
     // Reject zero-size, extended-size, or malformed boxes and existing UUID
@@ -654,7 +721,8 @@
       if(p!==bytes.length||!moov||!mdat)return null;
       const box=new Uint8Array(24+payload.length);new DataView(box.buffer).setUint32(0,box.length);
       box.set(encoder.encode('uuid'),4);box.set(uuid,8);box.set(payload,24);
-      return {bytes:joinBytes(bytes,box),ext:'.mp4',mime:'video/mp4'};
+      const parts=[bytes,box];
+      return {...(partsOnly?{parts}:{bytes:joinBytes(...parts)}),ext:'.mp4',mime:'video/mp4'};
     }
     return null;
   }
@@ -683,21 +751,21 @@
         const raw=await readMediaForMetadata(file.url);
         if(!valid())return 'cancelled';
         if(raw){
-          const result=xmpEmbed(raw,xmpPacket(meta));
+          const result=xmpEmbed(raw,xmpPacket(meta),true);
           if(result&&((file.type==='video')===(result.mime==='video/mp4'))){
-            blob=new Blob([result.bytes],{type:result.mime});finalExt=result.ext;
+            blob=new Blob(result.parts,{type:result.mime});finalExt=result.ext;
           }
         }
       }catch(_){}
       if(blob&&valid()){
         // A failed Blob save may be an older Tampermonkey build. Retry once
         // via the original proven download path; do not alter original bytes.
-        try{await downloadOne(blob,mediaName(file,meta,finalExt));return 'metadata';}catch(_){}
+        try{await downloadOne(blob,mediaName(file,meta,finalExt));runtime.log('metadata','embedded');return 'metadata';}catch(_){runtime.log('metadata','blob-fallback');}
       }
     }
     if(!valid())return 'cancelled';
     await downloadOne(file.url,mediaName(file,meta,ext));
-    return 'original';
+    runtime.log('metadata','original');return 'original';
   }
 
   async function downloadPost(event,card,identity,group,button,mode,viewer=null,thumb=null) {
@@ -716,8 +784,10 @@
       setTimeout(()=>downloadIcon(button,mode),2200);
       return;
     }
+    const job=runtime.start(downloadJobKey('Threads',identity.code,mode,snapshot));
+    if(!job)return;
     buttons.forEach(b=>b.disabled=true);
-    let failures=0;
+    let failures=0,outcome='cancelled',message='下載已取消';
     try{
       downloadIcon(button,'busy');button.title='解析中…';
       const data=viewer?await viewerData(viewer,snapshot):await mediaInPost(card,identity);
@@ -734,6 +804,7 @@
       }
       const files=mode==='current'?(selected?[selected]:[]):data.result;
       if(!files.length){
+        outcome='resolve-failed';message='無法辨識可下載的媒體';
         downloadIcon(button,'error');
         button.title=data.embedded?'轉貼影片沒有可辨識的直連':
           mode==='current'?'無法安全辨識目前媒體，請播放影片或切換輪播後重試':
@@ -749,19 +820,24 @@
         if(!valid())return;
         const file=files[i];
         button.title='下載 '+(i+1)+'/'+files.length;
+        runtime.progress(job,i+1,files.length);
         try{
           const status=await saveMedia(file,{...common,ordinal:file.position||file.ordinal||
             (data.total===1?1:null)},valid);
+          if(status==='cancelled')return;
           if(status==='original')originalOnly++;
-        }catch(_){failures++;}
+        }catch(_){failures++;runtime.log('save','failed');}
       }
       const partial=mode==='all'&&(data.unavailableVideos||data.partial);
+      outcome=failures?'save-failed':partial?'partial':'done';
+      message=failures?'下載失敗 '+failures+'/'+files.length:partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
       downloadIcon(button,failures||partial?'error':'done');
       button.title=failures?'下載失敗 '+failures+'/'+files.length:
         partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
     }catch(_){
-      downloadIcon(button,'error');button.title='下載失敗';
+      outcome='unexpected-error';message='下載失敗';downloadIcon(button,'error');button.title=message;
     }finally{
+      runtime.finish(job,outcome,message);
       setTimeout(()=>{
         if(!group.isConnected)return;
         buttons.forEach(b=>{b.disabled=false;downloadIcon(b,b.dataset.action);});
@@ -937,7 +1013,7 @@
     }
     // Physical removal, rather than just CSS hiding, prevents inclusion in
     // screenshots even if the renderer ignores external stylesheets.
-    document.querySelectorAll('.' + BTN).forEach(button => button.remove());
+    document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
     stopViewerObservation();
     for(const entry of thumbnailEntries.values())removeThumb(entry);
     viewerEntry=null;viewerOrigin=null;document.body.classList.remove('tm-threads-viewer-open');
@@ -1365,7 +1441,7 @@
     if(!threadObserver)scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;fullThreadDiscovery=true;schedule();},180);
   }
   function ownThreadNode(node){
-    return node?.nodeType===1&&!!node.closest('.'+BTN);
+    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice');
   }
   function relevantThreadMutation(records){
     return records.some(r=>!ownThreadNode(r.target)&&
@@ -1639,7 +1715,12 @@
       }catch(_){return null;}finally{clearTimeout(timer);}
     }
 
-    async function igInfo(identity){
+    function igInfo(identity){
+      const id=identity.id||igMediaId(identity.code||'');
+      if(!id)return Promise.resolve(null);
+      return runtime.resolve(location.origin+':ig-info:'+id,()=>fetchIGInfo(identity),completeMediaRecord);
+    }
+    async function fetchIGInfo(identity){
       const id=identity.id||igMediaId(identity.code||'');
       const appId=igAppId();
       if(!id||!/^\d{1,30}$/.test(id)||!appId)return null;
@@ -2094,6 +2175,10 @@
           busy=false;current.disabled=false;if(all)all.disabled=false;
           button.title='此限時動態組合正在下載';return;
         }
+        const job=runtime.start(downloadJobKey('IG',batchKey||key,mode,
+          mode==='current'&&!floating&&!portal?captureCurrent(host):null));
+        if(!job){busy=false;current.disabled=false;if(all)all.disabled=false;button.title='已在下載中';if(tab)tab.close();return;}
+        let outcome='cancelled',message='下載已取消';
         if(batchKey)storyBatches.add(batchKey);
         icon(button,'busy');button.title='解析中…';
         try{
@@ -2101,10 +2186,11 @@
           if(!batchKey&&(currentPath!==location.pathname||!group.isConnected||!validate())){if(tab)tab.close();return;}
           const files=data?.files||[];
           if(!files.length){
+            outcome='resolve-failed';message='無法辨識可下載的媒體';
             if(tab)tab.close();icon(button,'error');
             button.title='無法安全辨識目前媒體；請切換至完整畫面或播放影片再試。';return;
           }
-          if(mode==='open'){tab.location.replace(files[0].url);icon(button,'done');button.title='已開啟原始媒體';return;}
+          if(mode==='open'){tab.location.replace(files[0].url);icon(button,'done');button.title='已開啟原始媒體';outcome='done';message=button.title;return;}
           const known=key.startsWith('post:')?key.slice(5):null;
           const code=known||data.code||null;
           const story=key.startsWith('story:'),avatar=key.startsWith('avatar:');
@@ -2124,15 +2210,18 @@
           for(let i=0;i<files.length;i++){
             button.title='下載 '+(i+1)+'/'+files.length;
             if(!stillValid())return;
+            runtime.progress(job,i+1,files.length);
             const ordinal=files[i].position||(common.total===1||avatar?1:null);
-            try{const status=await saveMedia(files[i],{...common,...(files[i].storyMeta||{}),ordinal},stillValid);if(status==='original')originalOnly++;}
-            catch(_){failed++;}
+            try{const status=await saveMedia(files[i],{...common,...(files[i].storyMeta||{}),ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;}
+            catch(_){failed++;runtime.log('save','failed');}
           }
+          outcome=failed?'save-failed':data.missing?'partial':'done';
+          message=failed?'下載失敗 '+failed+'/'+files.length:data.missing?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
           icon(button,failed||data.missing?'error':'done');
           button.title=failed?'失敗 '+failed+'/'+files.length:
             data.missing?'部分完成：部分媒體未能辨識':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
-        }catch(_){if(tab)tab.close();icon(button,'error');button.title='下載失敗';}
-        finally{if(batchKey)storyBatches.delete(batchKey);setTimeout(()=>{
+        }catch(_){outcome='unexpected-error';message='下載失敗';if(tab)tab.close();icon(button,'error');button.title='下載失敗';}
+        finally{runtime.finish(job,outcome,message);if(batchKey)storyBatches.delete(batchKey);setTimeout(()=>{
           busy=false;current.disabled=false;if(all)all.disabled=false;
           icon(current,'current');if(all)icon(all,'all');
         },2200);}
@@ -2475,7 +2564,10 @@
       requestAnimationFrame(reconcileVideoFallbacks);
     }
 
-    async function gridPostData(identity){
+    function gridPostData(identity){
+      return runtime.resolve(location.origin+':ig-grid:'+identity.code,()=>fetchGridPostData(identity),completeMediaRecord);
+    }
+    async function fetchGridPostData(identity){
       // A grid image can be a video cover or low-resolution preview.
       // Resolve the actual post rather than download that cover.
       let best=igCollect(document,identity);
@@ -2627,7 +2719,7 @@
       actions.act(e,e.code==='KeyI'?'open':e.shiftKey||!actions.all?'current':'all');
     });
     let igScrollTimer=null;
-    const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS);
+    const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS+',.mmd-runtime-notice');
     new MutationObserver(records=>{
       if(records.some(r=>!ownIG(r.target)&&[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!ownIG(n))))scheduleIG();
     }).observe(document.body,{childList:true,subtree:true});
@@ -2642,8 +2734,8 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 6.7.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 6.8.0 Instagram loaded');
   }
 
-  console.info('[Meta Media Downloader] 6.7.0 Threads loaded');
+  console.info('[Meta Media Downloader] 6.8.0 Threads loaded');
 })();
