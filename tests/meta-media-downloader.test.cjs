@@ -1,0 +1,91 @@
+// Dependency-free regression fixtures; no live social-media requests.
+async function runSuite(source) {
+  let n=0;
+  function check(ok,label){if(!ok)throw Error(label);n++;}
+  new Function(source);check(true,'syntax');
+  class Enc{encode(s){return Uint8Array.from(unescape(encodeURIComponent(s)),c=>c.charCodeAt(0));}}
+  class U{
+    constructor(raw,base){
+      if(typeof raw!=='string'||!raw)throw Error('URL');
+      const v=raw.startsWith('/')?String(base).replace(/^(https?:\/\/[^/]+).*$/,'$1')+raw:raw;
+      const m=/^(https?):\/\/([^/?#]+)(\/[^?#]*)?(.*)$/.exec(v);
+      if(!m)throw Error('URL');
+      this.href=v;this.protocol=m[1]+':';this.hostname=m[2];this.pathname=m[3]||'/';this.origin=m[1]+'://'+m[2];
+    }
+  }
+  const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout};')
+    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,initThreads,initInstagram};');
+  // The original userscript is an IIFE; return its result from the wrapper.
+  const code=instrumented.replace('(() => {','return (() => {');
+  const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
+  const th=api.initThreads(),ig=api.initInstagram();
+  check(api.settings.metadata===false&&api.settings.debug&&!('extra' in api.settings),'settings validation');
+  check(api.normalizeSettings({metadata:'false'}).metadata===true,'settings defaults');
+  check(api.mediaURL('https://s.fbcdn.net/a.mp4')!==null,'allowed media');
+  check(api.mediaURL('https://fbcdn.net.evil.test/a.mp4')===null,'deny spoofed domain');
+  check(api.mediaURL('https://s.fbcdn.net/a.m3u8')===null,'reject streaming manifest');
+  const file={type:'video',url:'https://s.fbcdn.net/a.mp4',position:1},still={type:'image',url:'https://s.fbcdn.net/a.jpg',position:1};
+  const snap={type:'video',url:null,path:null,poster:null};
+  check(th.selectThreadCurrent(snap,[file],{total:1})?.url===file.url,'single blob video');
+  check(th.selectThreadCurrent(snap,[file],{total:2})===null,'no ambiguous carousel guess');
+  check(th.selectThreadCurrent(snap,[still],{total:1})===null,'no poster substitution');
+  check(th.preferViewerRecord({files:[file],total:1},{files:[still],total:1}).files[0]===file,'keep video record');
+  const meta={published:'2026-11-23T18:00:00Z',platform:'Threads',account:'user',code:'ABC123',ordinal:2};
+  check(api.mediaName(file,meta,'.mp4')==='20261124_Threads_user_ABC123_02.mp4','Taiwan date and filename');
+  check(api.mediaName(file,meta,'.mp4')!==api.mediaName(file,{...meta,code:'DEF456'},'.mp4'),'post filename isolation');
+  check(api.twDate(null)==='unknown-date','unknown date not invented');
+  const packet=api.xmpPacket({...meta,caption:'<測試>&'});
+  check(packet.includes('&lt;測試&gt;&amp;'),'escaped XMP');
+  const box=(type,data=[])=>{const b=new Uint8Array(8+data.length);new DataView(b.buffer).setUint32(0,b.length);b.set(new Enc().encode(type),4);b.set(data,8);return b;};
+  const mp4=Uint8Array.from([...box('ftyp',[105,115,111,109]),...box('moov'),...box('mdat',[1,2,3])]);
+  const result=api.xmpEmbed(mp4,packet),parts=api.xmpEmbed(mp4,packet,true);
+  check(result?.ext==='.mp4'&&mp4.every((v,i)=>v===result.bytes[i]),'MP4 original bytes unchanged');
+  check(parts.parts[0]===mp4&&!parts.bytes,'no additional full-file concatenation');
+  check(api.xmpEmbed(result.bytes,packet)===null,'preserve existing XMP');
+  const jpeg=Uint8Array.from([255,216,255,224,0,4,0,0,255,218,0,2,1,2,255,217]);
+  const j=api.xmpEmbed(jpeg,packet);check(j?.ext==='.jpg'&&api.xmpEmbed(j.bytes,packet)===null,'JPEG and existing XMP');
+  const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+  check(th.sameThumbBox(rect(0,0,300,400),rect(1,1,300,400)),'single slide anchor');
+  check(!th.sameThumbBox(rect(0,0,300,400),rect(0,0,600,400)),'not whole carousel');
+  const p=th.viewerToolbarPosition(rect(375,0,900,896),rect(0,0,1650,896),76,36);
+  check(p.left===1187&&p.top===12,'viewer inside media');
+  const imageItem={pk:'101',user:{username:'a',pk:'10'},image_versions2:{candidates:[{url:'https://s.cdninstagram.com/1.jpg',width:100,height:100}]}};
+  const videoItem={pk:'102',user:{username:'a',pk:'10'},media_type:2,video_versions:[{url:'https://s.cdninstagram.com/2.mp4',width:100,height:100}]};
+  const group={id:'10',user:{username:'a',pk:'10'},items:[imageItem,videoItem]};
+  const story={owner:'a',id:'101',highlight:false};
+  check(ig.storyGroupData(group,story)?.files.length===2,'same owner story batch');
+  check(ig.storyGroupData(group,{...story,owner:'b'})===null,'other owner rejected');
+  check(ig.storyGroupData(group,{...story,id:'999'})===null,'wrong story rejected');
+  check(ig.storyGroupData({...group,id:'highlight:900'},{highlight:true,groupId:'900'})?.files.length===2,'exact highlight');
+  let calls=0;const loader=async()=>{calls++;return {files:[file],total:1}};
+  await Promise.all([api.runtime.resolve('fixture',loader,api.completeMediaRecord),api.runtime.resolve('fixture',loader,api.completeMediaRecord)]);
+  await api.runtime.resolve('fixture',loader,api.completeMediaRecord);
+  check(calls===1,'cache coalescing');
+  let misses=0;const partial=async()=>{misses++;return {files:[file],total:2}};
+  await api.runtime.resolve('partial',partial,api.completeMediaRecord);
+  await api.runtime.resolve('partial',partial,api.completeMediaRecord);
+  check(misses===2,'partial not cached');
+  const job=api.runtime.start('same');check(!!job&&!api.runtime.start('same'),'duplicate job lock');
+  api.runtime.finish(job,'done','done');const next=api.runtime.start('same');check(!!next,'job released');api.runtime.finish(next,'done','done');
+  check(api.runtime.report().every(x=>Object.keys(x).sort().join(',')==='stage,status,time'),'diagnostic schema excludes URL and credentials');
+  // Startup smoke tests on an empty mocked DOM. Real website acceptance
+  // remains separate; this detects initialization and adapter dispatch errors.
+  for(const hostname of ['www.threads.com','www.instagram.com']){
+    const timers=[],styles=[],logs=[];
+    const doc={body:{appendChild(){},append(){},querySelectorAll:()=>[]},documentElement:{classList:{add(){}},appendChild(){}},
+      head:{appendChild:e=>styles.push(e.textContent),append:e=>styles.push(e.textContent)},createElement:()=>({textContent:''}),addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
+    class M{constructor(fn){this.fn=fn}observe(){}}
+    const win={addEventListener(){},setTimeout(fn){timers.push(fn);return timers.length;}};
+    new Function('document','location','window','MutationObserver','setTimeout','clearTimeout','requestAnimationFrame','console','URL','TextEncoder',source)(
+      doc,{hostname,origin:'https://'+hostname,href:'https://'+hostname+'/',pathname:'/'},win,M,win.setTimeout,()=>{},win.setTimeout,{info:x=>logs.push(x)},U,Enc);
+    check(styles.length>=2&&timers.length>0&&logs.some(x=>x.includes(hostname.includes('instagram')?'Instagram loaded':'Threads loaded')),'startup '+hostname);
+  }
+  return n;
+}
+if(typeof module!=='undefined'&&require.main===module){
+  const fs=require('node:fs'),path=require('node:path');
+  runSuite(fs.readFileSync(path.join(__dirname,'../scripts/meta-media-downloader.user.js'),'utf8'))
+    .then(n=>console.log(n+' regression checks passed')).catch(e=>{console.error(e);process.exitCode=1;});
+}
