@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -51,6 +51,17 @@ async function runSuite(source) {
   check(!th.sameThumbBox(rect(0,0,300,400),rect(0,0,600,400)),'not whole carousel');
   const p=th.viewerToolbarPosition(rect(375,0,900,896),rect(0,0,1650,896),76,36);
   check(p.left===1187&&p.top===12,'viewer inside media');
+  const loaded={isConnected:true,tagName:'IMG',complete:true,naturalWidth:200,naturalHeight:300};
+  check(ig.readyGridNode(loaded),'loaded grid image');
+  check(!ig.readyGridNode({...loaded,complete:false}),'unloaded grid image rejected');
+  check(!ig.readyGridNode({...loaded,naturalWidth:0}),'broken grid image rejected');
+  check(!ig.readyGridNode({...loaded,isConnected:false}),'detached grid image rejected');
+  const tile=rect(100,200,250,300);
+  check(ig.gridCorner(tile,tile,40,36)?.left===298,'grid button uses true right edge');
+  check(ig.gridCorner(tile,rect(100,200,200,300),40,36)===null,'clipped grid corner hidden rather than shifted');
+  check(ig.gridCorner(tile,rect(100,230,250,270),40,36)===null,'scroll clipped top hidden');
+  check(source.includes('if(gridPortal){group.hidden=true;ensureGridLayer().appendChild(group);}')&&source.includes('gridPortal:true'),'grid portal bypasses native host mutation');
+  check(source.includes('mmd-ig-grid-layer.mmd-ig-scrolling{visibility:hidden}'),'grid hidden while scrolling');
   const reelEntry=(type,left,top,width,height,url)=>({type,rect:rect(left,top,width,height),area:width*height,ratio:1,url});
   const active=reelEntry('video',400,100,400,650,file.url);
   const cover=reelEntry('image',400,100,400,650,still.url);
