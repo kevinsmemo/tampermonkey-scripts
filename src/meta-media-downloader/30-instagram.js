@@ -5,10 +5,11 @@
     const CLASS='meta-media-ig-tools',bound=new WeakMap(),groupActions=new WeakMap();
     const videoFallbacks=new Map(),mediaToolbars=new Map(),storyBatches=new Set();
     let fallbackLayoutPending=false;
+    const gridEntries=new Map();let gridLayer=null,gridFrame=null,gridScrolling=false;
     const css=document.createElement('style');
     css.textContent=[
       '.meta-media-ig-anchor{position:relative!important}',
-      '.'+CLASS+'{position:absolute;top:15px;right:15px;display:flex;flex-direction:row;align-items:center;gap:8px;z-index:5;line-height:0;background:rgba(0,0,0,.35);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);padding:6px 8px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.1);box-sizing:border-box}',
+      '.'+CLASS+'{position:absolute;top:15px;right:15px;display:flex;flex-direction:row;align-items:center;gap:8px;z-index:5;line-height:0;background:rgba(0,0,0,.35);backdrop-filter:none;-webkit-backdrop-filter:none;padding:6px 8px;border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.1);box-sizing:border-box}',
       '.'+CLASS+' button{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;min-width:26px;box-sizing:border-box;padding:4px;border:0;border-radius:6px;background:transparent;color:white;cursor:pointer;line-height:0}',
       '.'+CLASS+' button:hover{background:rgba(255,255,255,.25)}',
       '.'+CLASS+' button:disabled{opacity:.6;cursor:wait}',
@@ -30,6 +31,14 @@
       '.'+CLASS+'-media-overlay svg,.'+CLASS+'-video-portal svg{width:22px;height:22px}',
       '.'+CLASS+'-video-portal{background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none;gap:8px}',
       '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',
+      '.mmd-ig-grid-layer{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
+      '.'+CLASS+'-grid-portal{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;pointer-events:auto;backdrop-filter:none;-webkit-backdrop-filter:none}',
+      '.'+CLASS+'-grid-portal button{width:28px;height:28px;min-width:28px;padding:3px}',
+      '.'+CLASS+'-grid-portal svg{width:22px;height:22px}',
+      '.'+CLASS+'-grid-portal[hidden]{display:none!important}',
+      '.mmd-large-icons .'+CLASS+'-grid-portal{width:48px;height:44px}',
+      '.mmd-ig-grid-layer.mmd-ig-scrolling{visibility:hidden}',
+      '@media(hover:hover){.mmd-hover-thumbs .mmd-ig-grid-layer .'+CLASS+'-grid-portal{opacity:1}.mmd-hover-thumbs .mmd-ig-grid-layer .'+CLASS+'-grid-portal:not(.mmd-grid-hover):not(:focus-within){opacity:0;pointer-events:none}}',
       '.meta-media-ig-more-row{display:flex!important;flex-direction:row!important;align-items:center!important;flex:0 0 auto!important;width:auto!important;min-width:0!important;white-space:nowrap!important}'
 
     ].join('');
@@ -671,19 +680,19 @@
     }
 
     function controls(scope,key,resolver,owner,options={}){
-      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false}=options;
+      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false,gridPortal=false}=options;
       if((thumbnail||key.startsWith('avatar:'))?!settings.thumbnails:!settings.fullMedia)return;
-      const mediaOverlay=!floating&&!portal&&!key.startsWith('avatar:');
+      const mediaOverlay=!floating&&!portal&&!gridPortal&&!key.startsWith('avatar:');
       // Post buttons belong to the media, never the native header menu.
-      const slot=!mediaOverlay&&more?menuInsertion(more,scope):null;
+      const slot=!mediaOverlay&&!gridPortal&&more?menuInsertion(more,scope):null;
       const existing=scope?bound.get(scope):null;
       if(existing?.key===key&&existing.group.isConnected&&existing.host===host&&(mediaOverlay||existing.more===more)&&
-         (!slot||existing.group.parentElement===slot.parent))return;
+         (!slot||existing.group.parentElement===slot.parent))return existing.group;
       if(existing){mediaToolbars.delete(existing.group);existing.group.remove();existing.row?.classList.remove('meta-media-ig-more-row');}
       if(!floating&&(!host||!host.isConnected))return;
       // If the native menu wrapper is unavailable, retain the media overlay.
       const group=document.createElement('div');
-      group.className=CLASS+(portal?' '+CLASS+'-video-portal':floating?' '+CLASS+'-floating':mediaOverlay?' '+CLASS+'-media-overlay':slot?' '+CLASS+'-header':'');
+      group.className=CLASS+(gridPortal?' '+CLASS+'-grid-portal':portal?' '+CLASS+'-video-portal':floating?' '+CLASS+'-floating':mediaOverlay?' '+CLASS+'-media-overlay':slot?' '+CLASS+'-header':'');
       group.dataset.metaMediaKey=key;
       if(thumbnail)group.classList.add('meta-media-ig-grid-thumb');
       const current=document.createElement('button');
@@ -774,7 +783,8 @@
       if(all)all.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'all');});
       groupActions.set(group,{act,all:!!all});
       let row=null;
-      if(floating||portal)document.body.append(group);
+      if(gridPortal){group.hidden=true;ensureGridLayer().appendChild(group);}
+      else if(floating||portal)document.body.append(group);
       else if(slot){
         const {parent,anchor}=slot;
         const style=getComputedStyle(parent);
@@ -1068,6 +1078,7 @@
     }
     function reconcileVideoFallbacks(){
       fallbackLayoutPending=false;
+      scheduleGridLayout();
       for(const entry of mediaToolbars.values()){
         if(!entry.group.isConnected||!entry.host.isConnected||!entry.scope.isConnected){
           mediaToolbars.delete(entry.group);entry.group.remove();continue;
@@ -1147,6 +1158,82 @@
         file=data.files.find(f=>f.position===1)||null;
       return {...data,files:file?[file]:[],missing:file?0:1};
     }
+    // Grid/profile UI lives outside React-owned links and headers. Never
+    // change their positioning, size, children or classes. No network
+    // request is triggered by discovery or layout.
+    function ensureGridLayer(){
+      if(gridLayer?.isConnected)return gridLayer;
+      gridLayer=document.createElement('div');gridLayer.className='mmd-ig-grid-layer';
+      document.body.appendChild(gridLayer);return gridLayer;
+    }
+    function readyGridNode(node){
+      if(!node?.isConnected)return false;
+      if(node.tagName==='IMG')return node.complete===true&&node.naturalWidth>0&&node.naturalHeight>0;
+      if(node.tagName==='VIDEO')return node.readyState>=1&&node.videoWidth>0&&node.videoHeight>0;
+      return false;
+    }
+    function gridCorner(rect,visible,w,h){
+      if(rect.width<w+8||rect.height<h+8)return null;
+      const x=rect.right-w-12,y=rect.top+12;
+      if(x<visible.left||y<visible.top||x+w>visible.right||y+h>visible.bottom)return null;
+      return {left:Math.round(x),top:Math.round(y)};
+    }
+    function removeGridEntry(entry){
+      entry.group.remove();gridEntries.delete(entry.scope);
+      if(bound.get(entry.scope)?.group===entry.group)bound.delete(entry.scope);
+    }
+    function gridGeometry(entry){
+      const {scope,node,group,valid}=entry;
+      if(!scope.isConnected||!node.isConnected||!group.isConnected||!valid())return {remove:true};
+      if(gridScrolling||!readyGridNode(node)||!nearViewport(node))return null;
+      if(document.querySelector('[role="dialog"],[aria-modal="true"]'))return null;
+      const css=getComputedStyle(node);
+      if(css.display==='none'||css.visibility==='hidden'||Number(css.opacity)===0)return null;
+      const full=node.getBoundingClientRect(),rect=igPaintedBounds(node,full);
+      let clip=intersection(rect,{left:0,top:0,right:innerWidth,bottom:innerHeight});
+      for(let p=node.parentElement;p&&p!==document.body;p=p.parentElement){
+        const st=getComputedStyle(p),r=p.getBoundingClientRect();
+        const x=/hidden|clip|auto|scroll/.test(st.overflowX),y=/hidden|clip|auto|scroll/.test(st.overflowY);
+        if(x||y)clip=intersection(clip,{left:x?r.left:clip.left,right:x?r.right:clip.right,top:y?r.top:clip.top,bottom:y?r.bottom:clip.bottom});
+      }
+      const w=settings.largeIcons?48:40,h=settings.largeIcons?44:36;
+      const pos=gridCorner(rect,clip,w,h);
+      if(!pos)return null;
+      // Don't place a button on sticky headers, dialogs or other media.
+      const top=document.elementsFromPoint(pos.left+w/2,pos.top+h/2).find(el=>!el.closest('.mmd-ig-grid-layer'));
+      return top&&scope.contains(top)?pos:null;
+    }
+    function layoutGrid(){
+      gridFrame=null;
+      const plans=[...gridEntries.values()].map(entry=>({entry,pos:gridGeometry(entry)}));
+      for(const {entry,pos} of plans){
+        if(pos?.remove){removeGridEntry(entry);continue;}
+        const group=entry.group;
+        if(group.hidden!==!pos)group.hidden=!pos;
+        if(!pos)continue;
+        const transform='translate3d('+pos.left+'px,'+pos.top+'px,0)';
+        if(group.style.transform!==transform)group.style.transform=transform;
+      }
+    }
+    function scheduleGridLayout(){
+      if(!gridEntries.size||gridFrame!==null)return;
+      gridFrame=requestAnimationFrame(layoutGrid);
+    }
+    function bindGrid(scope,node,key,resolver,owner,valid){
+      if(!readyGridNode(node))return;
+      const existing=gridEntries.get(scope);
+      if(existing&&existing.node===node&&existing.key===key&&existing.group.isConnected)return;
+      if(existing)removeGridEntry(existing);
+      const group=controls(scope,key,resolver,owner,{host:node,validate:valid,thumbnail:true,gridPortal:true});
+      if(!group)return;
+      gridEntries.set(scope,{scope,node,key,group,valid});
+      scheduleGridLayout();
+    }
+    function clearGrid(){
+      for(const entry of gridEntries.values())removeGridEntry(entry);
+      gridLayer?.remove();gridLayer=null;
+    }
+
     function scanGridThumbnails(){
       for(const link of document.querySelectorAll('a[href*="/p/"],a[href*="/reel/"],a[href*="/reels/"]')){
         if(link.closest('article,header,nav,aside,[role="dialog"],[aria-modal="true"]')||!nearViewport(link,innerHeight))continue;
@@ -1160,11 +1247,11 @@
         const node=images[0],r=node.getBoundingClientRect();
         if(r.width>innerWidth*.95||r.height>innerHeight*1.5)continue;
         const valid=()=>link.isConnected&&node.isConnected&&link.contains(node)&&igIdentity(link.href)?.code===id.code;
-        controls(link,'post:'+id.code,async()=>{
+        bindGrid(link,node,'post:'+id.code,async()=>{
           const cover=mediaPath(node.tagName==='VIDEO'?node.poster:directURL(node));
           const data=await gridPostData(id);
           return gridCurrent(data,id,cover);
-        },null,{host:link,validate:valid,thumbnail:true});
+        },null,valid);
       }
     }
 
@@ -1172,7 +1259,7 @@
       scanPending=false;
       if(previousPath!==location.pathname){
         for(const entry of videoFallbacks.values())entry.group.remove();
-        videoFallbacks.clear();mediaToolbars.clear();
+        videoFallbacks.clear();mediaToolbars.clear();clearGrid();
         document.querySelectorAll('.'+CLASS).forEach(e=>e.remove());
         document.querySelectorAll('.meta-media-ig-more-row').forEach(e=>e.classList.remove('meta-media-ig-more-row'));
         previousPath=location.pathname;
@@ -1190,17 +1277,19 @@
         }
         return;
       }
+      for(const entry of gridEntries.values())if(!entry.valid()||!entry.group.isConnected)removeGridEntry(entry);
       const profile=profileScope();
       if(profile){
         const {scope,img,owner}=profile;
-        controls(scope,'avatar:'+owner,async()=>{
+        bindGrid(scope,img,'avatar:'+owner,async()=>{
           const url=igAsset(directURL(img),'image');
           return {files:url?[{type:'image',url}]:[],missing:url?0:1};
-        },owner);
+        },owner,()=>scope.isConnected&&img.isConnected&&scope.contains(img)&&location.pathname.replace(/\/$/,'')==='/'+owner);
       }
       const articles=[...document.querySelectorAll('article')];
       const route=igIdentity(location.href);
       if(!route&&settings.thumbnails)scanGridThumbnails();
+      scheduleGridLayout();
       if(!settings.fullMedia)return;
       for(const article of articles){
         if(!nearViewport(article,innerHeight))continue;
@@ -1287,21 +1376,26 @@
       actions.act(e,e.code==='KeyI'?'open':e.shiftKey||!actions.all?'current':'all');
     });
     let igScrollTimer=null;
-    const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS+',.mmd-runtime-notice');
+    const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS+',.mmd-runtime-notice,.mmd-ig-grid-layer');
     new MutationObserver(records=>{
       if(records.some(r=>!ownIG(r.target)&&[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!ownIG(n))))scheduleIG();
     }).observe(document.body,{childList:true,subtree:true});
     window.addEventListener('popstate',scheduleIG);
     window.addEventListener('resize',scheduleIG,{passive:true});
     window.addEventListener('scroll',()=>{
+      if(gridEntries.size&&!gridScrolling){gridScrolling=true;gridLayer?.classList.add('mmd-ig-scrolling');}
       scheduleVideoFallbacks();
       if(igScrollTimer!==null)clearTimeout(igScrollTimer);
-      igScrollTimer=setTimeout(()=>{igScrollTimer=null;scheduleIG();},180);
+      igScrollTimer=setTimeout(()=>{igScrollTimer=null;gridScrolling=false;gridLayer?.classList.remove('mmd-ig-scrolling');scheduleGridLayout();scheduleIG();},180);
     },{passive:true,capture:true});
-    document.addEventListener('transitionend',scheduleVideoFallbacks,true);
+    document.addEventListener('transitionend',e=>{if(!ownIG(e.target))scheduleVideoFallbacks();},true);
+    document.addEventListener('pointerover',e=>{
+      if(!settings.hoverOnly||!gridEntries.size)return;
+      for(const entry of gridEntries.values())entry.group.classList.toggle('mmd-grid-hover',entry.scope.contains(e.target)||entry.group.contains(e.target));
+    },{passive:true});
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.1 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.2 Instagram loaded');
   }
 
