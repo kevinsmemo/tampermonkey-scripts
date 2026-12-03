@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.0
+// @version      7.0.1
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -340,7 +340,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.1',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -1636,7 +1636,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.0 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.1 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -1811,7 +1811,7 @@
       const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),10000);
       try{
         const response=await fetch(url,{method:'GET',credentials:'same-origin',redirect:'error',cache:'no-store',headers,signal:ctrl.signal});
-        if(!response.ok)return null;
+        if(!response.ok){if(settings.debug)runtime.log('ig-fetch','http-'+response.status);return null;}
         const content=await response.text();
         return content.length<=8000000?content:null;
       }catch(_){return null;}finally{clearTimeout(timer);}
@@ -1824,8 +1824,8 @@
     }
     async function fetchIGInfo(identity){
       const id=identity.id||igMediaId(identity.code||'');
-      const appId=igAppId();
-      if(!id||!/^\d{1,30}$/.test(id)||!appId)return null;
+      const appId=igAppId()||'936619743392459';
+      if(!id||!/^\d{1,30}$/.test(id))return null;
       const raw=await igFetch('/api/v1/media/'+id+'/info/',{'X-IG-App-ID':appId,Accept:'application/json'});
       if(!raw)return null;
       try{
@@ -1973,9 +1973,80 @@
          candidates.length===1&&!snapshot.slideCount)return candidates[0];
       return null;
     }
+    // A direct Reel route can identify the active player even if the
+    // continuous feed does not render a permalink inside that player.
+    function selectRouteReel(entries,height){
+      const mid=height/2;
+      const candidates=entries.filter(e=>e.rect.top<=mid&&e.rect.bottom>=mid&&
+        e.rect.width>=120&&e.rect.height>=Math.min(180,height*.35)&&e.area>=20000);
+      const best=chooseVisible(candidates);
+      if(!best)return null;
+      for(const e of candidates){
+        if(e===best)continue;
+        const r=intersection(e.rect,best.rect);
+        if(e.area>=best.area*.65&&r.width*r.height<.75*Math.min(e.area,best.area))return null;
+      }
+      return best;
+    }
+    function activeRouteReel(){
+      const identity=igIdentity(location.href);
+      if(!identity||identity.kind!=='reel')return null;
+      const vp={left:0,top:0,right:innerWidth,bottom:innerHeight},entries=[];
+      const root=document.querySelector('main,[role="main"]')||document.body;
+      for(const node of mediaNodes(root)){
+        if(node.closest('[role="dialog"],[aria-modal="true"]')||/audio image/i.test(node.alt||''))continue;
+        const full=node.getBoundingClientRect(),rect=intersection(full,vp);
+        const area=rect.width*rect.height,ratio=area/(full.width*full.height);
+        if(ratio<.5||area<20000)continue;
+        const type=node.tagName==='VIDEO'?'video':'image',url=igAsset(directURL(node),type);
+        entries.push({node,type,url,path:mediaPath(url),poster:mediaPath(node.poster),rect,area,ratio});
+      }
+      const selected=selectRouteReel(entries,innerHeight);
+      return selected?{identity,...selected}:null;
+    }
+    function activeReelFor(snapshot,scope){
+      if(!snapshot?.node?.isConnected)return null;
+      const active=activeRouteReel();
+      if(!active)return null;
+      if(active.node!==snapshot.node){
+        const a=active.rect,b=snapshot.node.getBoundingClientRect(),r=intersection(a,b);
+        if(r.width*r.height<.85*Math.min(a.width*a.height,b.width*b.height))return null;
+        if(active.node.parentElement!==snapshot.node.parentElement&&
+           !(scope?.contains(active.node)&&scope.contains(snapshot.node)))return null;
+      }
+      const local=scope&&postIdentity(scope);
+      if(local&&local.code!==active.identity.code)return null;
+      return active.identity;
+    }
+    function exactReelFile(data){
+      if(!data||data.domOnly||data.missing||data.total!==1||data.files?.length!==1)return null;
+      const file=data.files[0];
+      return file.type==='video'&&igAsset(file.url,'video')?file:null;
+    }
+    async function resolveActiveReel(snapshot,scope,expected=null){
+      const id=activeReelFor(snapshot,scope);
+      if(!id||expected&&expected.code!==id.code)return null;
+      const exact=uniqueVideoIdentity(snapshot);
+      if(exact&&exact.code!==id.code)return null;
+      let data=igCollect(document,id),file=exactReelFile(data);
+      if(!file){
+        const info=await igInfo(id);
+        if(exactReelFile(info)){data=info;file=exactReelFile(info);}
+      }
+      if(!file){data=await gridPostData(id);file=exactReelFile(data);}
+      if(activeReelFor(snapshot,scope)?.code!==id.code||igIdentity(location.href)?.code!==id.code)return null;
+      if(!file){if(settings.debug)runtime.log('reel-route','no-exact-video');return null;}
+      if(settings.debug)runtime.log('reel-route','exact-video');
+      return {...data,code:id.code,postKind:'reel',files:[{...file,position:1}],total:1,missing:0};
+    }
+
     async function resolveCurrent(scope,identity,frame){
       const snapshot=captureCurrent(frame);
       if(!snapshot)return {files:[],missing:1};
+      if(identity.kind==='reel'&&activeReelFor(snapshot,scope)?.code===identity.code){
+        const data=await resolveActiveReel(snapshot,scope,identity);if(data)return data;
+        if(snapshot.type==='image')return {files:[],missing:1};
+      }
       const embedded=igCollect(document,identity);
       let file=matchCurrent(snapshot,embedded);
       if(!file&&snapshot.url)file={type:snapshot.type,url:snapshot.url,
@@ -1987,18 +2058,26 @@
     }
 
     async function resolvePost(scope,identity){
+      if(identity.kind==='reel'){
+        const active=activeRouteReel();
+        if(active?.identity.code===identity.code&&scope.contains(active.node)){
+          const data=await resolveActiveReel(active,scope,identity);if(data)return data;
+        }
+      }
       let best=igDom(scope);
       if(best.missing&&best.files.every(f=>f.type==='image'))best={...best,files:[]};
       const embedded=igCollect(document,identity);
       // Prefer the verified complete exact-post record to DOM heuristics.
       // Avoid API requests entirely when the page already exposes all items.
       if(embedded.files.length&&embedded.total===embedded.files.length&&!embedded.missing&&
-         embedded.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length)
+         embedded.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
+         (identity.kind!=='reel'||embedded.files.some(f=>f.type==='video')))
         return embedded;
       best=better(best,embedded);
       const info=await igInfo(identity);
       if(info?.files?.length&&info.total===info.files.length&&!info.missing&&
-         info.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length)
+         info.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
+         (identity.kind!=='reel'||info.files.some(f=>f.type==='video')))
         return info;
       best=better(best,info);
       // A response can be missing carousel data or no longer accessible.
@@ -2021,6 +2100,7 @@
       // DOM cannot prove that hidden carousel slides were captured.
       if(best.domOnly&&scope.querySelector('button[aria-label="Next"],[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"]'))
         best={...best,missing:Math.max(1,best.missing)};
+      if(identity.kind==='reel'&&!best.files.some(f=>f.type==='video'))return {...best,files:[],missing:Math.max(1,best.missing||0)};
       return best;
     }
 
@@ -2391,7 +2471,9 @@
     }
     async function resolveUnidentifiedVideo(frame,all=false){
       const snapshot=captureCurrent(frame);
-      if(!snapshot||snapshot.type!=='video')return {files:[],missing:1};
+      if(!snapshot)return {files:[],missing:1};
+      const routed=await resolveActiveReel(snapshot,frame);if(routed)return routed;
+      if(snapshot.type!=='video')return {files:[],missing:1};
       const exact=uniqueVideoIdentity(snapshot);
       if(exact){
         if(all)return {...exact.data,missing:Math.max(exact.data.missing||0,exact.data.total-exact.data.files.length)};
@@ -2442,7 +2524,7 @@
     }
     function videoSnapshot(video){
       const url=igAsset(directURL(video),'video');
-      return {type:'video',url,path:mediaPath(url),poster:mediaPath(video.poster)};
+      return {node:video,type:'video',url,path:mediaPath(url),poster:mediaPath(video.poster)};
     }
     function localVideoTarget(video){
       // Discover a nearby native menu and exact post link when available;
@@ -2472,6 +2554,7 @@
     async function resolveVideoElement(video,all=false){
       if(!playableRect(video))return {files:[],missing:1};
       const snap=videoSnapshot(video),target=localVideoTarget(video);
+      const routed=await resolveActiveReel(snap,target.scope,target.id);if(routed)return routed;
       if(target.id){
         const embedded=igCollect(document,target.id);
         const match=matchCurrent(snap,embedded);
@@ -2787,6 +2870,26 @@
           });
         }
       }
+      // A paused Reel may only have a cover element until playback starts.
+      if(route?.kind==='reel'){
+        const active=activeRouteReel();
+        if(active?.identity.code===route.code&&active.type==='image'){
+          const node=active.node;
+          let scope=null,already=false;
+          for(let p=node.parentElement,d=0;p&&p!==document.body&&d<12;p=p.parentElement,d++){
+            if(bound.get(p)?.group.isConnected){already=true;break;}
+            if(p.matches('main,[role="main"],article'))break;
+            const r=p.getBoundingClientRect(),q=node.getBoundingClientRect();
+            if(r.width>=q.width*.9&&r.width<=q.width*1.1&&r.height>=q.height*.9&&r.height<=q.height*1.1&&
+               p.matches('div,span,figure')&&getComputedStyle(p).position!=='static'&&!scope)scope=p;
+          }
+          if(!already&&scope){
+            const valid=()=>node.isConnected&&scope.contains(node)&&activeReelFor({node},scope)?.code===route.code;
+            const resolve=async()=>await resolveActiveReel({node,type:'image',path:mediaPath(directURL(node))},scope,route)||{files:[],missing:1};
+            controls(scope,'post:'+route.code,resolve,null,{host:scope,allResolver:resolve,validate:valid});
+          }
+        }
+      }
       // Continuous and suggested Reels can lack article and timestamp links.
       // Resolve a small, unique player scope, never the whole feed.
       for(const video of document.querySelectorAll('main video,[role="main"] video')){
@@ -2840,7 +2943,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.1 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();
