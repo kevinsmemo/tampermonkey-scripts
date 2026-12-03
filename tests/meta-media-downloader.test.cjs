@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -51,6 +51,17 @@ async function runSuite(source) {
   check(!th.sameThumbBox(rect(0,0,300,400),rect(0,0,600,400)),'not whole carousel');
   const p=th.viewerToolbarPosition(rect(375,0,900,896),rect(0,0,1650,896),76,36);
   check(p.left===1187&&p.top===12,'viewer inside media');
+  const reelEntry=(type,left,top,width,height,url)=>({type,rect:rect(left,top,width,height),area:width*height,ratio:1,url});
+  const active=reelEntry('video',400,100,400,650,file.url);
+  const cover=reelEntry('image',400,100,400,650,still.url);
+  const nextReel=reelEntry('video',400,800,400,100,file.url);
+  check(ig.selectRouteReel([nextReel,active],900)===active,'active reel excludes next');
+  check(ig.selectRouteReel([cover,active],900)===active,'active reel video over poster');
+  check(ig.selectRouteReel([active,reelEntry('video',850,100,400,650,file.url)],900)===null,'ambiguous reel rejected');
+  check(ig.exactReelFile({files:[file],total:1})===file,'exact reel video');
+  check(ig.exactReelFile({files:[still],total:1})===null,'reel cover not downloaded');
+  check(ig.exactReelFile({files:[file],total:2})===null,'partial reel rejected');
+  check(ig.exactReelFile({files:[file],total:1,domOnly:true})===null,'unverified reel rejected');
   const imageItem={pk:'101',user:{username:'a',pk:'10'},image_versions2:{candidates:[{url:'https://s.cdninstagram.com/1.jpg',width:100,height:100}]}};
   const videoItem={pk:'102',user:{username:'a',pk:'10'},media_type:2,video_versions:[{url:'https://s.cdninstagram.com/2.mp4',width:100,height:100}]};
   const group={id:'10',user:{username:'a',pk:'10'},items:[imageItem,videoItem]};
