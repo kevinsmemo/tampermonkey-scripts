@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -73,6 +73,21 @@ async function runSuite(source) {
   check(ig.exactReelFile({files:[still],total:1})===null,'reel cover not downloaded');
   check(ig.exactReelFile({files:[file],total:2})===null,'partial reel rejected');
   check(ig.exactReelFile({files:[file],total:1,domOnly:true})===null,'unverified reel rejected');
+  const reelId={code:'DgfGpO_xH4_',kind:'reel',path:'/reel/DgfGpO_xH4_/'};
+  const coverOnly={files:[still],total:1,missing:0};
+  const videoOnly={files:[file],total:1,missing:0};
+  check(!ig.completeIGPost(coverOnly,reelId),'complete-looking cover is not a complete reel');
+  check(ig.completeIGPost(videoOnly,reelId),'exact reel is complete');
+  check(ig.completeIGPost(coverOnly,{kind:'p'}),'ordinary image remains complete');
+  check(ig.preferIGRecord(coverOnly,videoOnly,reelId)===videoOnly,'prefer exact video over earlier cover');
+  check(ig.preferIGRecord(videoOnly,coverOnly,reelId)===videoOnly,'later cover cannot replace reel');
+  const coverRecord={code:reelId.code,display_url:still.url};
+  const videoRecord={code:reelId.code,is_video:true,video_url:file.url,display_url:still.url};
+  const fixtureDoc={querySelectorAll:()=>[{textContent:JSON.stringify([coverRecord,videoRecord])}]};
+  check(ig.igCollect(fixtureDoc,reelId).files[0]?.type==='video','collect exact reel even when cover appears first');
+  check(ig.uniqueVideoIdentity({type:'image',path:'/a.jpg'},fixtureDoc)?.code===reelId.code,'identify reel from paused cover');
+  const conflictDoc={querySelectorAll:()=>[{textContent:JSON.stringify([videoRecord,{...videoRecord,code:'OtherReel'}])}]};
+  check(ig.uniqueVideoIdentity({type:'image',path:'/a.jpg'},conflictDoc)===null,'shared cover across reels rejected');
   const imageItem={pk:'101',user:{username:'a',pk:'10'},image_versions2:{candidates:[{url:'https://s.cdninstagram.com/1.jpg',width:100,height:100}]}};
   const videoItem={pk:'102',user:{username:'a',pk:'10'},media_type:2,video_versions:[{url:'https://s.cdninstagram.com/2.mp4',width:100,height:100}]};
   const group={id:'10',user:{username:'a',pk:'10'},items:[imageItem,videoItem]};
