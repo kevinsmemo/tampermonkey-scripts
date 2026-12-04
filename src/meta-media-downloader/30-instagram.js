@@ -142,6 +142,20 @@
       return !!id&&typeof pk!=='number'&&String(pk||'').split('_')[0]===id;
     }
 
+    // A reel record containing only its cover is not complete, even if
+    // its single image would satisfy the generic media completeness test.
+    function completeIGPost(data,identity){
+      if(!completeMediaRecord(data))return false;
+      return identity.kind!=='reel'||!!exactReelFile(data);
+    }
+    function preferIGRecord(current,candidate,identity){
+      if(!candidate?.files?.length)return current;
+      if(identity.kind==='reel'){
+        const a=current?.files?.some(f=>f.type==='video'),b=candidate.files.some(f=>f.type==='video');
+        if(a!==b)return b?candidate:current;
+      }
+      return better(current,candidate);
+    }
     function igCollect(doc,identity) {
       let best={files:[],total:0,missing:0};
       const id=identity.id||igMediaId(identity.code||'');
@@ -155,8 +169,7 @@
           if(Array.isArray(x)){for(const y of x)visit(y,depth+1);return;}
           if(igRecordMatches(x,identity.code,id)){
             const p=igParse(x);
-            if(p.files.length>best.files.length||
-               p.files.length===best.files.length&&p.total>best.total&&p.files.length)best=p;
+            best=preferIGRecord(best,p,identity);
           }
           for(const [k,v] of Object.entries(x))if(k!=='video_versions'&&k!=='image_versions2')visit(v,depth+1);
         }
@@ -182,13 +195,13 @@
         if(!response.ok){if(settings.debug)runtime.log('ig-fetch','http-'+response.status);return null;}
         const content=await response.text();
         return content.length<=8000000?content:null;
-      }catch(_){return null;}finally{clearTimeout(timer);}
+      }catch(_){if(settings.debug)runtime.log('ig-fetch','network-or-timeout');return null;}finally{clearTimeout(timer);}
     }
 
     function igInfo(identity){
       const id=identity.id||igMediaId(identity.code||'');
       if(!id)return Promise.resolve(null);
-      return runtime.resolve(location.origin+':ig-info:'+id,()=>fetchIGInfo(identity),completeMediaRecord);
+      return runtime.resolve(location.origin+':ig-info:'+id,()=>fetchIGInfo(identity),data=>completeIGPost(data,identity));
     }
     async function fetchIGInfo(identity){
       const id=identity.id||igMediaId(identity.code||'');
@@ -396,12 +409,7 @@
       if(!id||expected&&expected.code!==id.code)return null;
       const exact=uniqueVideoIdentity(snapshot);
       if(exact&&exact.code!==id.code)return null;
-      let data=igCollect(document,id),file=exactReelFile(data);
-      if(!file){
-        const info=await igInfo(id);
-        if(exactReelFile(info)){data=info;file=exactReelFile(info);}
-      }
-      if(!file){data=await gridPostData(id);file=exactReelFile(data);}
+      const data=await gridPostData(id),file=exactReelFile(data);
       if(activeReelFor(snapshot,scope)?.code!==id.code||igIdentity(location.href)?.code!==id.code)return null;
       if(!file){if(settings.debug)runtime.log('reel-route','no-exact-video');return null;}
       if(settings.debug)runtime.log('reel-route','exact-video');
@@ -414,6 +422,12 @@
       if(identity.kind==='reel'&&activeReelFor(snapshot,scope)?.code===identity.code){
         const data=await resolveActiveReel(snapshot,scope,identity);if(data)return data;
         if(snapshot.type==='image')return {files:[],missing:1};
+      }
+      if(identity.kind==='reel'&&snapshot.type==='image'){
+        const exact=uniqueVideoIdentity(snapshot);
+        if(exact&&exact.code!==identity.code)return {files:[],missing:1};
+        const data=await gridPostData(identity),file=exactReelFile(data);
+        return {...data,files:file?[file]:[],missing:file?0:1,code:identity.code};
       }
       const embedded=igCollect(document,identity);
       let file=matchCurrent(snapshot,embedded);
@@ -450,7 +464,7 @@
       best=better(best,info);
       // A response can be missing carousel data or no longer accessible.
       // Fetch only the exact clicked post, never another account or service.
-      if(!info?.files?.length||info.missing){
+      if(!info?.files?.length||info.missing||identity.kind==='reel'&&!exactReelFile(info)){
         const html=await igFetch(identity.path,{Accept:'text/html'});
         if(html){
           const doc=new DOMParser().parseFromString(html,'text/html');
@@ -811,7 +825,7 @@
     // Without a permalink, resolve only the exact current video's CDN
     // path or poster against a uniquely identified embedded record.
     function uniqueVideoIdentity(snapshot,doc=document){
-      if(snapshot?.type!=='video')return null;
+      if(!snapshot||!['video','image'].includes(snapshot.type))return null;
       const paths=new Set([snapshot.path,snapshot.poster].filter(Boolean));
       if(!paths.size)return null;
       const matches=new Map();
@@ -828,7 +842,7 @@
              (x.video_versions||x.video_url||x.carousel_media||x.edge_sidecar_to_children)){
             const data=igParse(x);
             const files=data.files.filter(file=>file.type==='video'&&
-              ((snapshot.path&&(file.aliases||[]).includes(snapshot.path))||
+              ((snapshot.path&&(snapshot.type==='image'?file.posters||[]:file.aliases||[]).includes(snapshot.path))||
                (snapshot.poster&&(file.posters||[]).includes(snapshot.poster))));
             if(files.length===1)matches.set(code,{code,data,file:files[0]});
           }
@@ -842,14 +856,13 @@
       const snapshot=captureCurrent(frame);
       if(!snapshot)return {files:[],missing:1};
       const routed=await resolveActiveReel(snapshot,frame);if(routed)return routed;
-      if(snapshot.type!=='video')return {files:[],missing:1};
       const exact=uniqueVideoIdentity(snapshot);
       if(exact){
         if(all)return {...exact.data,missing:Math.max(exact.data.missing||0,exact.data.total-exact.data.files.length)};
         return {...exact.data,files:[exact.file],missing:0,code:exact.code};
       }
       // A direct URL establishes only the current media, not completeness.
-      if(snapshot.url)return {files:[{type:'video',url:snapshot.url,position:null}],missing:all?1:0};
+      if(snapshot.type==='video'&&snapshot.url)return {files:[{type:'video',url:snapshot.url,position:null}],missing:all?1:0};
       return {files:[],missing:1};
     }
     function bindUnidentifiedVideo(scope,frame){
@@ -1123,27 +1136,32 @@
     }
 
     function gridPostData(identity){
-      return runtime.resolve(location.origin+':ig-grid:'+identity.code,()=>fetchGridPostData(identity),completeMediaRecord);
+      return runtime.resolve(location.origin+':ig-grid:'+identity.code,()=>fetchGridPostData(identity),data=>completeIGPost(data,identity));
     }
     async function fetchGridPostData(identity){
-      // A grid image can be a video cover or low-resolution preview.
-      // Resolve the actual post rather than download that cover.
       let best=igCollect(document,identity);
-      if(best.files.length&&best.total===best.files.length&&!best.missing)return {...best,code:identity.code};
+      if(completeIGPost(best,identity))return {...best,code:identity.code};
       const api=await igInfo(identity);
-      best=better(best,api);
-      if(best.files.length&&best.total===best.files.length&&!best.missing)return {...best,code:identity.code};
+      best=preferIGRecord(best,api,identity);
+      if(completeIGPost(best,identity))return {...best,code:identity.code};
       const html=await igFetch(identity.path,{Accept:'text/html'});
       if(html){
         const doc=new DOMParser().parseFromString(html,'text/html');
-        best=better(best,igCollect(doc,identity));
+        best=preferIGRecord(best,igCollect(doc,identity),identity);
         const canonical=doc.querySelector('link[rel="canonical"]')?.getAttribute('href')||
           doc.querySelector('meta[property="og:url"]')?.getAttribute('content');
         const mp4=videoFromCanonicalMeta(doc);
-        if(!best.files.length&&igIdentity(canonical)?.code===identity.code&&mp4){
+        // A cover-only record must not block an exact canonical MP4.
+        // For carousel posts retain the verified attachments unchanged.
+        if((!best.files.length||identity.kind==='reel'&&!best.files.some(f=>f.type==='video'))&&
+           igIdentity(canonical)?.code===identity.code&&mp4){
           const url=igAsset(mp4,'video');
-          if(url)best={files:[{type:'video',url,position:1}],total:1,missing:0,postKind:'reel'};
+          if(url)best={...best,files:[{type:'video',url,position:1}],total:1,missing:0,postKind:'reel'};
         }
+      }
+      if(identity.kind==='reel'&&!exactReelFile(best)){
+        if(settings.debug)runtime.log('reel-record','no-complete-mp4');
+        return {...best,code:identity.code,files:[],missing:Math.max(1,best.missing||0)};
       }
       return {...best,code:identity.code,missing:Math.max(best.missing||0,best.total-best.files.length)};
     }
@@ -1396,6 +1414,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.2 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.3 Instagram loaded');
   }
 
