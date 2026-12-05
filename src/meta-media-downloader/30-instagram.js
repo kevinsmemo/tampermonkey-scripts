@@ -416,7 +416,104 @@
       return {...data,code:id.code,postKind:'reel',files:[{...file,position:1}],total:1,missing:0};
     }
 
-    async function resolveCurrent(scope,identity,frame){
+    // A direct /p/<code>/ page may contain a separate recommendation grid
+    // in the same main element. Find the smallest locally identified post,
+    // rather than treating every permalink in main as the primary post.
+    function routePostLinks(scope,identity){
+      const links=[...scope.querySelectorAll('a[href]')];
+      return links.filter(a=>igIdentity(a.href)?.code===identity.code);
+    }
+    function routeMediaNodes(scope,identity){
+      return mediaNodes(scope).filter(node=>{
+        const link=node.closest('a[href]');
+        const id=link&&igIdentity(link.href);
+        return !id||id.code===identity.code;
+      });
+    }
+    function routePostFrame(scope,identity){
+      const nodes=routeMediaNodes(scope,identity);
+      if(!nodes.length)return null;
+      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      const entries=nodes.map(node=>{
+        const full=node.getBoundingClientRect();
+        const rect=intersection(clippedRect(node,scope),viewport);
+        const area=rect.width*rect.height;
+        const type=node.tagName==='VIDEO'?'video':'image';
+        return {node,rect,area,ratio:area/(full.width*full.height),type,url:directURL(node)};
+      }).filter(e=>e.area>=15000&&e.ratio>=.4);
+      const selected=chooseVisible(entries);
+      if(!selected)return null;
+      const node=selected.node,full=node.getBoundingClientRect();
+      let frame=null;
+      // Include the carousel viewport if its dimensions match the active
+      // slide, but never include a broad post/comment/recommendation panel.
+      for(let p=node.parentElement;p&&scope.contains(p);p=p.parentElement){
+        if(p.matches('li,ul,picture,img,video,header,nav,aside'))continue;
+        const r=p.getBoundingClientRect();
+        if(r.width>=full.width*.75&&r.width<=full.width*1.35&&
+           r.height>=full.height*.75&&r.height<=full.height*1.35&&
+           [...igURLs(p)].every(code=>code===identity.code)){
+          const other=routeMediaNodes(p,identity).some(n=>{
+            if(n===node)return false;
+            const q=intersection(clippedRect(n,p),viewport);
+            const overlap=intersection(q,selected.rect);
+            return q.width*q.height>=selected.area*.65&&
+              overlap.width*overlap.height<Math.min(q.width*q.height,selected.area)*.75;
+          });
+          if(!other)frame=p;
+        }
+        if(p===scope)break;
+      }
+      return frame;
+    }
+    function directPostTarget(root,identity){
+      if(!root||identity?.kind!=='p')return null;
+      const candidates=[];
+      const anchors=routePostLinks(root,identity).filter(a=>!a.querySelector('img,video'));
+      // Timestamp permalinks and plain canonical links both work, even
+      // when Instagram renders the direct post without an article element.
+      for(const a of anchors){
+        for(let p=a.parentElement;p&&root.contains(p);p=p.parentElement){
+          const codes=igURLs(p);
+          if(codes.size!==1||!codes.has(identity.code))break;
+          const frame=routePostFrame(p,identity);
+          if(frame){candidates.push({scope:p,frame});break;}
+          if(p===root)break;
+        }
+      }
+      const unique=candidates.filter((c,i)=>candidates.findIndex(x=>x.frame===c.frame)===i);
+      if(unique.length===1)return unique[0];
+      if(unique.length>1){
+        // Nested matches of the same carousel are allowed; disjoint
+        // media regions are not. Never guess between separate posts.
+        const outer=unique.find(c=>unique.every(x=>c.frame.contains(x.frame)));
+        return outer||null;
+      }
+      return null;
+    }
+    function validDirectPostTarget(target,identity){
+      const {scope,frame}=target;
+      if(!scope.isConnected||!frame.isConnected||!scope.contains(frame)||
+         igIdentity(location.href)?.code!==identity.code)return false;
+      const codes=igURLs(scope);
+      return codes.size===1&&codes.has(identity.code)&&routeMediaNodes(frame,identity).length>0;
+    }
+    function bindDirectPost(root,identity){
+      const target=directPostTarget(root,identity);
+      if(!target)return false;
+      const {scope,frame}=target;
+      const existing=[...mediaToolbars.values()].find(e=>e.group.isConnected&&(e.host===frame||e.host.contains(frame)||frame.contains(e.host))&&
+        e.group.dataset.metaMediaKey==='post:'+identity.code&&e.validate());
+      if(existing)return true;
+      controls(scope,'post:'+identity.code,()=>resolveCurrent(scope,identity,frame,true),null,{
+        host:frame,more:postMoreControl(scope,frame),
+        allResolver:()=>resolvePost(scope,identity,frame),
+        validate:()=>validDirectPostTarget(target,identity)
+      });
+      return true;
+    }
+
+    async function resolveCurrent(scope,identity,frame,exactFirst=false){
       const snapshot=captureCurrent(frame);
       if(!snapshot)return {files:[],missing:1};
       if(identity.kind==='reel'&&activeReelFor(snapshot,scope)?.code===identity.code){
@@ -430,23 +527,32 @@
         return {...data,files:file?[file]:[],missing:file?0:1,code:identity.code};
       }
       const embedded=igCollect(document,identity);
-      let file=matchCurrent(snapshot,embedded);
+      let file=matchCurrent(snapshot,embedded),record=embedded;
+      // On direct carousel pages, fetch the exact record before falling
+      // back to the displayed URL, so the original quality and ordinal
+      // can be recovered. img_index is only a navigation hint; never
+      // use it as proof of which image the user is currently viewing.
+      if(!file&&exactFirst){
+        const exact=await gridPostData(identity);
+        file=matchCurrent(snapshot,exact);
+        if(file)record=exact;
+      }
       if(!file&&snapshot.url)file={type:snapshot.type,url:snapshot.url,
         position:null};
-      if(file)return {...embedded,files:[file],missing:0,code:identity.code};
-      const resolved=await resolvePost(scope,identity);
+      if(file)return {...record,files:[file],missing:0,code:identity.code};
+      const resolved=await resolvePost(scope,identity,exactFirst?frame:scope);
       file=matchCurrent(snapshot,resolved);
       return {...resolved,files:file?[file]:[],missing:file?0:1,code:identity.code};
     }
 
-    async function resolvePost(scope,identity){
+    async function resolvePost(scope,identity,domScope=scope){
       if(identity.kind==='reel'){
         const active=activeRouteReel();
         if(active?.identity.code===identity.code&&scope.contains(active.node)){
           const data=await resolveActiveReel(active,scope,identity);if(data)return data;
         }
       }
-      let best=igDom(scope);
+      let best=igDom(domScope);
       if(best.missing&&best.files.every(f=>f.type==='image'))best={...best,files:[]};
       const embedded=igCollect(document,identity);
       // Prefer the verified complete exact-post record to DOM heuristics.
@@ -480,7 +586,7 @@
         }
       }
       // DOM cannot prove that hidden carousel slides were captured.
-      if(best.domOnly&&scope.querySelector('button[aria-label="Next"],[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"]'))
+      if(best.domOnly&&domScope.querySelector('button[aria-label="Next"],[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"]'))
         best={...best,missing:Math.max(1,best.missing)};
       if(identity.kind==='reel'&&!best.files.some(f=>f.type==='video'))return {...best,files:[],missing:Math.max(1,best.missing||0)};
       return best;
@@ -1309,9 +1415,11 @@
       if(!route&&settings.thumbnails)scanGridThumbnails();
       scheduleGridLayout();
       if(!settings.fullMedia)return;
+      const directBound=route?.kind==='p'&&bindDirectPost(document.querySelector('main,[role="main"]')||document.body,route);
       for(const article of articles){
         if(!nearViewport(article,innerHeight))continue;
         const id=postIdentity(article);
+        if(directBound&&id?.code===route.code)continue;
         const frame=mediaHost(article);
         if(!frame)continue;
         if(!id){bindUnidentifiedVideo(article,frame);continue;}
@@ -1324,7 +1432,7 @@
       }
       // Direct reel/post route without an article: accept only an unambiguous
       // main scope. Do not guess which video on an endless Reels feed is active.
-      if(route&&!articles.some(a=>postIdentity(a)?.code===route.code)){
+      if(route&&!directBound&&!articles.some(a=>postIdentity(a)?.code===route.code)){
         const main=document.querySelector('main');
         if(main&&!articles.length&&igURLs(main).size<=1&&
            (!igURLs(main).size||igURLs(main).has(route.code))&&
@@ -1414,6 +1522,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.3 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.4 Instagram loaded');
   }
 
