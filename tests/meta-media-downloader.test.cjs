@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -88,6 +88,25 @@ async function runSuite(source) {
   check(ig.uniqueVideoIdentity({type:'image',path:'/a.jpg'},fixtureDoc)?.code===reelId.code,'identify reel from paused cover');
   const conflictDoc={querySelectorAll:()=>[{textContent:JSON.stringify([videoRecord,{...videoRecord,code:'OtherReel'}])}]};
   check(ig.uniqueVideoIdentity({type:'image',path:'/a.jpg'},conflictDoc)===null,'shared cover across reels rejected');
+  const queryId=ig.igIdentity('https://www.instagram.com/p/DgkryeGE85A/?img_index=3&knvt=abc');
+  check(queryId?.code==='DgkryeGE85A'&&queryId.path==='/p/DgkryeGE85A/','query parameters do not change post identity');
+  check(ig.igIdentity('https://www.instagram.com/yaokuo/p/DgkryeGE85A/')?.code===queryId.code,'owner-prefixed permalink');
+  const third={type:'image',url:'https://s.fbcdn.net/third.jpg',position:3,aliases:['/third.jpg']};
+  const second={type:'image',url:'https://s.fbcdn.net/second.jpg',position:2,aliases:['/second.jpg']};
+  const album={files:[still,second,third],total:3,missing:0};
+  check(ig.matchCurrent({type:'image',path:'/third.jpg'},album)===third,'actual third slide matches exact media');
+  check(ig.matchCurrent({type:'image',path:'/second.jpg'},album)===second,'actual slide overrides stale URL index');
+  check(ig.matchCurrent({type:'image',path:'/unmatched.jpg'},album)===null,'unknown slide is not guessed');
+  // Test scoped discovery with a recommendation outside the primary post.
+  const start=source.indexOf('    function routePostLinks('),end=source.indexOf('    function validDirectPostTarget(',start);
+  function E(parent=null,ids=[],media=false){return {parentElement:parent,ids,media,children:[],contains(n){for(let x=n;x;x=x.parentElement)if(x===this)return true;return false;},querySelectorAll(){return this.links||[];}}}
+  const main=E(null,['DgkryeGE85A','OtherPost']),post=E(main,['DgkryeGE85A'],true),footer=E(post,['DgkryeGE85A']),link=E(footer),recommend=E(main,['OtherPost'],true);
+  link.href='https://www.instagram.com/yaokuo/p/DgkryeGE85A/';link.querySelector=()=>null;main.links=[link];
+  const scoped=source.slice(start,end).replace(/    function routePostFrame\(scope,identity\)\{[\s\S]*?\n    function directPostTarget\(/,'    function routePostFrame(scope,identity){return scope.media?scope:null;}\n    function directPostTarget(');
+  const target=new Function('igIdentity','igURLs',scoped+'return directPostTarget;')(ig.igIdentity,n=>new Set(n.ids));
+  check(target(main,queryId)?.scope===post,'primary post selected despite recommendations');
+  post.ids.push('OtherPost');check(target(main,queryId)===null,'ambiguous primary scope rejected');post.ids.pop();
+  post.media=false;check(target(main,queryId)===null,'never use recommendation-only media');post.media=true;
   const imageItem={pk:'101',user:{username:'a',pk:'10'},image_versions2:{candidates:[{url:'https://s.cdninstagram.com/1.jpg',width:100,height:100}]}};
   const videoItem={pk:'102',user:{username:'a',pk:'10'},media_type:2,video_versions:[{url:'https://s.cdninstagram.com/2.mp4',width:100,height:100}]};
   const group={id:'10',user:{username:'a',pk:'10'},items:[imageItem,videoItem]};
