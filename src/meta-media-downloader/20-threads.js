@@ -1129,6 +1129,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.3 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.4 Threads loaded');
   }
 
