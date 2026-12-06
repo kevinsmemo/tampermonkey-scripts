@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -41,4 +41,20 @@ check(packet.includes('&lt;測試&gt;&amp;')&&j?.ext==='.jpg'&&a.xmpEmbed(j.byte
 check(!source.includes('host.style'),'no host style mutation');
 check(!source.includes('unsafeWindow')&&!source.includes('document.cookie'),'no credentials or page hook');
 check([...source.matchAll(/\/\/ @connect\s+(\S+)/g)].map(m=>m[1]).join(',')==='cdn.syndication.twimg.com,pbs.twimg.com,video.twimg.com','host allowlist');
+
+// A quoted timestamp must not suppress the outer tweet's own media.
+const card={querySelectorAll(sel){if(sel==='[role="group"]')return [bar];if(sel==='time')return [outerTime,quoteTime];return [];},matches:()=>false};
+const node=(parent,href='',role=false)=>({parentElement:parent,href,closest:()=>card,matches:sel=>role?sel==='[role="link"]':sel==='a[href]'&&!!href,querySelector:()=>null,querySelectorAll:()=>[]});
+const outerTime=node(card),quoteTime=node(card);
+outerTime.closest=sel=>sel==='a[href]'?{href:'https://x.com/test/status/123'}:card;
+quoteTime.closest=sel=>sel==='a[href]'?{href:'https://x.com/other/status/999'}:card;
+const bar={closest:()=>card,parentElement:card,matches:()=>false,querySelector:()=>({}),querySelectorAll:()=>[{href:'https://x.com/test/status/123/analytics'}]};
+check(a.cardIdentity(card)?.id==='123','analytics identifies outer tweet despite quote timestamp');
+const local=node(card,'',true),media=node(local);
+check(a.tileOwned(media,card,{id:'123'}),'role-link media without nested permalink allowed');
+const foreign=node(card,'https://x.com/other/status/999/photo/1'),foreignMedia=node(foreign);
+check(!a.tileOwned(foreignMedia,card,{id:'123'}),'other tweet media excluded');
+check(a.uniqueIdentity([{id:'1'},{id:'2'}])===null,'ambiguous identity rejected');
+check(source.includes('檢查腳本執行狀態'),'runtime status menu');
+
 console.log(n+' regression checks passed');
