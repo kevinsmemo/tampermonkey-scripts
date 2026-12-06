@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.0.1
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,8 +22,8 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.0.0', CLASS='kevin-xmd', LIMIT=64*1024*1024;
-  const TWEET='article[data-testid="tweet"]';
+  const VERSION='1.0.1', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
     try{const v=GM_getValue('xmd-settings',{}),out={};for(const k of ['metadata','progress','debug'])if(typeof v[k]==='boolean')out[k]=v[k];return out;}catch(_){return {};}
   })()});
@@ -157,7 +157,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'1.0.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'1.0.1',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -277,32 +277,58 @@
   }
   // DOM ownership is based on the timestamp permalink and local media
   // link. Do not resolve quoted posts through the parent tweet.
-  function cardIdentity(card){
-    const ids=new Map();
-    for(const t of card.querySelectorAll('time[datetime]')){
-      if(t.closest(TWEET)!==card)continue;
-      const a=t.closest('a[href]'),id=a&&identity(a.href);
-      if(id&&!id.viewer)ids.set(id.id,id);
+  function uniqueIdentity(ids){
+    const map=new Map(ids.filter(Boolean).map(id=>[id.id,id]));
+    return map.size===1?[...map.values()][0]:null;
+  }
+  function withinQuote(node,card){
+    for(let p=node;p&&p!==card;p=p.parentElement){
+      if(p.matches('[data-testid="quoteTweet"],[data-testid="quotedTweet"]'))return true;
+      if(p.matches('[role="link"]')&&p.querySelector('[data-testid="tweetText"]')&&p.querySelector('a[href*="/status/"]'))return true;
     }
-    return ids.size===1?[...ids.values()][0]:null;
+    return false;
+  }
+  function actionBar(card){
+    const reply='[data-testid="reply"],button[aria-label$="回覆"],button[aria-label$="Reply" i]';
+    const groups=[...card.querySelectorAll('[role="group"]')].filter(n=>n.closest(TWEET)===card&&!withinQuote(n,card)&&n.querySelector(reply));
+    if(groups.length===1)return groups[0];
+    if(groups.length>1)return groups.find(g=>g.querySelector('a[href*="/analytics"]'))||null;
+    return null;
+  }
+  function cardIdentity(card){
+    const bar=actionBar(card);
+    // The analytics link belongs to the outer action row, even if a quote
+    // contributes its own timestamp and permalink to this article.
+    if(bar){
+      const ids=[...bar.querySelectorAll('a[href*="/analytics"]')].map(a=>identity(a.href.replace(/\/analytics\/?(?:[?#].*)?$/,'')));
+      const id=uniqueIdentity(ids);if(id)return id;
+    }
+    const times=[...card.querySelectorAll('time')].filter(t=>t.closest(TWEET)===card&&!withinQuote(t,card))
+      .map(t=>identity(t.closest('a[href]')?.href)).filter(id=>id&&!id.viewer);
+    const timed=uniqueIdentity(times);if(timed)return timed;
+    if(times.length)return null;
+    const links=[...card.querySelectorAll('a[href*="/status/"]')].filter(n=>n.closest(TWEET)===card&&!withinQuote(n,card))
+      .map(n=>identity(n.href)).filter(id=>id&&!id.viewer);
+    return uniqueIdentity(links);
   }
   function tileOwned(tile,card,id){
-    if(tile.closest(TWEET)!==card)return false;
+    if(tile.closest(TWEET)!==card||withinQuote(tile,card))return false;
     for(let p=tile;p&&p!==card;p=p.parentElement){
       const link=p.matches('a[href]')&&identity(p.href);
       if(link&&link.id!==id.id)return false;
       if(p.matches('[role="link"]')){
-        // Quoted tweet cards have their own status link or nested text.
-        // Exclude ambiguous role=link wrappers instead of guessing.
         const links=[...p.querySelectorAll('a[href*="/status/"]')].map(a=>identity(a.href)).filter(Boolean);
-        if(!links.length||links.some(x=>x.id!==id.id))return false;
+        // A local media wrapper may be role=link without any anchor.
+        // Reject explicit conflicting post links, not absent links.
+        if(links.some(x=>x.id!==id.id))return false;
       }
     }
     return true;
   }
   function snapshot(tile,verified){
     const v=tile.matches('video')?tile:tile.querySelector('video');
-    const player=!!v||tile.matches('[data-testid="videoPlayer"],[data-testid="videoComponent"]')||!!tile.querySelector('[data-testid="videoPlayer"],[data-testid="videoComponent"]');
+    const player=!!v||tile.matches('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"]')||!!tile.querySelector('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"]')||
+      /^(影片縮圖|视频缩略图|video thumbnail)$/i.test(tile.matches('img')?tile.alt:tile.querySelector('img')?.alt||'');
     const img=tile.matches('img')?tile:tile.querySelector('img[src*="pbs.twimg.com/"]');
     if(player){
       const direct=mp4(v?.currentSrc)||mp4(v?.src)||mp4(v?.querySelector('source')?.src);
@@ -313,8 +339,10 @@
     return p?{...p,type:'photo',verified}:null;
   }
   function tiles(card,id){
-    const all=[...card.querySelectorAll('[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"]')];
-    return all.filter(t=>tileOwned(t,card,id)&&!all.some(p=>p!==t&&p.contains(t))&&snapshot(t,true));
+    const selector='[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"],a[href*="/photo/"],a[href*="/video/"],video,img[src*="pbs.twimg.com/media/"],img[src*="pbs.twimg.com/ext_tw_video_thumb/"],img[src*="pbs.twimg.com/amplify_video_thumb/"],img[src*="pbs.twimg.com/tweet_video_thumb/"]';
+    const all=[...card.querySelectorAll(selector)].filter(t=>tileOwned(t,card,id)&&snapshot(t,true));
+    // Prefer the actual photo link/player wrapper, not its inner image.
+    return all.filter(t=>!all.some(p=>p!==t&&p.contains(t)));
   }
   function sameBox(a,b){
     return Math.abs(a.left-b.left)<4&&Math.abs(a.top-b.top)<4&&Math.abs(a.right-b.right)<4&&Math.abs(a.bottom-b.bottom)<4;
@@ -410,7 +438,7 @@
       host.appendChild(group);entries.set(tile,{id:id.id,group,host,card});
     }
     // All media stays in the tweet action row; thumbnails stay uncluttered.
-    const bar=[...card.querySelectorAll('[role="group"]')].find(n=>n.closest(TWEET)===card&&n.querySelector('[data-testid="reply"]'));
+    const bar=actionBar(card);
     if(bar){
       const old=entries.get(card);
       if(old?.id===id.id&&old.group.isConnected&&old.host===bar)return;
@@ -453,7 +481,7 @@
   function own(n){return n?.nodeType===1&&!!n.closest('.'+CLASS+',.'+CLASS+'-notice');}
   function watch(card){
     if(!card||watched.has(card))return;
-    watched.add(card);observer?.observe(card);if(!observer)pending.add(card);
+    watched.add(card);observer?.observe(card);if(!observer||near(card))pending.add(card);
   }
   function discover(root){
     if(root.matches?.(TWEET))watch(root);
@@ -497,6 +525,12 @@
       for(const [k,label] of [['metadata','內嵌 Metadata'],['progress','下載通知'],['debug','Debug Mode']]){
         GM_registerMenuCommand(label+'：'+(settings[k]?'開啟':'關閉'),()=>{settings={...prefs(),[k]:!prefs()[k]};GM_setValue('xmd-settings',settings);alert(label+'已'+(settings[k]?'開啟':'關閉')+'，重新整理可更新選單文字。');});
       }
+      GM_registerMenuCommand('檢查腳本執行狀態',()=>{
+        const cards=[...document.querySelectorAll(TWEET)].filter(c=>near(c));
+        const identified=cards.filter(c=>cardIdentity(c));
+        const media=identified.reduce((n,c)=>n+tiles(c,cardIdentity(c)).length,0);
+        alert('Twitter Media Downloader '+VERSION+'\n附近貼文：'+cards.length+'\n已辨識貼文：'+identified.length+'\n已辨識媒體：'+media+'\n下載工具列：'+document.querySelectorAll('.'+CLASS).length);
+      });
       GM_registerMenuCommand('查看診斷紀錄',()=>alert(diagnostics.length?JSON.stringify(diagnostics,null,2):'尚無紀錄'));
     }
     console.info('[Twitter Media Downloader] '+VERSION+' loaded');
