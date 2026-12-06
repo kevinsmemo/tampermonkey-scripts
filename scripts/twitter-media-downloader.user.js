@@ -37,7 +37,7 @@
   // network interception. The embed endpoint is first-party and anonymous.
   function identity(raw){
     const m=/^(?:https:\/\/(?:www\.)?(?:x\.com|twitter\.com))?\/(?:([A-Za-z0-9_]{1,15})\/status|i\/(?:web\/)?status)\/(\d{1,25})(?:\/(photo|video)\/(\d{1,2}))?\/?(?:[?#].*)?$/.exec(String(raw||''));
-    return m?{user:m[1]||null,id:m[2],viewer:m[3]||null,index:m[4]?Number(m[4]):null}:null;
+    return m?{user:m[1]?.toLowerCase()==='i'?null:m[1]||null,id:m[2],viewer:m[3]||null,index:m[4]?Number(m[4]):null}:null;
   }
   function photo(raw){
     const m=/^https:\/\/pbs\.twimg\.com\/media\/([A-Za-z0-9_-]+)(?:\.(jpg|jpeg|png|webp|gif))?(?::(?:orig|large|medium|small|thumb|\d+x\d+))?(?:\?([^#]*))?$/i.exec(String(raw||''));
@@ -128,8 +128,8 @@
   async function fetchRecord(id){
     const key=id.id+':'+(id.user||'').toLowerCase(),now=Date.now();
     for(const [k,v] of cache)if(v.until<=now)cache.delete(k);
-    if(cache.has(key))return cache.get(key).record;
-    if(inflight.has(key))return inflight.get(key);
+    if(cache.has(key)){if(settings.debug)log('cache','hit');return cache.get(key).record;}
+    if(inflight.has(key)){if(settings.debug)log('cache','coalesced');return inflight.get(key);}
     const load=(async()=>{
       try{
         // Public embed token calculation documented by react-tweet; no
@@ -308,7 +308,8 @@
       const direct=mp4(v?.currentSrc)||mp4(v?.src)||mp4(v?.querySelector('source')?.src);
       return {type:'video',key:videoKey(direct),poster:posterKey(v?.poster)||posterKey(img?.currentSrc||img?.src),url:direct,verified};
     }
-    const p=photo(img?.currentSrc||img?.src);
+    if(!img||!img.complete||!img.naturalWidth)return null;
+    const p=photo(img.currentSrc||img.src);
     return p?{...p,type:'photo',verified}:null;
   }
   function tiles(card,id){
@@ -337,7 +338,8 @@
       seen.add(snap.key);files.push({type:snap.type,url:snap.url,ext:snap.type==='video'?'mp4':snap.ext,key:snap.key,position:null});
     }
     const time=card&&[...card.querySelectorAll('time[datetime]')].find(t=>identity(t.closest('a[href]')?.href)?.id===id.id);
-    return {id:id.id,user:id.user,published:iso(time?.dateTime),caption:card?.querySelector('[data-testid="tweetText"]')?.innerText||null,
+    const textNode=card&&[...card.querySelectorAll('[data-testid="tweetText"]')].find(t=>tileOwned(t,card,id));
+    return {id:id.id,user:id.user,published:iso(time?.dateTime),caption:textNode?.innerText||null,
       files,total:null,missing:true};
   }
   let notice=null,noticeTimer=null;
@@ -361,9 +363,9 @@
       if(!valid()){notify('頁面已切換，下載取消');return;}
       if(mode==='current'){
         const exact=matchFile(record,snap);
-        if(exact)files=[exact];
+        if(exact){files=[exact];if(settings.debug)log('match','exact');}
         else if(snap.verified&&snap.url&&(!record||!record.files.length)){
-          record=domRecord(id,card,[snap]);files=record.files;
+          record=domRecord(id,card,[snap]);files=record.files;if(settings.debug)log('match','direct-dom');
         }
       }else{
         if(record?.files.length)files=record.files;
@@ -379,7 +381,8 @@
       notify(failed?'下載 '+(files.length-failed)+' / '+files.length+'，部分失敗':
         mode==='all'&&record.missing?'已下載 '+files.length+' 個，未能確認完整貼文':
         '已下載 '+files.length+' 個'+(settings.metadata?'（'+embedded+' 個內嵌 Metadata）':''));
-    }finally{jobs.delete(key);button.disabled=false;}
+    }catch(_){log('download','unexpected-error');notify('下載失敗，請查看診斷紀錄');}
+    finally{jobs.delete(key);button.disabled=false;}
   }
   const icon=(all)=>all?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16H6a4.5 4.5 0 0 1-.5-9A6.5 6.5 0 0 1 18 8a4 4 0 0 1 0 8h-1M12 11v10m-4-4 4 4 4-4"/></svg>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>';
   const entries=new Map();let viewerEntry=null;
