@@ -1,17 +1,17 @@
-# Twitter Media Downloader 1.0.0
+# Twitter Media Downloader 1.1.0
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
 - Thumbnail: one download button at the upper right, only if a safe native positioned media wrapper exists.
 - Tweet action row: download all media belonging to the exact tweet.
 - Photo/video viewer: current and all controls when the active media and a safe host can be identified.
-- Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; GIF is saved as MP4.
+- Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; GIF can be converted locally or saved as MP4.
 - Resolves exact tweet ID via X's own public syndication endpoint only on a user click. No third-party downloader, cookies, auth headers, fetch/XHR hooks, auto scrolling or account-wide bulk downloads. Protected/withheld/deleted posts and HLS-only media may not resolve. Direct verified CDN URLs from visible media are a fallback; partial all-downloads are reported explicitly.
 - Filename: YYYYMMDD_X_username_tweetID_ordinal.ext; Taiwan date. Unknown ordinal gets a stable media hash, unknown date is labelled unknown-date.
 - Optional embedded XMP, JPEG/PNG/MP4 only, using the existing Meta downloader's non-reencoding writer. Existing XMP, unsupported types, files larger than 64 MiB and failed metadata reads retain direct original download. No content is uploaded anywhere.
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
-- Synthetic tests: 26 regression checks passed. Real X browser layout, endpoint availability and actual media download have not been verified.
+- Synthetic tests: 43 regression checks passed. Real X browser layout, endpoint availability and actual media download have not been verified.
 
 ## Development
 
@@ -28,3 +28,9 @@ node tests/twitter-media-downloader.test.cjs
 - https://www.tampermonkey.net/documentation.php — GM download and request APIs.
 
 Original implementation; XMP writer reused from this repository's Meta Media Downloader. Third-party projects are references, not bundled dependencies.
+
+## GIF mode (1.1.0)
+
+Tampermonkey menu cycles GIF (default), MP4 + GIF, MP4. Only exact records classified as `animated_gif` are converted. Normal videos remain MP4. Local GIF89a encoder uses a 256-color RGB332 palette; up to 480px on the longest side, 12 fps, 160 frames, 30 seconds, 24 MiB input, 32 MiB output, one conversion at a time. Longer, busy or failed conversions fall back to MP4. GIF is a lossy conversion of the available MP4 and does not have embedded XMP in this release. No external dependencies or extra permissions. Live browser video decoding and downloads still require acceptance testing.
+
+References: https://giflib.sourceforge.net/gifstandard/GIF89a.html and https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/seeked_event
