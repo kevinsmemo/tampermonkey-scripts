@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,gifPlan,gifDelay,gifPalette,gifIndices,gifLZW,gifBlocks,gifHeader,gifFrame,gifModeFor,prefs};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -56,5 +56,43 @@ const foreign=node(card,'https://x.com/other/status/999/photo/1'),foreignMedia=n
 check(!a.tileOwned(foreignMedia,card,{id:'123'}),'other tweet media excluded');
 check(a.uniqueIdentity([{id:'1'},{id:'2'}])===null,'ambiguous identity rejected');
 check(source.includes('檢查腳本執行狀態'),'runtime status menu');
+
+
+// Independent 9-bit decoder with GIF dictionary semantics. Confirm pixels
+// survive LZW compression, including repeated dictionary clear codes.
+function decode9(bytes){
+  let acc=0,bits=0,dict=[],prev=null,next=258,output=[];
+  for(const b of bytes){
+    acc|=b<<bits;bits+=8;if(bits<9)continue;
+    const code=acc&511;acc>>>=9;bits-=9;
+    if(code===256){dict=Array.from({length:256},(_,i)=>[i]);prev=null;next=258;continue;}
+    if(code===257)return output;
+    const entry=code===next&&prev?[...prev,prev[0]]:dict[code];
+    if(!entry)throw Error('invalid LZW '+code);
+    output.push(...entry);
+    if(prev)dict[next++]=[...prev,entry[0]];
+    if(next>=512)throw Error('unexpected code-width increase');
+    prev=entry;
+  }
+  throw Error('missing end code');
+}
+const noisy=Uint8Array.from({length:4096},(_,i)=>(i*37+(i>>3)*19)&255);
+const decoded=decode9(a.gifLZW(noisy));
+check(decoded.length===noisy.length&&decoded.every((v,i)=>v===noisy[i]),'GIF LZW with resets');
+const solid=new Uint8Array(10000).fill(42),compressed=a.gifLZW(solid);
+check(compressed.length<solid.length&&decode9(compressed).every(v=>v===42),'GIF LZW repeated colors');
+const plan=a.gifPlan(1920,1080,12);
+check(plan.width<=480&&plan.height<=480&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
+check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
+let longRejected=false;try{a.gifPlan(200,200,31);}catch(_){longRejected=true;}
+check(longRejected,'long input rejected rather than truncated');
+check(a.gifIndices(Uint8Array.from([255,255,255,255,0,0,0,255])).join(',')==='255,0','palette mapping');
+const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,255));
+check(String.fromCharCode(...header[0].slice(0,6))==='GIF89a'&&header[1].length===768,'GIF89a header');
+check(header[2][16]===0&&header[2][17]===0,'infinite loop');
+check(frame[0][0]===0x21&&frame[0][8]===0x2c&&frame[0][18]===8&&frame[1][frame[1].length-1]===0,'frame structure');
+check(a.gifModeFor(gif.files[0],'gif')==='gif'&&a.gifModeFor(r.files[1],'gif')==='mp4','only classified GIF converted');
+check(a.gifModeFor(gif.files[0],'both')==='both'&&a.gifModeFor(gif.files[0],'mp4')==='mp4','all format choices');
+check(a.prefs().gifMode==='gif','default GIF format');
 
 console.log(n+' regression checks passed');
