@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.0.1
+// @version      1.1.0
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,10 +22,10 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.0.1', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.1.0', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
-  const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
-    try{const v=GM_getValue('xmd-settings',{}),out={};for(const k of ['metadata','progress','debug'])if(typeof v[k]==='boolean')out[k]=v[k];return out;}catch(_){return {};}
+  const prefs=()=>({metadata:true,progress:true,debug:false,gifMode:'gif',...(()=>{
+    try{const v=GM_getValue('xmd-settings',{}),out={};for(const k of ['metadata','progress','debug'])if(typeof v[k]==='boolean')out[k]=v[k];if(['gif','mp4','both'].includes(v.gifMode))out.gifMode=v.gifMode;return out;}catch(_){return {};}
   })()});
   let settings=prefs();
   const diagnostics=[],cache=new Map(),inflight=new Map(),jobs=new Set();
@@ -157,7 +157,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'1.0.1',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'1.1.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -258,13 +258,137 @@
       try{GM_download({url,name,anonymous:true,saveAs:false,onload:resolve,onerror:reject,ontimeout:reject});}catch(e){reject(e);}
     });
   }
-  async function save(record,file){
+  // Local GIF89a encoder. RGB332 palette, LZW with early dictionary clears
+  // (fixed 9-bit codes), complete loop, frame-by-frame bounded memory.
+  const GIF_OUTPUT_LIMIT=32*1024*1024,GIF_INPUT_LIMIT=24*1024*1024;
+  let gifBusy=false;
+  function gifPlan(width,height,duration){
+    if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1||
+       !Number.isFinite(duration)||duration<=0||duration>30)throw Error('gif-duration-or-size');
+    const count=Math.max(1,Math.min(160,Math.ceil(duration*12)));
+    const scale=Math.min(1,480/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
+    return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration};
+  }
+  function gifDelay(plan,i){
+    const total=Math.max(plan.count*2,Math.round(plan.duration*100));
+    return Math.round(total*(i+1)/plan.count)-Math.round(total*i/plan.count);
+  }
+  function gifPalette(){
+    const p=new Uint8Array(768);
+    for(let i=0;i<256;i++){
+      p[i*3]=Math.round((i>>5)*255/7);
+      p[i*3+1]=Math.round(((i>>2)&7)*255/7);
+      p[i*3+2]=Math.round((i&3)*255/3);
+    }
+    return p;
+  }
+  function gifIndices(rgba){
+    const out=new Uint8Array(rgba.length/4);
+    for(let i=0,j=0;i<rgba.length;i+=4,j++)out[j]=(Math.round(rgba[i]*7/255)<<5)|(Math.round(rgba[i+1]*7/255)<<2)|Math.round(rgba[i+2]*3/255);
+    return out;
+  }
+  function gifLZW(pixels){
+    if(!pixels.length)throw Error('gif-empty');
+    const bytes=new Uint8Array(Math.ceil((pixels.length*2+3)*9/8));
+    let size=0,bits=0,acc=0,next=258,dict=new Map();
+    const emit=code=>{acc|=code<<bits;bits+=9;while(bits>=8){bytes[size++]=acc&255;acc>>>=8;bits-=8;}};
+    emit(256);let prefix=pixels[0];
+    for(let i=1;i<pixels.length;i++){
+      const value=pixels[i],key=(prefix<<8)|value,found=dict.get(key);
+      if(found!==undefined){prefix=found;continue;}
+      emit(prefix);
+      if(next<510)dict.set(key,next++);
+      else{emit(256);dict.clear();next=258;}
+      prefix=value;
+    }
+    emit(prefix);emit(257);if(bits)bytes[size++]=acc&255;
+    return bytes.slice(0,size);
+  }
+  function gifBlocks(bytes){
+    const result=new Uint8Array(bytes.length+Math.ceil(bytes.length/255)+1);
+    let n=0;
+    for(let i=0;i<bytes.length;i+=255){const block=bytes.subarray(i,i+255);result[n++]=block.length;result.set(block,n);n+=block.length;}
+    result[n]=0;return result;
+  }
+  function gifHeader(w,h){
+    const word=n=>[n&255,n>>8];
+    return [Uint8Array.from([71,73,70,56,57,97,...word(w),...word(h),0xf7,0,0]),gifPalette(),
+      Uint8Array.from([0x21,0xff,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0])];
+  }
+  function gifFrame(w,h,delay,indices){
+    if(indices.length!==w*h)throw Error('gif-frame-size');
+    const word=n=>[n&255,n>>8];
+    return [Uint8Array.from([0x21,0xf9,4,4,...word(delay),0,0,0x2c,0,0,0,0,...word(w),...word(h),0,8]),
+      gifBlocks(gifLZW(indices))];
+  }
+  function waitVideo(video,event,ready,action,deadline){
+    return new Promise((resolve,reject)=>{
+      let timer,finished=false;
+      const finish=err=>{if(finished)return;finished=true;clearTimeout(timer);video.removeEventListener(event,onready);video.removeEventListener('error',onerror);err?reject(Error(err)):resolve();};
+      const onready=()=>{if(ready())finish();};
+      const onerror=()=>finish('gif-decode');
+      const remaining=Math.min(10000,deadline-Date.now());
+      if(remaining<=0){reject(Error('gif-timeout'));return;}
+      video.addEventListener(event,onready);video.addEventListener('error',onerror);
+      timer=setTimeout(()=>finish('gif-timeout'),remaining);
+      try{action?.();if(ready())finish();}catch(_){finish('gif-decode');}
+    });
+  }
+  async function convertGif(raw){
+    const deadline=Date.now()+90000;
+    const url=URL.createObjectURL(new Blob([raw],{type:'video/mp4'}));
+    const video=document.createElement('video'),canvas=document.createElement('canvas');
+    video.muted=true;video.playsInline=true;video.preload='auto';
+    try{
+      await waitVideo(video,'loadeddata',()=>video.readyState>=2,()=>{video.src=url;video.load();},deadline);
+      const plan=gifPlan(video.videoWidth,video.videoHeight,video.duration);
+      canvas.width=plan.width;canvas.height=plan.height;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true,alpha:false});
+      if(!ctx)throw Error('gif-canvas');
+      const parts=gifHeader(plan.width,plan.height);let size=parts.reduce((n,p)=>n+p.length,0);
+      for(let i=0;i<plan.count;i++){
+        if(Date.now()>deadline)throw Error('gif-timeout');
+        const target=i*plan.duration/plan.count;
+        if(i>0)await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.05,()=>{video.currentTime=target;},deadline);
+        ctx.drawImage(video,0,0,plan.width,plan.height);
+        const indices=gifIndices(ctx.getImageData(0,0,plan.width,plan.height).data);
+        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),indices);
+        for(const p of frame){size+=p.length;if(size>GIF_OUTPUT_LIMIT)throw Error('gif-output-limit');parts.push(p);}
+        if(i%8===0||i===plan.count-1)notify('GIF 轉檔中 '+(i+1)+' / '+plan.count);
+        await new Promise(r=>setTimeout(r,0));
+      }
+      parts.push(Uint8Array.of(0x3b));
+      return new Blob(parts,{type:'image/gif'});
+    }finally{
+      video.pause();video.removeAttribute('src');video.load();URL.revokeObjectURL(url);canvas.width=0;canvas.height=0;
+    }
+  }
+  function gifModeFor(file,mode){return file.type==='animated_gif'&&file.ext==='mp4'&&mp4(file.url)?mode:'mp4';}
+  async function saveMedia(record,file){
+    const mode=gifModeFor(file,settings.gifMode);
+    if(mode==='mp4')return {embedded:await save(record,file),converted:0,fallback:0};
+    let raw=null,converted=0,fallback=0,embedded=false;
+    if(!gifBusy){
+      gifBusy=true;
+      try{
+        raw=await request(file.url,'video.twimg.com','arraybuffer',GIF_INPUT_LIMIT,25000);
+        const blob=await convertGif(raw);
+        await download(blob,filename(record,{...file,ext:'gif'}));
+        converted=1;log('gif','converted');
+      }catch(e){log('gif',/^gif-[a-z-]+$/.test(e.message)?e.message:'conversion-failed');fallback=1;}
+      finally{gifBusy=false;}
+    }else{fallback=1;log('gif','busy-fallback');}
+    if(mode==='both'||!converted)embedded=await save(record,file,raw);
+    return {embedded,converted,fallback};
+  }
+
+  async function save(record,file,existingRaw=null){
     const name=filename(record,file);
     if(settings.metadata&&['jpg','png','mp4'].includes(file.ext)){
       let blob=null;
       try{
         const host=file.ext==='mp4'?'video.twimg.com':'pbs.twimg.com';
-        const raw=await request(file.url,host,'arraybuffer',LIMIT,25000);
+        const raw=existingRaw||await request(file.url,host,'arraybuffer',LIMIT,25000);
         const packet=xmpPacket({platform:'X',account:record.user,code:record.id,source:'https://x.com/'+(record.user||'i/web')+'/status/'+record.id,
           published:record.published,caption:record.caption,ordinal:file.position,total:record.total,
           downloadedAt:new Date().toISOString(),kind:file.type});
@@ -400,15 +524,15 @@
         else{record=domRecord(id,card,snaps);files=record.files;}
       }
       if(!files.length){log('download','unresolved');notify('無法取得可下載的原始媒體');return;}
-      let failed=0,embedded=0;
+      let failed=0,embedded=0,converted=0,fallback=0;
       for(let i=0;i<files.length;i++){
         notify('下載中 '+(i+1)+' / '+files.length);
-        try{if(await save(record,files[i]))embedded++;}catch(_){failed++;log('save','failed');}
+        try{const result=await saveMedia(record,files[i]);if(result.embedded)embedded++;converted+=result.converted;fallback+=result.fallback;}catch(_){failed++;log('save','failed');}
       }
       log('download',failed?'failed':record.missing?'partial':'done');
       notify(failed?'下載 '+(files.length-failed)+' / '+files.length+'，部分失敗':
         mode==='all'&&record.missing?'已下載 '+files.length+' 個，未能確認完整貼文':
-        '已下載 '+files.length+' 個'+(settings.metadata?'（'+embedded+' 個內嵌 Metadata）':''));
+        '已下載 '+files.length+' 項媒體'+(converted?'，'+converted+' 個 GIF':'')+(fallback?'，'+fallback+' 個改存 MP4':'')+(settings.metadata?'（'+embedded+' 個內嵌 Metadata）':''));
     }catch(_){log('download','unexpected-error');notify('下載失敗，請查看診斷紀錄');}
     finally{jobs.delete(key);button.disabled=false;}
   }
@@ -525,6 +649,11 @@
       for(const [k,label] of [['metadata','內嵌 Metadata'],['progress','下載通知'],['debug','Debug Mode']]){
         GM_registerMenuCommand(label+'：'+(settings[k]?'開啟':'關閉'),()=>{settings={...prefs(),[k]:!prefs()[k]};GM_setValue('xmd-settings',settings);alert(label+'已'+(settings[k]?'開啟':'關閉')+'，重新整理可更新選單文字。');});
       }
+      GM_registerMenuCommand('GIF 格式：'+({gif:'GIF',mp4:'MP4',both:'MP4 + GIF'}[settings.gifMode]),()=>{
+        const next={gif:'both',both:'mp4',mp4:'gif'}[prefs().gifMode];
+        settings={...prefs(),gifMode:next};GM_setValue('xmd-settings',settings);
+        alert('GIF 儲存格式已切換為 '+({gif:'GIF',mp4:'MP4',both:'MP4 + GIF'}[next])+'。立即生效；重新整理更新選單文字。');
+      });
       GM_registerMenuCommand('檢查腳本執行狀態',()=>{
         const cards=[...document.querySelectorAll(TWEET)].filter(c=>near(c));
         const identified=cards.filter(c=>cardIdentity(c));
