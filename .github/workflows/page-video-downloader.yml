@@ -1,0 +1,22 @@
+name: Page Video Downloader regression
+on:
+  push:
+    branches: [feat/page-video-downloader]
+    paths:
+      - scripts/page-video-downloader.user.js
+      - tests/page-video-downloader.test.mjs
+      - .github/workflows/page-video-downloader.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: node --version
+      - run: node --check scripts/page-video-downloader.user.js
+      - run: node --test tests/page-video-downloader.test.mjs

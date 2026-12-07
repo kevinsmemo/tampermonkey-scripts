@@ -36,6 +36,18 @@ exiftool -XMP-dc:Source -XMP-dc:Title -XMP-xmp:MetadataDate video.mp4
 
 Reference: Adobe XMP Specification Part 3, MPEG-4 placement; ExifTool QuickTime UUID tags.
 
+
+## Automated regression baseline
+
+Run offline with Node.js 20 or later (no npm install required):
+
+```sh
+node --check scripts/page-video-downloader.user.js
+node --test tests/page-video-downloader.test.mjs
+```
+
+The test harness exposes internal helpers only in a VM copy, with network disabled and local site settings stubbed. It does not change the installed userscript. The scoped GitHub Actions workflow runs on changes to this script or its regression infrastructure on the feature branch. Synthetic tests do not establish real browser playback, real TS remux quality, ExifTool interoperability, or CORS compatibility. Those remain manual acceptance tasks. TODO tests identify unresolved range and compression behavior; they are not passing checks.
+
 ## Regression checklist
 
 - Check userscript syntax, local allowlist, no new grants, source selection and protected-source refusal.

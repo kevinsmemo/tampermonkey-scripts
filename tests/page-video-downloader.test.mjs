@@ -1,0 +1,144 @@
+// Offline unit/transport tests; no browser, real media URLs, credentials or dependencies.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { webcrypto } from 'node:crypto';
+
+const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
+const anchor = '  if(enabledOrigins().includes(origin))start();';
+assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux';
+const window = {}; window.top = window.self = window;
+const page = 'https://example.invalid/watch?v=abc';
+const sandbox = {
+  window, location: new URL(page), URL, URLSearchParams, Uint8Array, DataView,
+  TextEncoder, TextDecoder, AbortController, Blob, crypto: webcrypto,
+  setTimeout, clearTimeout, GM_getValue: (_key, fallback) => fallback,
+  GM_registerMenuCommand: () => {}, fetch: () => { throw Error('Unexpected network request'); }
+};
+// Expose private helpers in a test-only copy. The installed script is not altered.
+runInNewContext(source.replace(anchor, '  globalThis.pvdTest = {' + names + '};\n' + anchor), sandbox, {filename: 'page-video-downloader.user.js'});
+const p = sandbox.pvdTest;
+const plain = value => JSON.parse(JSON.stringify(value));
+const enc = new TextEncoder();
+const ts = id => { const b = new Uint8Array(376); b[0] = b[188] = 0x47; b[1] = id; return b; };
+const box = (type, payload = new Uint8Array()) => {
+  const b = new Uint8Array(8 + payload.length);
+  new DataView(b.buffer).setUint32(0, b.length);
+  b.set(enc.encode(type), 4); b.set(payload, 8); return b;
+};
+const base = 'https://example.invalid/hls/index.m3u8';
+const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
+const snapshot = {
+  title: 'A & B', webpage_url: page, description: 'x < y',
+  downloaded_at: '2026-01-01T00:00:00.000Z',
+  downloader: {name:'Page Video Downloader',version:'1.4.0'}
+};
+
+test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
+test('classify direct, HLS, DASH, blob and unsafe URLs', () => {
+  for (const [url,kind] of [['a.mp4','direct'],['a.m3u8','hls'],['a.mpd','dash'],['blob:abc','blob'],['javascript:alert(1)','invalid'],['https://user:pass@example.invalid/a.mp4','invalid']])
+    assert.equal(p.classify(url,base).kind,kind);
+});
+test('reject player with mediaKeys even if a direct URL exists', () => {
+  assert.equal(p.sourceFor({mediaKeys:{},currentSrc:'https://example.invalid/a.mp4'},page).kind,'drm');
+});
+test('finite HLS resolves relative segment URLs and duration', () => {
+  const r=p.parseHLS(media,base);
+  assert.equal(r.kind,'media'); assert.equal(r.duration,5);
+  assert.deepEqual(plain(r.segments),['https://example.invalid/hls/a.ts','https://example.invalid/hls/b.ts']);
+});
+test('highest resolution then bandwidth', () => {
+  const m='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1280x720\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\nhigh.m3u8';
+  assert.equal(p.parseHLS(m,base).variants[0].url,'https://example.invalid/hls/high.m3u8');
+});
+test('highest external-audio variant is rejected, not silently downgraded', () => {
+  const m='#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=1280x720\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200,RESOLUTION=1920x1080,AUDIO="a"\nhigh.m3u8';
+  assert.throws(()=>p.parseHLS(m,base),/分離音軌/);
+});
+test('reject encryption, live, discontinuity and insecure segment URLs', () => {
+  for(const m of [media.replace('#EXTINF:2,','#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:2,'),media.replace('#EXT-X-ENDLIST',''),media.replace('#EXTINF:2,','#EXT-X-DISCONTINUITY\n#EXTINF:2,'),media.replace('a.ts','http://example.invalid/a.ts')])
+    assert.throws(()=>p.parseHLS(m,base));
+});
+test('TS framing and scrambling flags', () => {
+  const b=ts(1);assert.equal(p.validTS(b),true);
+  b[3]=0x80;assert.equal(p.validTS(b),false);
+  assert.equal(p.validTS(new Uint8Array(10)),false);
+});
+test('MP4 boxes and protected initialization markers', () => {
+  assert.deepEqual(plain(p.boxTypes(box('moof'))),['moof']);
+  assert.equal(p.boxTypes(new Uint8Array(9)).length,0);
+  assert.equal(p.protectedInit(box('pssh')),true);
+});
+test('complete visible HTTP range versus truncated resource', () => {
+  assert.equal(p.completeHLSResponse(206,'bytes 0-9/10',10,10),true);
+  assert.equal(p.completeHLSResponse(206,'bytes 0-4/10',5,5),false);
+  assert.equal(p.completeHLSResponse(200,null,10,9),false);
+});
+test.todo('HTTP 206 without exposed Content-Range: establish a fail-safe policy with browser CORS fixtures');
+test.todo('Compressed HTTP responses: distinguish encoded Content-Length from decoded bytes');
+test('retry temporary failures twice; do not retry 404 or 403', async () => {
+  for (const [status,expected] of [[503,3],[429,3],[404,1],[403,1]]) {
+    let calls=0;
+    await assert.rejects(p.readHLSStage(async()=>{calls++;throw new p.HLSError('test',status);},base,100,()=>true,'fixture',false,null,()=>{},async()=>{}));
+    assert.equal(calls,expected);
+  }
+});
+test('already cancelled job makes no request', async () => {
+  const controller=new AbortController();controller.abort();
+  let calls=0;
+  await assert.rejects(p.readHLSStage(async()=>{calls++;},base,100,()=>true,'fixture',false,controller.signal));
+  assert.equal(calls,0);
+});
+test('parallel completion preserves manifest order', async () => {
+  let active=0,peak=0;
+  const read=async url=>{
+    if(url===base)return {url,bytes:enc.encode(media)};
+    active++;peak=Math.max(peak,active);
+    const a=url.endsWith('a.ts');
+    await new Promise(resolve=>setTimeout(resolve,a?20:1));
+    active--;return {url,bytes:ts(a?1:2)};
+  };
+  const r=await p.hlsDownload(base,()=>true,()=>{},read);
+  assert.equal(peak,2);assert.equal(r.ext,'ts');
+  assert.deepEqual(Array.from(r.parts,b=>b[1]),[1,2]);
+});
+test('safe provenance strips tokens and fragment', () => {
+  assert.equal(p.safePageURL(page+'&token=secret&signature=secret#fragment'),page);
+  assert.equal(p.safePageURL('https://user:pass@example.invalid/a'),'');
+});
+test('XML escapes punctuation and removes invalid control characters', () => {
+  assert.equal(p.xml('A & <B>\u0000'),'A &amp; &lt;B&gt;');
+});
+test('append XMP without modifying original MP4 parts', () => {
+  const parts=[box('ftyp'),box('moov'),box('mdat',Uint8Array.of(1,2,3))];
+  const original=parts.map(b=>b.slice());
+  const r=p.prepareExport({parts,ext:'mp4'},snapshot);
+  assert.equal(r.embedded,true);assert.equal(r.parts.length,4);
+  for(let i=0;i<parts.length;i++)assert.deepEqual(r.parts[i],original[i]);
+  const xmp=r.parts[3];
+  assert.equal(new DataView(xmp.buffer).getUint32(0),xmp.length);
+  assert.equal(Buffer.from(xmp.subarray(8,24)).toString('hex'),'be7acfcb97a942e89c71999491e3afac');
+  assert.match(new TextDecoder().decode(xmp.subarray(24)),/<dc:source>https:\/\/example.invalid\/watch\?v=abc<\/dc:source>/);
+  assert.equal(p.inspectAppendableMP4(r.parts),'existing_xmp');
+  assert.equal(p.prepareExport({parts:r.parts,ext:'mp4'},snapshot).embedded,false);
+});
+test('TS, open-ended MP4 and malformed MP4 require sidecar', () => {
+  assert.equal(p.prepareExport({parts:[ts(1)],ext:'ts'},snapshot).embedded,false);
+  const open=box('mdat');new DataView(open.buffer).setUint32(0,0);
+  assert.equal(p.inspectAppendableMP4([box('ftyp'),box('moov'),open]),'open_ended_box');
+  assert.equal(p.inspectAppendableMP4([box('mdat')]),'invalid_mp4');
+  assert.equal(p.shouldSaveInfo({json:false,hash:false},false),true);
+  assert.equal(p.shouldSaveInfo({json:false,hash:false},true),false);
+});
+test('SHA-256 covers final bytes; unavailable and size limit are explicit', async () => {
+  const info=await p.addDigest({},new Blob(['abc']),true);
+  assert.equal(info.sha256,'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal((await p.addDigest({},null,true)).sha256_status,'unavailable_browser_download');
+  assert.equal((await p.addDigest({},{size:128*1024*1024+1},true)).sha256_status,'skipped_size_limit');
+});
+test('bundled mux.js loads without a network dependency', () => {
+  assert.equal(typeof p.getMux().mp4.Transmuxer,'function');
+  assert.equal(typeof p.getMux().mp2t.tools.inspect,'function');
+});
