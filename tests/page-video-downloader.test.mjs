@@ -68,7 +68,8 @@ test('TS framing and scrambling flags', () => {
 });
 test('MP4 boxes and protected initialization markers', () => {
   assert.deepEqual(plain(p.boxTypes(box('moof'))),['moof']);
-  assert.equal(p.boxTypes(new Uint8Array(9)).length,0);
+  const malformed=box('mdat');new DataView(malformed.buffer).setUint32(0,4);
+  assert.equal(p.boxTypes(malformed).length,0);
   assert.equal(p.protectedInit(box('pssh')),true);
 });
 test('complete visible HTTP range versus truncated resource', () => {
