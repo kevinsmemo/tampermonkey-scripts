@@ -1,0 +1,24 @@
+name: Userscript release validation
+on:
+  push:
+    branches: ['chore/userscript-release-foundation', 'release-candidate/**', 'release/userscripts']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: node --version
+      - run: |
+          node --check scripts/meta-media-downloader.user.js
+          node --check scripts/twitter-media-downloader.user.js
+          node --check scripts/page-video-downloader.user.js
+          node tools/check-userscript-release.cjs
+          node tools/build-meta-media-downloader.cjs --check
+          node tests/meta-media-downloader.test.cjs
+          node tests/twitter-media-downloader.test.cjs
+          node --test tests/page-video-downloader.test.mjs

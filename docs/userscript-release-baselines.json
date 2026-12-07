@@ -1,0 +1,30 @@
+{
+  "baselineMain": "ceee42cad3f123ee315986537ee97ec3642afdd2",
+  "stableBranch": "release/userscripts",
+  "scripts": [
+    {
+      "script": "meta-media-downloader",
+      "previousVersion": "7.0.4",
+      "version": "7.0.5",
+      "sourceCommit": "cc9c4a6516f343a371cc97ca6664d8bf1130ea27",
+      "path": "scripts/meta-media-downloader.user.js",
+      "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/meta-media-downloader.user.js"
+    },
+    {
+      "script": "twitter-media-downloader",
+      "previousVersion": "1.1.0",
+      "version": "1.1.1",
+      "sourceCommit": "554a1fa0bf9e3b0db48bcd3ae38589ba1a7fe012",
+      "path": "scripts/twitter-media-downloader.user.js",
+      "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/twitter-media-downloader.user.js"
+    },
+    {
+      "script": "page-video-downloader",
+      "previousVersion": "1.4.0",
+      "version": "1.4.1",
+      "sourceCommit": "96c6fcd67b3e2ed4a2893be1805bb482c3b78f3a",
+      "path": "scripts/page-video-downloader.user.js",
+      "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/page-video-downloader.user.js"
+    }
+  ]
+}

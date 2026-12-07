@@ -1,0 +1,66 @@
+# Meta Media Downloader 7.0.0
+
+Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
+
+## Installation
+Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## Instagram features in this release
+- Download all identifiable attachments of one post, including mixed carousels and Reels; select the highest-resolution exposed variant.
+- Upper-right media overlay: download arrow saves the current visible attachment; cloud download saves the entire post. The overlay uses IG Helper-style dimensions (26px controls, 18px glyphs) and translucent dark background.
+- Alt+I opens the currently identified original media; the standalone Open button was removed.
+- Current story and highlight, and profile image, when a uniquely identifiable source is exposed. Not bulk story archiving.
+- Alt+K downloads all post attachments; Alt+Shift+K downloads the current attachment; Alt+I opens current media. Shortcuts operate only on an unambiguous control group. Stories, highlights and profile images have only the current-media button.
+- Sequential file saving with per-post filename, partial failure indications.
+- Direct post/reel route, and feed articles with unambiguous identity. Unidentified items on the continuous Reels feed are deliberately skipped.
+- No implementation of all IG Helper extras (video controls, settings, tagging, locale packages, caching, audio/video stream remux, etc.). Direct MP4 only.
+
+## Security
+Only GM_download is granted. Same-origin Instagram reads are triggered by explicit actions; no credential export, third-party downloader, remote libraries, analytics, or auto-like. Downloads are restricted to recognized Meta media CDN hosts. Existing Threads button CSS, post scope, Copy as image handlers, and download routines remain unchanged.
+
+## Source and attribution
+Threads implementation retains its original MIT attribution. Reviewed user-exported IG Helper 5.4.6 (GPL-3.0-only) and Instagram Download Button 1.17.18 (MIT) for feature coverage and data-format compatibility. The Instagram adapter is independently implemented; neither IG script nor its bundled dependencies is included.
+
+## Verification
+6.0.0: 14 synthetic parser/security/core-comparison checks and two-host startup smoke checks passed. 6.1.0: 13 current-slide, media matching, ambiguity, UI dimension and Threads core comparison tests passed. Source is valid JavaScript. These are not live browser end-to-end tests. Check native single/mixed posts, Reels, stories, highlights, avatars, and Threads Copy as image before treating the integration as a full replacement.
+
+## 6.2.0: unified controls
+- Threads and Instagram post headers use current-media download and all-media cloud download icons, in that order, before the native More menu where identifiable. Threads no longer translates the native menu. Existing Instagram fallback toolbars are preserved.
+- Threads current-media selection snapshots visible, clipped media at click time, prefers an overlapping video over its poster, and matches exact media paths or known variants/posters. Ambiguous slides or unknown video sources are not guessed. All-media parsing and post/reply scoping remain unchanged; optional matching metadata is added to records.
+- Copy as image still physically removes the entire custom Threads toolbar before capture. No new grants. Shared icon renderer and both platform startup paths tested with synthetic fixtures; live browser confirmation remains necessary.
+
+## 6.3.0: filenames and embedded provenance
+- Shared naming: YYYYMMDD_IG-or-Threads_account_ordinal.ext, Taiwan UTC+8 publication date. Unknown dates use unknown-date, unknown ordinal NA with a short media-path hash. Known source data is not fabricated; posts on the same date may still have the same name.
+- Lossless XMP for JPEG APP1, PNG iTXt, MP4 top-level Adobe UUID. The original compressed content is not re-encoded. Exact post data, when available, supplies account, caption, published time, shortcode, post URL and ordinal/total; download time and tool version are recorded separately. Some metadata is unavailable on certain pages. Finder may not display custom XMP fields.
+- New GM_xmlhttpRequest permission restricted to fbcdn.net and cdninstagram.com, anonymous read only on a user download action, no third-party calls. 64 MiB limit and 25-second timeout for metadata reads. Existing XMP, unsupported types, oversized media, failed reads and failed Blob saves retain direct original download. Metadata writer does not merge existing XMP or write WebP/GIF/AVIF in this version. GM_download Blob support depends on Tampermonkey version.
+- Synthetic binary tests and mock download/fallback checks passed; actual browser and file-viewer interoperability is not yet verified.
+
+## 6.4.0: Threads feed and media viewer
+- Feed/post headers expose only download all. The media viewer exposes current and all (left to right), with a compact top-right floating toolbar that avoids the native close button when identified.
+- Viewer identity comes from the exact /media route, a unique viewer link, or a recent explicit click on media in a single identified post. Current media is sampled at click time in the actual viewer, with viewport/clipping/hit-test checks. No ordinal is invented if exact file matching fails.
+- Copy as image removes feed and viewer controls. Instagram and the 6.3.0 filename/XMP implementations remain intact (version provenance updated). No new permissions.
+- Synthetic identity/route and isolation checks passed. The current browser tab showed the ordinary feed, not the opened viewer; live viewer layout and download verification remain outstanding.
+
+
+## 7.0.0 cumulative optimization release
+
+- 6.7.0: Threads observes timestamps with IntersectionObserver, discovers added subtrees, invalidates cached card associations on native mutations, and indexes entries per card. Native thumbnail-relative CSS is retained. Instagram excludes its own mutations, limits work to near-viewport entries, and anchors regular media controls to local media geometry instead of the browser viewport. Instagram discovery still performs bounded-frequency scans; special viewer/story/fallback positioning remains dynamic.
+- 6.8.0: 30-second, 32-record in-memory cache for complete exact post responses, coalesced requests, per-action job locks, item-count progress notifications, and local stage/status diagnostics. Filenames include the original post ID (or a stable source/path hash when unavailable). The XMP writer supplies Blob parts instead of an additional concatenated full-size array; 64 MiB metadata limit and original-file fallback remain. Filenames are now YYYYMMDD_platform_account_postID_ordinal.ext.
+- 6.9.0: Tampermonkey menu toggles for metadata, thumbnails, full media, progress, debug, thumbnail hover-only display and larger icons. Settings require refresh and are stored in Tampermonkey's private per-script storage. New GM_getValue, GM_setValue and GM_registerMenuCommand grants; no additional network hosts. Diagnostic records are bounded, local, and contain only timestamps and stage/status codes.
+- 7.0.0: five ordered source fragments under src/meta-media-downloader; common runtime/media/metadata helpers and independent site adapters. The generated scripts/meta-media-downloader.user.js remains the sole installable script, without remote dependencies.
+
+### Developer workflow
+
+Edit the source fragments, then regenerate and check:
+
+```sh
+node tools/build-meta-media-downloader.cjs
+node tools/build-meta-media-downloader.cjs --check
+node tests/meta-media-downloader.test.cjs
+```
+
+The generated script was verified to equal the concatenated source fragments, with 32 synthetic regression checks passing in the JavaScript test harness. Live browser acceptance, performance measurements and download interoperability still require verification. No main-branch merge. Stable rollback baseline: 6.6.3 commit 846d028c06fc9c486137204624438685508e3d7f.
+
+## 7.0.5: stable update migration
+
+Update URLs and version identifiers only; download logic unchanged. Stable channel: https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/meta-media-downloader.user.js. Old branches and commits retained. Live browser acceptance remains separate.

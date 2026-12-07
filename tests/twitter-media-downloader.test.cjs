@@ -1,0 +1,98 @@
+// Dependency-free tests. Run: node tests/twitter-media-downloader.test.cjs
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
+const marker='  start();\n})();';
+assert.ok(source.includes(marker));
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,gifPlan,gifDelay,gifPalette,gifIndices,gifLZW,gifBlocks,gifHeader,gifFrame,gifModeFor,prefs};\n})();').replace('(() => {','return (() => {');
+const a=new Function('GM_getValue',instrument)(()=>({}));
+let n=0;function check(ok,label){assert.ok(ok,label);n++;}
+const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
+const p='https://pbs.twimg.com/media/abc?format=jpg&name=small',p2='https://pbs.twimg.com/media/def.png';
+const v1='https://video.twimg.com/ext_tw_video/123/pu/vid/320x180/a.mp4',v2='https://video.twimg.com/ext_tw_video/123/pu/vid/1280x720/b.mp4';
+const raw={id_str:id.id,user:{screen_name:'test'},created_at:'2026-11-23T18:00:00Z',text:'test',mediaDetails:[{type:'photo',media_url_https:p},{type:'video',media_url_https:'https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/a.jpg',video_info:{variants:[{url:v1,content_type:'video/mp4',bitrate:128},{url:v2,content_type:'video/mp4',bitrate:2048}]}},{type:'photo',media_url_https:p2}],quoted_tweet:{mediaDetails:[{type:'photo',media_url_https:'https://pbs.twimg.com/media/quote.jpg'}]}};
+const r=a.parseRecord(raw,id);
+check(id.id==='1234567890123456789'&&id.index===3,'route');
+check(a.identity('https://twitter.com/test/status/123')?.id==='123','legacy host');
+check(a.identity('https://x.com/i/web/status/123')?.user===null,'i/web route');
+check(a.identity('https://x.com/i/status/123')?.user===null,'i route');
+check(!a.identity('https://evil.com/test/status/123'),'external link rejected');
+check(a.photo(p)?.url.endsWith('name=orig'),'original quality');
+check(a.photo(p2)?.ext==='png','PNG');
+check(!a.photo('https://pbs.twimg.com.evil.test/media/abc.jpg'),'spoof host');
+check(!a.mp4('https://video.twimg.com/test.m3u8'),'manifest rejected');
+check(a.bestVideo(raw.mediaDetails[1].video_info.variants)===v2,'highest bitrate');
+check(r?.files.length===3&&r.files[1].url===v2,'mixed media');
+check(r.files.every(f=>f.key!=='quote'),'quote excluded');
+check(!a.parseRecord({...raw,id_str:'999'},id),'wrong ID');
+check(!a.parseRecord({...raw,user:{screen_name:'other'}},id),'wrong author');
+check(!a.parseRecord({...raw,__typename:'TweetTombstone'},id),'tombstone');
+check(a.matchFile(r,{type:'photo',key:'def'})?.position===3,'match photo');
+check(a.matchFile(r,{type:'video',poster:'ext_tw_video_thumb/123/pu/img/a'})?.position===2,'match video');
+check(!a.matchFile(r,{type:'video',verified:true}),'ambiguous video');
+check(a.parseRecord({...raw,mediaDetails:[{type:'video',video_info:{variants:[]}}]},id)?.missing===1,'partial record');
+check(a.filename(r,r.files[0])==='20261124_X_test_1234567890123456789_01.jpg','Taiwan date and post ID');
+const gif=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_info:{variants:[{url:v2}]}}]},id);
+check(gif?.files[0].type==='animated_gif'&&gif.files[0].ext==='mp4','GIF stored as MP4');
+check(a.matchFile(gif,{type:'video',verified:true})?.url===v2,'unique video');
+const packet=a.xmpPacket({account:'test',caption:'<測試>&',platform:'X'});
+const jpeg=Uint8Array.from([255,216,255,224,0,4,0,0,255,218,0,2,1,2,255,217]);
+const j=a.xmpEmbed(jpeg,packet);
+check(packet.includes('&lt;測試&gt;&amp;')&&j?.ext==='.jpg'&&a.xmpEmbed(j.bytes,packet)===null,'JPEG XMP and existing metadata');
+check(!source.includes('host.style'),'no host style mutation');
+check(!source.includes('unsafeWindow')&&!source.includes('document.cookie'),'no credentials or page hook');
+check([...source.matchAll(/\/\/ @connect\s+(\S+)/g)].map(m=>m[1]).join(',')==='cdn.syndication.twimg.com,pbs.twimg.com,video.twimg.com','host allowlist');
+
+// A quoted timestamp must not suppress the outer tweet's own media.
+const card={querySelectorAll(sel){if(sel==='[role="group"]')return [bar];if(sel==='time')return [outerTime,quoteTime];return [];},matches:()=>false};
+const node=(parent,href='',role=false)=>({parentElement:parent,href,closest:()=>card,matches:sel=>role?sel==='[role="link"]':sel==='a[href]'&&!!href,querySelector:()=>null,querySelectorAll:()=>[]});
+const outerTime=node(card),quoteTime=node(card);
+outerTime.closest=sel=>sel==='a[href]'?{href:'https://x.com/test/status/123'}:card;
+quoteTime.closest=sel=>sel==='a[href]'?{href:'https://x.com/other/status/999'}:card;
+const bar={closest:()=>card,parentElement:card,matches:()=>false,querySelector:()=>({}),querySelectorAll:()=>[{href:'https://x.com/test/status/123/analytics'}]};
+check(a.cardIdentity(card)?.id==='123','analytics identifies outer tweet despite quote timestamp');
+const local=node(card,'',true),media=node(local);
+check(a.tileOwned(media,card,{id:'123'}),'role-link media without nested permalink allowed');
+const foreign=node(card,'https://x.com/other/status/999/photo/1'),foreignMedia=node(foreign);
+check(!a.tileOwned(foreignMedia,card,{id:'123'}),'other tweet media excluded');
+check(a.uniqueIdentity([{id:'1'},{id:'2'}])===null,'ambiguous identity rejected');
+check(source.includes('檢查腳本執行狀態'),'runtime status menu');
+
+
+// Independent 9-bit decoder with GIF dictionary semantics. Confirm pixels
+// survive LZW compression, including repeated dictionary clear codes.
+function decode9(bytes){
+  let acc=0,bits=0,dict=[],prev=null,next=258,output=[];
+  for(const b of bytes){
+    acc|=b<<bits;bits+=8;if(bits<9)continue;
+    const code=acc&511;acc>>>=9;bits-=9;
+    if(code===256){dict=Array.from({length:256},(_,i)=>[i]);prev=null;next=258;continue;}
+    if(code===257)return output;
+    const entry=code===next&&prev?[...prev,prev[0]]:dict[code];
+    if(!entry)throw Error('invalid LZW '+code);
+    output.push(...entry);
+    if(prev)dict[next++]=[...prev,entry[0]];
+    if(next>=512)throw Error('unexpected code-width increase');
+    prev=entry;
+  }
+  throw Error('missing end code');
+}
+const noisy=Uint8Array.from({length:4096},(_,i)=>(i*37+(i>>3)*19)&255);
+const decoded=decode9(a.gifLZW(noisy));
+check(decoded.length===noisy.length&&decoded.every((v,i)=>v===noisy[i]),'GIF LZW with resets');
+const solid=new Uint8Array(10000).fill(42),compressed=a.gifLZW(solid);
+check(compressed.length<solid.length&&decode9(compressed).every(v=>v===42),'GIF LZW repeated colors');
+const plan=a.gifPlan(1920,1080,12);
+check(plan.width<=480&&plan.height<=480&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
+check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
+let longRejected=false;try{a.gifPlan(200,200,31);}catch(_){longRejected=true;}
+check(longRejected,'long input rejected rather than truncated');
+check(a.gifIndices(Uint8Array.from([255,255,255,255,0,0,0,255])).join(',')==='255,0','palette mapping');
+const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,255));
+check(String.fromCharCode(...header[0].slice(0,6))==='GIF89a'&&header[1].length===768,'GIF89a header');
+check(header[2][16]===0&&header[2][17]===0,'infinite loop');
+check(frame[0][0]===0x21&&frame[0][8]===0x2c&&frame[0][18]===8&&frame[1][frame[1].length-1]===0,'frame structure');
+check(a.gifModeFor(gif.files[0],'gif')==='gif'&&a.gifModeFor(r.files[1],'gif')==='mp4','only classified GIF converted');
+check(a.gifModeFor(gif.files[0],'both')==='both'&&a.gifModeFor(gif.files[0],'mp4')==='mp4','all format choices');
+check(a.prefs().gifMode==='gif','default GIF format');
+
+console.log(n+' regression checks passed');

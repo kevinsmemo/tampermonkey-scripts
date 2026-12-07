@@ -1,0 +1,3 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const m=JSON.parse(fs.readFileSync('docs/userscript-release-baselines.json','utf8'));
+for(const s of m.scripts){const header=fs.readFileSync(s.path,'utf8').split('// ==/UserScript==')[0];const field=k=>header.match(new RegExp('^// @'+k+'\\s+(.+)$','m'))?.[1].trim();assert.equal(field('version'),s.version);assert.equal(field('updateURL'),s.updateURL);assert.equal(field('downloadURL'),s.updateURL);assert.equal(field('namespace'),'https://github.com/kevinsmemo/tampermonkey-scripts');assert.ok(field('name'));console.log(s.script+' metadata OK');}
