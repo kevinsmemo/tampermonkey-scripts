@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.1
+// @version      1.2.2
 // @description  Save direct HTML5 files and unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -157,11 +157,24 @@
     }
     return false;
   }
-  async function hlsRead(url,limit,valid){
+  function hlsRequestOptions(playlist,signal){
+    const options={credentials:'same-origin',signal};
+    // Standard open-ended byte range, as used by media clients.
+    // Do not modify credentials, referrer, URL or access permissions.
+    if(playlist)options.headers={Range:'bytes=0-'};
+    return options;
+  }
+  function completeHLSResponse(status,range,length,actual){
+    if(length>0&&length!==actual)return false;
+    if(status!==206||!range)return true;
+    const m=/^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(range.trim());
+    return !!m&&Number(m[1])===0&&Number(m[2])+1===Number(m[3])&&Number(m[3])===actual;
+  }
+  async function hlsRead(url,limit,valid,playlist=false){
     if(!valid())hlsFail('HLS：影片已變更或網站已停用');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
     try{
-      const r=await fetch(url,{credentials:'same-origin',signal:controller.signal});
+      const r=await fetch(url,hlsRequestOptions(playlist,controller.signal));
       if(!r.ok)hlsFail('HLS：伺服器回應 HTTP '+r.status);
       if(r.url)hlsURL(r.url,url);
       const length=Number(r.headers.get('content-length')||0);
@@ -177,6 +190,7 @@
           parts.push(value);
         }
       }finally{reader.releaseLock();}
+      if(!completeHLSResponse(r.status,r.headers.get('content-range'),length,total))hlsFail('HLS：伺服器僅提供不完整的資源');
       const bytes=new Uint8Array(total);let offset=0;
       for(const part of parts){bytes.set(part,offset);offset+=part.byteLength;}
       return {bytes,url:r.url||url};
@@ -186,8 +200,8 @@
     }finally{clearTimeout(timer);}
   }
   // Identify which request failed without exposing the media URL or tokens.
-  async function readHLSStage(read,url,limit,valid,stage){
-    try{return await read(url,limit,valid);}
+  async function readHLSStage(read,url,limit,valid,stage,playlist=false){
+    try{return await read(url,limit,valid,playlist);}
     catch(e){
       if(e instanceof HLSError){
         const message=e.message.replace(/^HLS：/,'');
@@ -202,7 +216,7 @@
     for(let depth=0;depth<4;depth++){
       if(visited.has(url))hlsFail('HLS：播放清單循環');
       visited.add(url);
-      const r=await readHLSStage(read,url,HLS_LIST_LIMIT,valid,depth===0?'主播放清單':'子播放清單 '+depth);
+      const r=await readHLSStage(read,url,HLS_LIST_LIMIT,valid,depth===0?'主播放清單':'子播放清單 '+depth,true);
       plan=parseHLS(new TextDecoder().decode(r.bytes),r.url);
       if(plan.kind==='media')break;
       url=plan.variants[0].url;
@@ -267,7 +281,15 @@
   const entries=new Map(),busy=new WeakSet();
   let observer=null,resize=null,timer=null,frame=null,scrollTimer=null,scrolling=false,enabled=false;
   function diagnostic(video){
-    if(video)return labels[sourceFor(video,location.href).kind];
+    if(video){
+      const media=sourceFor(video,location.href);
+      let details=labels[media.kind];
+      if(media.url){
+        try{const u=new URL(media.url);details+='\n來源（本機顯示，已省略查詢參數）：\n'+u.origin+u.pathname;}
+        catch(_){}
+      }
+      return details;
+    }
     const all=[...document.querySelectorAll('video')];
     if(!all.length)return labels[document.querySelector('iframe')?'iframe':'none'];
     return all.some(v=>{const r=v.getBoundingClientRect();return r.width>=120&&r.height>=90&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;})?labels.ambiguous:labels.none;
