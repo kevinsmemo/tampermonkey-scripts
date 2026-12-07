@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.0
+// @version      1.2.1
 // @description  Save direct HTML5 files and unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -185,33 +185,45 @@
       hlsFail(e?.name==='AbortError'?'HLS：讀取逾時':'HLS：讀取失敗（可能為 CORS、網路或存取限制）');
     }finally{clearTimeout(timer);}
   }
+  // Identify which request failed without exposing the media URL or tokens.
+  async function readHLSStage(read,url,limit,valid,stage){
+    try{return await read(url,limit,valid);}
+    catch(e){
+      if(e instanceof HLSError){
+        const message=e.message.replace(/^HLS：/,'');
+        const hint=/HTTP 404\b/.test(message)?'；請重新整理頁面並播放後重試，若仍失敗則該資源可能已失效':'';
+        hlsFail('HLS ['+stage+']：'+message+hint);
+      }
+      throw e;
+    }
+  }
   async function hlsDownload(url,valid,progress,read=hlsRead){
     let plan=null;const visited=new Set();
     for(let depth=0;depth<4;depth++){
       if(visited.has(url))hlsFail('HLS：播放清單循環');
       visited.add(url);
-      const r=await read(url,HLS_LIST_LIMIT,valid);
+      const r=await readHLSStage(read,url,HLS_LIST_LIMIT,valid,depth===0?'主播放清單':'子播放清單 '+depth);
       plan=parseHLS(new TextDecoder().decode(r.bytes),r.url);
       if(plan.kind==='media')break;
       url=plan.variants[0].url;
     }
     if(plan?.kind!=='media')hlsFail('HLS：播放清單層級過多');
     const parts=[];let used=0;const ext=plan.map?'mp4':'ts';
-    async function take(url){
+    async function take(url,stage){
       if(!valid())hlsFail('HLS：影片已變更或網站已停用');
-      const r=await read(url,Math.min(64*1024*1024,HLS_LIMIT-used),valid);
+      const r=await readHLSStage(read,url,Math.min(64*1024*1024,HLS_LIMIT-used),valid,stage);
       used+=r.bytes.byteLength;
       if(used>HLS_LIMIT)hlsFail('HLS：超過 512 MiB 下載上限');
       return r.bytes;
     }
     if(plan.map){
-      const bytes=await take(plan.map),types=boxTypes(bytes);
+      const bytes=await take(plan.map,'初始化片段'),types=boxTypes(bytes);
       if(protectedInit(bytes))hlsFail('HLS：偵測到受保護的初始化片段');
       if(!types.includes('ftyp')||!types.includes('moov'))hlsFail('HLS：不支援的 MP4 初始化片段');
       parts.push(bytes);
     }
     for(let i=0;i<plan.segments.length;i++){
-      const bytes=await take(plan.segments[i]);
+      const bytes=await take(plan.segments[i],'影片片段 '+(i+1)+'/'+plan.segments.length);
       if(ext==='ts'?!validTS(bytes):!boxTypes(bytes).includes('moof')||!boxTypes(bytes).includes('mdat'))hlsFail('HLS：媒體片段格式異常或受保護，未儲存不完整影片');
       parts.push(bytes);progress(i+1,plan.segments.length);
     }
