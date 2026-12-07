@@ -446,7 +446,7 @@
       status(entry,'正在下載');
       GM_download({url:media.url,name:title+'.'+media.ext,saveAs:true,
         onload:()=>finish('下載完成'),onerror:()=>finish('下載失敗：來源或瀏覽器限制',true),ontimeout:()=>finish('下載逾時',true)});
-    }catch(e){const cancelled=jobs.get(video)?.signal.aborted;finish(cancelled&&!(e instanceof HLSError&&e.status>0)?'下載已取消':e instanceof HLSError?e.message:'下載失敗',!cancelled);}
+    }catch(e){const cancelled=jobs.get(video)?.signal.aborted&&e instanceof HLSError&&/下載已取消|影片已變更/.test(e.message);finish(cancelled?'下載已取消':e instanceof HLSError?e.message:'下載失敗',!cancelled);}
   }
   function remove(video){
     const e=entries.get(video);
