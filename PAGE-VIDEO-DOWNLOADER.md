@@ -1,0 +1,49 @@
+# Page Video Downloader
+
+Version 1.4.0. Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. Sites are disabled by default; enable the current site via the script menu.
+
+## Architecture / 維護指南
+
+The single userscript is self-contained. Its numbered section comments are the maintenance map.
+
+| Section | Responsibility |
+| --- | --- |
+| 01 | Configuration, local site allowlist, JSON and hash preference keys |
+| 02 | Resolve actual HTML5 media URL, explicit HLS declarations, per-job manual source; reject detected protected media |
+| 03 | Parse finite unencrypted HLS, pick highest declared resolution then bandwidth, bounded normal Fetch, retries and ordered concurrent batches |
+| 04 | Bundled mux.js 7.1.0, remux compatible TS to fMP4 without re-encoding; keep TS when incompatible |
+| 05 | Provenance, URL minimization, XMP serialization, MP4 box validation, JSON, optional SHA-256 and local file export |
+| 06 | Visible video selection and per-player state |
+| 07 | Download orchestration and cancellation |
+| 08 | Isolated overlay, viewport positioning, event/observer lifecycle |
+| 09 | Menu and local settings |
+
+Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/libs/mux.js/7.1.0/mux.min.js`, verified by GitHub blob SHA `d7eabf6eaf600b7346192519efdece6b19164f64`. License: `vendor/mux-js-7.1.0-LICENSE.txt`. No runtime CDN dependency.
+
+## Provenance / 來源資料
+
+- MP4: standard Adobe XMP top-level UUID box BE7ACFCB-97A9-42E8-9C71-999491E3AFAC, including dc:source, dc:title, dc:description, xmp:MetadataDate and xmp:CreatorTool. Append only after validating explicit box boundaries. Original bytes and offsets stay unchanged. Existing XMP is preserved; a JSON fallback is used instead of duplicating it.
+- Source is the original webpage URL, with fragments and query parameters removed except simple identifier values for v, id, video, video_id, videoid, vid. Never store media/manifest URLs, cookies, authorization headers or known token/signature query parameters. URL paths and titles may still reveal browsing history; review before sharing.
+- JSON is optional for embedded MP4 (default off), automatically generated when embedding is unavailable (including TS and native GM_download). Hash preference enables JSON and computes SHA-256 on the complete final Blob if at most 128 MiB and WebCrypto is available. Native downloads do not expose bytes for hashing. JSON describes the final output, plus separately labeled player and playlist measurements where available.
+- Direct MP4 uses a bounded ordinary Fetch attempt, then established native download when appropriate, with a JSON fallback. Native downloads and browser-generated filenames may be handled differently by browser settings.
+- Browser may prompt or block multiple downloads. A click submits data to the browser; it cannot guarantee disk persistence or a matching filename after browser collision handling. Some media viewers and LLM interfaces do not expose XMP; use ExifTool or the JSON sidecar.
+
+Read source tags locally:
+
+```sh
+exiftool -XMP-dc:Source -XMP-dc:Title -XMP-xmp:MetadataDate video.mp4
+```
+
+Reference: Adobe XMP Specification Part 3, MPEG-4 placement; ExifTool QuickTime UUID tags.
+
+## Regression checklist
+
+- Check userscript syntax, local allowlist, no new grants, source selection and protected-source refusal.
+- HLS: master resolution ranking, segment order, bounded concurrency, retry and cancellation, TS/fMP4 validation.
+- Remux: real AVC/AAC TS fixture; verify original audio/video are not re-encoded and check fallback for unsupported codecs.
+- Export: original MP4 byte arrays unchanged, XMP UUID and size valid, XML escapes special characters, strip token queries, reject malformed/open-ended boxes for append, preserve existing XMP, TS fallback JSON, hash on final bytes and size limit.
+- Browser: enable site; test actual player, right-side/inside placement, full download/playback, multiple-download permission, XMP extraction, optional sidecar and cancellation. These are manual tests, not proven by isolated JS checks.
+
+## Limits
+
+No DRM/encrypted HLS, live HLS, separate audio renditions, discontinuity/byte-range manifests, or generic blob extraction. HLS and direct-MP4 buffered export cap 512 MiB (parallel in-flight buffers and remux can add memory overhead). No persistent partial downloads or disk streaming. Current source may not expose the highest site-wide quality; selection is limited to the available authorized master playlist. No site-specific domain in the script.
