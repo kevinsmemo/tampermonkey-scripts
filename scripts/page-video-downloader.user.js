@@ -99,7 +99,7 @@
     if(video)return labels[sourceFor(video,location.href).kind];
     const all=[...document.querySelectorAll('video')];
     if(!all.length)return labels[document.querySelector('iframe')?'iframe':'none'];
-    return labels.ambiguous;
+    return all.some(v=>{const r=v.getBoundingClientRect();return r.width>=120&&r.height>=90&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;})?labels.ambiguous:labels.none;
   }
   function status(entry,label){
     if(entry){entry.button.title=label;entry.button.setAttribute('aria-label',label);entry.button.textContent=label==='下載影片'?'↓':label==='下載完成'?'✓':'!';}
@@ -113,8 +113,10 @@
       if(notify)alert(label);
     };
     try{
-      const initial=sourceFor(video,location.href),media=await confirmFormat(initial);
-      if(!enabled||!video.isConnected||sourceFor(video,location.href).kind==='drm'||sourceFor(video,location.href).url!==initial.url){finish('影片來源已變更，請重試',true);return;}
+      const initial=sourceFor(video,location.href);
+      if(!['direct','unknown'].includes(initial.kind)){finish(labels[initial.kind],true);return;}
+      const media=await confirmFormat(initial),current=sourceFor(video,location.href);
+      if(!enabled||!video.isConnected||current.kind==='drm'||current.url!==initial.url){finish('影片來源已變更，請重試',true);return;}
       if(media.kind!=='direct'){finish(labels[media.kind]+(media.reason?'：'+media.reason:''),true);return;}
       const title=(document.title||'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().slice(0,100)||'video';
       status(entry,'正在下載');
