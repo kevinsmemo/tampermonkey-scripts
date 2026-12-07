@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.3.0
+// @version      1.3.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -18,7 +18,7 @@
   if (window.top !== window.self) return;
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
-  const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource 串流，無法直接儲存',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕'};
+  const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource 串流：找不到明確的原始 HLS 來源。可使用選單「指定目前影片的 M3U8」',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕'};
   function enabledOrigins(){
     const value=GM_getValue(KEY,[]);
     return Array.isArray(value)?value.filter(x=>typeof x==='string'):[];
@@ -38,10 +38,38 @@
     }catch(_){return {kind:'invalid'};}
   }
   const encrypted=new WeakSet();
-  function sourceFor(video,base){
+  // A blob URL is a local player handle, not an HTTP media URL.
+  // Resolve only explicitly declared sources on the same video element.
+  function declaredHLS(video,base){
+    const found=new Map();
+    const add=(raw,type='')=>{
+      const media=classify(raw,base,type);
+      if(media.kind==='hls')found.set(media.url,media);
+    };
+    add(video.getAttribute('src'),video.getAttribute('type')||'');
+    for(const node of video.querySelectorAll('source[src]'))add(node.src||node.getAttribute('src'),node.type||'');
+    return [...found.values()];
+  }
+  function playerBlob(video,base){
+    const raw=video.currentSrc||video.getAttribute('src')||'';
+    return classify(raw,base).kind==='blob'?raw:null;
+  }
+  function sourceFor(video,base,manual=null){
     if(video.mediaKeys||encrypted.has(video))return {kind:'drm'};
     if(video.srcObject)return {kind:'object'};
     const sources=[...video.querySelectorAll('source[src]')];
+    const blob=playerBlob(video,base);
+    if(blob){
+      // A user-selected URL is scoped to this exact video instance, page,
+      // and blob handle for a single job. Never save it or infer unrelated URLs.
+      if(manual&&manual.video===video&&manual.page===base&&manual.blob===blob){
+        const selected=classify(manual.url,base);
+        if(selected.kind==='hls')return {...selected,via:'manual'};
+      }
+      const candidates=declaredHLS(video,base);
+      if(candidates.length===1)return {...candidates[0],via:'declared'};
+      return {kind:'blob',candidates:candidates.length};
+    }
     if(video.currentSrc){
       const declared=sources.find(s=>s.src===video.currentSrc);
       return classify(video.currentSrc,base,declared?.type||video.getAttribute('type')||'');
@@ -375,6 +403,8 @@
     if(video){
       const media=sourceFor(video,location.href);
       let details=labels[media.kind];
+      if(media.via==='declared')details+='\n來源：同一播放器明確宣告的 HLS';
+      if(media.kind==='blob')details+='\n播放器內可辨識的 HLS 來源數：'+(media.candidates||0);
       if(media.url){
         try{const u=new URL(media.url);details+='\n來源（本機顯示，已省略查詢參數）：\n'+u.origin+u.pathname;}
         catch(_){}
@@ -404,7 +434,7 @@
     entry.button.title='點擊取消｜'+label+' '+detail;entry.button.setAttribute('aria-label',entry.button.title);
     entry.button.dataset.state='busy';
   }
-  async function download(video,entry=null){
+  async function download(video,entry=null,manual=null){
     if(!enabled||!enabledOrigins().includes(origin)||!video?.isConnected||busy.has(video))return;
     busy.add(video);if(entry)entry.button.disabled=true;
     status(entry,'正在辨識來源');
@@ -413,9 +443,9 @@
       if(notify)alert(label);
     };
     try{
-      const initial=sourceFor(video,location.href);
+      const initial=sourceFor(video,location.href,manual);
       if(!['direct','unknown','hls'].includes(initial.kind)){finish(labels[initial.kind],true);return;}
-      const media=await confirmFormat(initial),current=sourceFor(video,location.href);
+      const media=await confirmFormat(initial),current=sourceFor(video,location.href,manual);
       if(!enabled||!video.isConnected||current.kind==='drm'||current.url!==initial.url){finish('影片來源已變更，請重試',true);return;}
       if(!['direct','hls'].includes(media.kind)){finish(labels[media.kind]+(media.reason?'：'+media.reason:''),true);return;}
       const title=(document.title||'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().slice(0,100)||'video';
@@ -423,7 +453,7 @@
         const page=location.href,controller=new AbortController();
         jobs.set(video,controller);
         if(entry){entry.button.disabled=false;entry.button.title='點擊取消下載';}
-        const valid=()=>!controller.signal.aborted&&enabled&&enabledOrigins().includes(origin)&&video.isConnected&&location.href===page&&sourceFor(video,location.href).url===initial.url&&!video.mediaKeys&&!encrypted.has(video);
+        const valid=()=>!controller.signal.aborted&&enabled&&enabledOrigins().includes(origin)&&video.isConnected&&location.href===page&&sourceFor(video,location.href,manual).url===initial.url&&!video.mediaKeys&&!encrypted.has(video);
         let result=await hlsDownload(media.url,valid,(i,n,p)=>{
           const speed=p.bytes/p.seconds,eta=Math.max(0,Math.round(p.seconds*(n-i)/i));
           const quality=p.quality?.height?p.quality.height+'p · ':'';
@@ -566,6 +596,22 @@
   GM_registerMenuCommand('診斷目前影片',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     alert(diagnostic(current()));
+  });
+  GM_registerMenuCommand('指定目前影片的 M3U8',()=>{
+    if(!enabled)return alert('請先啟用目前網站');
+    const video=current(),page=location.href;
+    if(!video)return alert(diagnostic(null));
+    if(busy.has(video))return alert('目前影片正在下載');
+    if(video.mediaKeys||encrypted.has(video)||video.srcObject)return alert('不支援受保護或非檔案媒體');
+    const blob=playerBlob(video,page);
+    if(!blob)return alert('目前播放器不是 Blob 串流，請使用一般下載按鈕');
+    const raw=prompt('請貼上你有權下載、且已確認屬於目前影片的未加密 M3U8 播放清單完整網址。網址只用於本次下載，不會儲存。');
+    if(!raw)return;
+    if(!/^https?:\/\//i.test(raw.trim()))return alert('請輸入完整的 HTTP(S) M3U8 網址');
+    const media=classify(raw.trim(),page);
+    if(media.kind!=='hls')return alert('無法辨識 M3U8 播放清單網址');
+    if(location.href!==page||!video.isConnected||playerBlob(video,page)!==blob)return alert('影片來源已變更，請重試');
+    download(video,entries.get(video),{video,page,blob,url:media.url});
   });
   GM_registerMenuCommand('取消所有 HLS 下載',()=>{for(const controller of jobs.values())controller.abort();});
   GM_registerMenuCommand('下載目前影片',()=>{
