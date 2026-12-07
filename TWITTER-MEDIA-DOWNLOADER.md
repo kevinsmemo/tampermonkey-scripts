@@ -34,3 +34,7 @@ Original implementation; XMP writer reused from this repository's Meta Media Dow
 Tampermonkey menu cycles GIF (default), MP4 + GIF, MP4. Only exact records classified as `animated_gif` are converted. Normal videos remain MP4. Local GIF89a encoder uses a 256-color RGB332 palette; up to 480px on the longest side, 12 fps, 160 frames, 30 seconds, 24 MiB input, 32 MiB output, one conversion at a time. Longer, busy or failed conversions fall back to MP4. GIF is a lossy conversion of the available MP4 and does not have embedded XMP in this release. No external dependencies or extra permissions. Live browser video decoding and downloads still require acceptance testing.
 
 References: https://giflib.sourceforge.net/gifstandard/GIF89a.html and https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/seeked_event
+
+## 1.1.1: stable update migration
+
+Update URLs and version identifiers only; download logic unchanged. Stable channel: https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/twitter-media-downloader.user.js. Old branches and commits retained. Live browser acceptance remains separate.
