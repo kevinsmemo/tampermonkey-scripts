@@ -528,7 +528,9 @@
     const info=await addDigest(prepared.info,blob,settings.hash);
     if(!valid())hlsFail('下載已取消或影片已變更');
     saveBlob(blob,title+'.'+result.ext);
-    if(shouldSaveInfo(settings,prepared.embedded))saveInfo(info,title);
+    if(shouldSaveInfo(settings,prepared.embedded)){
+      try{saveInfo(info,title);}catch(_){alert('影片已交付瀏覽器；來源 JSON 建立失敗。');}
+    }
     return prepared.embedded;
   }
 
@@ -610,10 +612,10 @@
       if(notify)alert(label);
     };
     try{
-      const initial=sourceFor(video,location.href,manual);
+      const initialPage=location.href,initial=sourceFor(video,initialPage,manual);
       if(!['direct','unknown','hls'].includes(initial.kind)){finish(labels[initial.kind],true);return;}
       const media=await confirmFormat(initial),current=sourceFor(video,location.href,manual);
-      if(!enabled||!video.isConnected||current.kind==='drm'||current.url!==initial.url){finish('影片來源已變更，請重試',true);return;}
+      if(!enabled||location.href!==initialPage||!video.isConnected||current.kind==='drm'||current.url!==initial.url){finish('影片來源已變更，請重試',true);return;}
       if(!['direct','hls'].includes(media.kind)){finish(labels[media.kind]+(media.reason?'：'+media.reason:''),true);return;}
       const snapshot=snapshotProvenance(video,media.kind),settings=exportSettings();
       const title=(document.title||'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().slice(0,100)||'video';
@@ -659,6 +661,8 @@
           // CORS, capacity, timeout or unsupported fetch: use normal native download.
         }
         if(fetched){
+          // Do not save HTML/error payloads mislabeled as video.
+          if(inspectAppendableMP4([fetched.bytes])==='invalid_mp4')hlsFail('MP4：伺服器未回傳有效的影片容器');
           const result={parts:[fetched.bytes],ext:'mp4',mime:'video/mp4'};
           const embedded=await saveMedia(result,title,snapshot,settings,valid,label=>updateProgress(entry,label,'本機處理',1));
           finish(embedded?'MP4 已交付儲存（XMP）':'MP4 已交付儲存（來源 JSON）');return;
