@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.7.0'}
+  downloader: {name:'Page Video Downloader',version:'1.7.1'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -78,8 +78,22 @@ test('complete visible HTTP range versus truncated resource', () => {
   assert.equal(p.completeHLSResponse(206,'bytes 0-4/10',5,5),false);
   assert.equal(p.completeHLSResponse(200,null,10,9),false);
 });
-test.todo('HTTP 206 without exposed Content-Range: establish a fail-safe policy with browser CORS fixtures');
-test.todo('Compressed HTTP responses: distinguish encoded Content-Length from decoded bytes');
+test('206 without exposed range fails closed',()=>{
+  assert.equal(p.completeHLSResponse(206,null,10,10),false);
+  assert.equal(p.responseIntegrity(206,null,10,10),'missing_range');
+  assert.equal(p.completeHLSResponse(206,'bytes 0-9/10',10,10,'gzip'),false);
+  assert.equal(p.completeHLSResponse(200,'bytes 0-9/10',10,10),false);
+});
+test('explicit full compressed responses compare decoded bytes correctly',()=>{
+  for(const coding of ['gzip','br','deflate','zstd'])assert.equal(p.completeHLSResponse(200,null,10,30,coding),true);
+  assert.equal(p.completeHLSResponse(200,null,10,30,''),false);
+  assert.equal(p.completeHLSResponse(200,null,10,30,'identity'),false);
+  assert.equal(p.completeHLSResponse(200,null,10,30,'unknown'),false);
+  assert.equal(p.completeHLSResponse(200,null,10,0,'gzip'),false);
+  assert.equal(p.completeHLSResponse(204,null,0,0),false);
+  assert.equal(p.hlsRequestOptions(true,null).headers,undefined);
+  assert.equal(p.hlsRequestOptions(true,null).credentials,'same-origin');
+});
 test('retry temporary failures twice; do not retry 404 or 403', async () => {
   for (const [status,expected] of [[503,3],[429,3],[404,1],[403,1]]) {
     let calls=0;
@@ -186,8 +200,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.7\.0$/m);
-  assert.match(source,/const VERSION='1\.7\.0'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.7\.1$/m);
+  assert.match(source,/const VERSION='1\.7\.1'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -358,4 +372,20 @@ test('Blob HTTP rejection and incomplete responses never trigger alternate-sourc
   for(const status of [403,404,0]){
     await assert.rejects(p.readLocalBlob(localURL,()=>true,null,async()=>{throw new p.HLSError('synthetic rejection',status);}),/安全檢查/);
   }
+});
+
+test('manifest transport accepts decoded full gzip but rejects partial and unproven responses',async()=>{
+  const original=sandbox.fetch,url=base,bytes=enc.encode('#EXTM3U\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST');
+  const mock=(status,headers)=>{let reads=0;return {ok:true,status,url,headers:{get:k=>headers[k]??null},body:{getReader:()=>({read:async()=>reads++===0?{done:false,value:bytes}:{done:true},releaseLock(){}})}};};
+  try{
+    sandbox.fetch=async(u,opts)=>{assert.equal(u,url);assert.equal(opts.headers,undefined);return mock(200,{'content-length':'15','content-encoding':'gzip'});};
+    const result=await p.hlsRead(url,1024,()=>true,true);
+    assert.deepEqual(Array.from(result.bytes),Array.from(bytes));
+    sandbox.fetch=async()=>mock(206,{'content-length':String(bytes.length)});
+    await assert.rejects(p.hlsRead(url,1024,()=>true,true),/206 未提供可讀取的 Content-Range/);
+    sandbox.fetch=async()=>mock(200,{'content-length':'15'});
+    await assert.rejects(p.hlsRead(url,1024,()=>true,true),/宣告長度與讀取長度不符/);
+    sandbox.fetch=async()=>({ok:false,status:403});
+    await assert.rejects(p.hlsRead(url,1024,()=>true,true),e=>e.status===403);
+  }finally{sandbox.fetch=original;}
 });

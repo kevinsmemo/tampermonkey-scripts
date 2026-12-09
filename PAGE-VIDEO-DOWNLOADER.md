@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.7.0 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.7.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -70,7 +70,7 @@ node --check scripts/page-video-downloader.user.js
 node --test tests/page-video-downloader.test.mjs
 ```
 
-The test harness exposes internal helpers only in a VM copy, with network disabled and local site settings stubbed. It does not change the installed userscript. The scoped GitHub Actions workflow runs on changes to this script or its regression infrastructure on the feature branch. Synthetic tests do not establish real browser playback, real TS remux quality, ExifTool interoperability, or CORS compatibility. Those remain manual acceptance tasks. TODO tests identify unresolved range and compression behavior; they are not passing checks.
+The test harness exposes internal helpers only in a VM copy, with network disabled and local site settings stubbed. It does not change the installed userscript. The scoped GitHub Actions workflow runs on changes to this script or its regression infrastructure on the feature branch. Synthetic tests do not establish real browser playback, real TS remux quality, ExifTool interoperability, or CORS compatibility. Those remain manual acceptance tasks. HTTP integrity regression cases cover full 200 responses with explicit supported Content-Encoding, unencoded length mismatch and unverifiable 206 rejection. Real browser/CORS fixtures remain necessary.
 
 ## Regression checklist
 
@@ -79,6 +79,10 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 - Remux: real AVC/AAC TS fixture; verify original audio/video are not re-encoded and check fallback for unsupported codecs.
 - Export: original MP4 byte arrays unchanged, XMP UUID and size valid, XML escapes special characters, strip token queries, reject malformed/open-ended boxes for append, preserve existing XMP, TS fallback JSON, hash on final bytes and size limit.
 - Browser: enable site; test actual player, inside top-right placement on wide and narrow thumbnails, scrolling, standard/WebKit fullscreen enter/exit, full download/playback, multiple-download permission, XMP extraction, optional sidecar and cancellation. These are manual tests, not proven by isolated JS checks.
+
+## HTTP response integrity
+
+- Complete manifests and segments use ordinary GET without an unnecessary Range header. A 206 response is accepted only with an exposed, unencoded Content-Range proving that all bytes were returned. A full 200 response with explicitly supported Content-Encoding is read to a clean stream end; its encoded Content-Length is not compared to decoded bytes. Decoded byte limits still apply. Unknown or hidden encoding with a length mismatch fails closed. No access-denial retry, header spoofing, or partial-content reconstruction. Error diagnostics include status, lengths, recognized encoding and whether a range header is exposed, without request URLs or credentials.
 
 ## Limits
 

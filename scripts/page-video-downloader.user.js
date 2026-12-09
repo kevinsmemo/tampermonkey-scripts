@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.7.0
+// @version      1.7.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.7.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.7.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -171,7 +171,7 @@
     const candidates=playerManifests(video,page);
     if(!candidates.length){alert('未找到可辨識的 HLS／DASH 清單。僅能讀取瀏覽器已保留的資源紀錄。');return null;}
     const list=candidates.map((x,i)=>(i+1)+'. '+(x.kind==='hls'?'HLS':'DASH（僅辨識）')+'｜'+x.display).join('\n');
-    const raw=prompt('以下是此播放器所在文件的候選清單，並非已確認屬於此影片。請僅選擇你有權下載且能確認屬於目前影片的來源。\n'+list);
+    const raw=prompt('以下是此播放器所在文件的候選清單，並非已確認屬於此影片。請僅選擇你有權下載且能確認屬於目前影片的來源。\n'+list,candidates.length===1?'1':'');
     if(raw===null)return null;
     const selected=selectManifest(candidates,raw);
     if(!selected){alert('無效的清單編號');return null;}
@@ -297,17 +297,38 @@
     return false;
   }
   function hlsRequestOptions(playlist,signal){
-    const options={credentials:'same-origin',signal};
-    // Standard open-ended byte range, as used by media clients.
-    // Do not modify credentials, referrer, URL or access permissions.
-    if(playlist)options.headers={Range:'bytes=0-'};
-    return options;
+    // Complete manifests and segments use ordinary GET, without Range.
+    // Preserve existing credentials policy and browser access controls.
+    return {credentials:'same-origin',signal};
   }
-  function completeHLSResponse(status,range,length,actual){
-    if(length>0&&length!==actual)return false;
-    if(status!==206||!range)return true;
-    const m=/^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(range.trim());
-    return !!m&&Number(m[1])===0&&Number(m[2])+1===Number(m[3])&&Number(m[3])===actual;
+  function responseIntegrity(status,range,length,actual,encoding=''){
+    const codings=String(encoding||'').trim().toLowerCase().split(',').map(x=>x.trim()).filter(Boolean);
+    const compressed=codings.some(x=>x!=='identity');
+    if(codings.some(x=>!['identity','gzip','x-gzip','deflate','br','zstd'].includes(x)))return 'unknown_encoding';
+    if(!Number.isSafeInteger(actual)||actual<=0||!Number.isSafeInteger(length)||length<0)return 'invalid_length';
+    if(status!==200&&status!==206)return 'unexpected_status';
+    if(status===206){
+      // A partial response without an exposed complete range is not proof of
+      // a full resource. Do not assemble or retry around partial responses.
+      if(!range)return 'missing_range';
+      if(compressed)return 'encoded_range';
+      const m=/^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(range.trim());
+      if(!m||!m.slice(1).every(x=>Number.isSafeInteger(Number(x)))||Number(m[1])!==0||Number(m[2])+1!==Number(m[3])||Number(m[3])!==actual)return 'partial_range';
+    }else if(range)return 'unexpected_range';
+    // Fetch decodes supported content codings before exposing body bytes.
+    // Only waive encoded/decoded length equality for an explicit, supported
+    // Content-Encoding on a full 200 response with a clean stream end.
+    if(!compressed&&length>0&&length!==actual)return 'length_mismatch';
+    return 'ok';
+  }
+  function completeHLSResponse(status,range,length,actual,encoding=''){
+    return responseIntegrity(status,range,length,actual,encoding)==='ok';
+  }
+  function integrityMessage(reason,status,length,actual,encoding,range){
+    const reasons={missing_range:'206 未提供可讀取的 Content-Range',partial_range:'206 不是完整資源範圍',encoded_range:'壓縮的 206 回應無法驗證完整性',unexpected_range:'200 回應含異常 Content-Range',length_mismatch:'宣告長度與讀取長度不符',unknown_encoding:'未支援的內容編碼',invalid_length:'空白或無效長度',unexpected_status:'非預期成功狀態'};
+    const enc=String(encoding||'').trim().toLowerCase();
+    const shown=/^(identity|gzip|x-gzip|deflate|br|zstd)(\s*,\s*(identity|gzip|x-gzip|deflate|br|zstd))*$/.test(enc)?enc:enc?'其他':'未提供或不可讀取';
+    return 'HLS：'+(reasons[reason]||'無法驗證完整資源')+'（HTTP '+status+'；Content-Length '+length+'；實讀 '+actual+'；Content-Encoding '+shown+'；Content-Range '+(range?'有':'無')+'）';
   }
   // Bounded streaming read with per-request timeout and job cancellation.
   // The same reader is reused for optional direct-MP4 metadata embedding.
@@ -326,6 +347,7 @@
           hlsFail('Blob：目前僅支援可直接讀取的 MP4 檔案');
       }else if(r.url)hlsURL(r.url,url);
       const length=Number(r.headers.get('content-length')||0);
+      const encoding=r.headers.get('content-encoding')||'',range=r.headers.get('content-range');
       if(length>limit)hlsFail('HLS：超過單次下載容量上限');
       if(!r.body?.getReader)hlsFail('HLS：瀏覽器不支援安全的分段讀取');
       const reader=r.body.getReader(),parts=[];let total=0;
@@ -338,7 +360,8 @@
           parts.push(value);
         }
       }finally{reader.releaseLock();}
-      if(!completeHLSResponse(r.status,r.headers.get('content-range'),length,total))hlsFail('HLS：伺服器僅提供不完整的資源');
+      const integrity=responseIntegrity(r.status,range,length,total,encoding);
+      if(integrity!=='ok')hlsFail(integrityMessage(integrity,r.status,length,total,encoding,range));
       const bytes=new Uint8Array(total);let offset=0;
       for(const part of parts){bytes.set(part,offset);offset+=part.byteLength;}
       return {bytes,url:r.url||url};
