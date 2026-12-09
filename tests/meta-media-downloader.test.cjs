@@ -16,7 +16,7 @@ async function runSuite(source) {
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
     .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
-    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,outsideMediaPosition,initThreads,initInstagram};');
+    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,outsideMediaPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
   const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
@@ -53,14 +53,23 @@ async function runSuite(source) {
   check(p.left===1187&&p.top===12,'viewer inset fallback unchanged');
   const viewport=rect(0,0,1650,896),portrait=rect(375,0,900,896);
   const side=api.outsideMediaPosition(portrait,viewport,76,36);
-  check(side?.side==='right'&&side.left===1287&&side.top===12,'expanded toolbar right of painted media');
+  check(side?.side==='right'&&side.left===1287&&side.top===0,'expanded toolbar right and exactly top aligned');
   const rightOccupied=rect(1280,0,100,60);
   const shifted=api.outsideMediaPosition(portrait,viewport,76,36,[rightOccupied]);
-  check(shifted?.side==='right'&&shifted.top>=68,'native action control avoided');
+  check(shifted?.side==='left'&&shifted.top===0,'native action control avoided without drifting vertically');
   check(api.outsideMediaPosition(rect(800,0,850,896),viewport,76,36)?.side==='left','left margin fallback');
-  check(api.outsideMediaPosition(rect(0,0,1650,650),viewport,76,36)?.side==='bottom','bottom margin fallback');
+  check(api.outsideMediaPosition(rect(0,0,1650,650),viewport,76,36)===null,'no side margin: retain local fallback rather than move down');
   check(api.outsideMediaPosition(viewport,viewport,76,36)===null,'no free margin leaves existing inset fallback');
   check(api.outsideMediaPosition(rect(20,20,100,100),rect(0,0,60,60),76,36)===null,'small viewport safely rejected');
+  const tall=rect(400,40,780,1000);
+  const moved=rect(400,10,780,1000);
+  check(api.outsideMediaPosition(tall,viewport,76,36)?.top===40,'true top before scroll');
+  check(api.outsideMediaPosition(moved,viewport,76,36)?.top===10,'scroll follows real media top');
+  check(api.outsideMediaPosition(rect(400,-100,780,1000),viewport,76,36)===null,'scrolled-off top never pins toolbar to viewport');
+  check(!api.mediaTopVisible(tall,rect(400,80,780,800),viewport),'ancestor-clipped top rejected');
+  const narrow=rect(20,30,900,800),narrowVP=rect(0,0,990,900);
+  const stacked=api.outsideMediaPosition(narrow,narrowVP,76,36,[],{width:40,height:72});
+  check(stacked?.side==='right'&&stacked.vertical&&stacked.top===30,'narrow right margin stacks at original top');
   check(source.includes("right:12px;left:auto;top:12px;z-index:2"),'Threads thumbnail corner unchanged');
   check(source.includes("const pos=gridCorner(rect,clip,w,h)"),'IG grid positioning unchanged');
   check(source.includes("group.classList.remove(CLASS+'-expanded-side')"),'IG local toolbar restored');
