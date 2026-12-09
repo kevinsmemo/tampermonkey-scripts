@@ -10,6 +10,7 @@
     '.'+BTN+' svg{display:block;width:22px;height:22px;flex:none}',
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
     '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
+    '.'+VIEWER+'.mmd-side-vertical{flex-direction:column!important}',
     '.'+VIEWER+'[hidden]{display:none!important}',
     '.'+THUMB_ANCHOR+'{position:relative}',
     '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
@@ -947,10 +948,7 @@
     const n=snapshot.node,box=n.getBoundingClientRect(),st=getComputedStyle(n);
     const isVideo=n.tagName==='VIDEO';
     const iw=isVideo?n.videoWidth:n.naturalWidth,ih=isVideo?n.videoHeight:n.naturalHeight;
-    // Keep positioning within the visible clipped media bounds.
-    const painted=paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
-    const visible=threadsIntersection(painted,snapshot.rect);
-    return visible.width>0&&visible.height>0?visible:snapshot.rect;
+    return paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
   }
   function viewerToolbarPosition(media,viewport,w,h,close=null){
     // Always keep the entire toolbar within the painted visible media.
@@ -983,10 +981,15 @@
       if(candidate.root!==node)viewerResizeObserver.observe(candidate.root);
       observedViewerMedia=node;
     }
-    const close=candidate.close?.getBoundingClientRect(),w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
     const media=actualViewerBounds(candidate.snapshot);
     const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-    const pos=outsideMediaPosition(media,viewport,w,h,[close,...viewerObstacles(candidate.root,media,BTN)])||viewerToolbarPosition(media,viewport,w,h,close);
+    const clip=threadsIntersection(media,candidate.snapshot.rect);
+    if(!mediaTopVisible(media,clip,viewport)){entry.group.hidden=true;return;}
+    entry.group.hidden=false;
+    const close=candidate.close?.getBoundingClientRect(),{w,h,stack}=viewerToolbarSizes(entry.group);
+    const outside=outsideMediaPosition(media,viewport,w,h,[close,...viewerObstacles(candidate.root,media,BTN)],stack);
+    const pos=outside||viewerToolbarPosition(media,viewport,w,h,close);
+    entry.group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
     entry.group.style.right='auto';entry.group.style.left=Math.round(pos.left)+'px';
     entry.group.style.top=Math.round(pos.top)+'px';
   }
@@ -1129,6 +1132,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.5 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.6 Threads loaded');
   }
 
