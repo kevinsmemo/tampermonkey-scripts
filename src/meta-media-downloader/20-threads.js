@@ -9,7 +9,7 @@
     '.'+BTN+' button:focus-visible{outline:2px solid currentColor;outline-offset:2px}',
     '.'+BTN+' svg{display:block;width:22px;height:22px;flex:none}',
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
-    '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;backdrop-filter:blur(8px);pointer-events:auto}',
+    '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
     '.'+VIEWER+'[hidden]{display:none!important}',
     '.'+THUMB_ANCHOR+'{position:relative}',
     '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
@@ -986,7 +986,7 @@
     const close=candidate.close?.getBoundingClientRect(),w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
     const media=actualViewerBounds(candidate.snapshot);
     const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-    const pos=viewerToolbarPosition(media,viewport,w,h,close);
+    const pos=outsideMediaPosition(media,viewport,w,h,[close,...viewerObstacles(candidate.root,media,BTN)])||viewerToolbarPosition(media,viewport,w,h,close);
     entry.group.style.right='auto';entry.group.style.left=Math.round(pos.left)+'px';
     entry.group.style.top=Math.round(pos.top)+'px';
   }
@@ -1129,6 +1129,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.4 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.5 Threads loaded');
   }
 
