@@ -33,7 +33,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.4.1'}
+  downloader: {name:'Page Video Downloader',version:'1.4.2'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -185,6 +185,6 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.4\.1$/m);
-  assert.match(source,/const VERSION='1\.4\.1'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.4\.2$/m);
+  assert.match(source,/const VERSION='1\.4\.2'/);
 });

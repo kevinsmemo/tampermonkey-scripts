@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.4.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. Sites are disabled by default; enable the current site via the script menu.
+Version 1.4.2 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
