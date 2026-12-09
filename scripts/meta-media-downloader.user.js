@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.5
+// @version      7.0.6
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -340,7 +340,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.5',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.6',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -507,34 +507,42 @@
 
   // Expanded viewers only: use the painted media edge, not the browser
   // corner. Do not resize the player or modify the native layout.
-  function outsideMediaPosition(media,viewport,w,h,obstacles=[]){
+  // The original media corner must remain visible. Never turn a clipped
+  // media rectangle into a new anchor at the viewport's top edge.
+  function mediaTopVisible(media,clip,viewport){
+    return media.width>0&&media.height>0&&clip.width>0&&clip.height>0&&
+      media.top>=viewport.top&&media.top<viewport.bottom&&
+      clip.top<=media.top+1&&clip.right>=media.right-1;
+  }
+  function outsideMediaPosition(media,viewport,w,h,obstacles=[],stack=null){
     const gap=12,edge=8;
-    const r=threadsIntersection(media,viewport);
-    if(r.width<=0||r.height<=0||w<=0||h<=0)return null;
-    const loX=viewport.left+edge,hiX=viewport.right-edge-w;
-    const loY=viewport.top+edge,hiY=viewport.bottom-edge-h;
-    if(hiX<loX||hiY<loY)return null;
-    const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
-    const y=clamp(r.top+gap,loY,hiY),x=clamp(r.right-w,loX,hiX);
-    const candidates=[];
-    // Try the right edge first. If a native control is there, slide
-    // vertically within the same side before considering other margins.
-    for(const [side,left] of [['right',r.right+gap],['left',r.left-gap-w]]){
-      if(left<loX||left>hiX)continue;
-      const ys=[y,...obstacles.filter(Boolean).map(o=>o.bottom+8),clamp(r.bottom-h-gap,loY,hiY)];
-      for(const top of ys)if(top>=loY&&top<=hiY&&top>=r.top-h/2&&top+h<=r.bottom+h/2)candidates.push({left,top,side});
+    if(!mediaTopVisible(media,threadsIntersection(media,viewport),viewport))return null;
+    const sizes=[{w,h,vertical:false}];
+    if(stack)sizes.push({w:stack.width,h:stack.height,vertical:true});
+    // Keep the toolbar's top exactly aligned to the original painted
+    // media. Prefer stacking in a narrow right margin to drifting down.
+    for(const side of ['right','left'])for(const size of sizes){
+      const {w,h,vertical}=size;
+      const left=side==='right'?media.right+gap:media.left-gap-w,top=media.top;
+      if(w<=0||h<=0||left<viewport.left+edge||left+w>viewport.right-edge||
+         top<viewport.top||top+h>viewport.bottom-edge)continue;
+      const box={left:left-4,top:top-4,right:left+w+4,bottom:top+h+4};
+      if(obstacles.filter(Boolean).some(o=>{
+        const hit=threadsIntersection(box,o);return hit.width&&hit.height;
+      }))continue;
+      return {left,top,side,vertical};
     }
-    candidates.push({left:x,top:r.bottom+gap,side:'bottom'},{left:x,top:r.top-gap-h,side:'top'});
-    return candidates.find(p=>{
-      if(p.left<loX||p.left>hiX||p.top<loY||p.top>hiY)return false;
-      const box={left:p.left,top:p.top,right:p.left+w,bottom:p.top+h};
-      const overlap=threadsIntersection(box,r);
-      if(overlap.width&&overlap.height)return false;
-      return !obstacles.filter(Boolean).some(o=>{
-        const hit=threadsIntersection({left:box.left-4,top:box.top-4,right:box.right+4,bottom:box.bottom+4},o);
-        return hit.width&&hit.height;
-      });
-    })||null;
+    return null;
+  }
+  function viewerToolbarSizes(group){
+    const st=getComputedStyle(group),px=v=>parseFloat(v)||0;
+    const buttons=[...group.querySelectorAll('button')];
+    const widths=buttons.map(n=>n.offsetWidth),heights=buttons.map(n=>n.offsetHeight);
+    const padX=px(st.paddingLeft)+px(st.paddingRight)+px(st.borderLeftWidth)+px(st.borderRightWidth);
+    const padY=px(st.paddingTop)+px(st.paddingBottom)+px(st.borderTopWidth)+px(st.borderBottomWidth);
+    const gap=px(st.gap)*Math.max(0,buttons.length-1);
+    return {w:widths.reduce((a,b)=>a+b,0)+gap+padX,h:Math.max(0,...heights)+padY,
+      stack:{width:Math.max(0,...widths)+padX,height:heights.reduce((a,b)=>a+b,0)+gap+padY}};
   }
   // Keep native action buttons, playback controls and close controls
   // clear of the external toolbar. Only inspect a bounded viewer scope.
@@ -565,6 +573,7 @@
     '.'+BTN+' svg{display:block;width:22px;height:22px;flex:none}',
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
     '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
+    '.'+VIEWER+'.mmd-side-vertical{flex-direction:column!important}',
     '.'+VIEWER+'[hidden]{display:none!important}',
     '.'+THUMB_ANCHOR+'{position:relative}',
     '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
@@ -1502,10 +1511,7 @@
     const n=snapshot.node,box=n.getBoundingClientRect(),st=getComputedStyle(n);
     const isVideo=n.tagName==='VIDEO';
     const iw=isVideo?n.videoWidth:n.naturalWidth,ih=isVideo?n.videoHeight:n.naturalHeight;
-    // Keep positioning within the visible clipped media bounds.
-    const painted=paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
-    const visible=threadsIntersection(painted,snapshot.rect);
-    return visible.width>0&&visible.height>0?visible:snapshot.rect;
+    return paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
   }
   function viewerToolbarPosition(media,viewport,w,h,close=null){
     // Always keep the entire toolbar within the painted visible media.
@@ -1538,10 +1544,15 @@
       if(candidate.root!==node)viewerResizeObserver.observe(candidate.root);
       observedViewerMedia=node;
     }
-    const close=candidate.close?.getBoundingClientRect(),w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
     const media=actualViewerBounds(candidate.snapshot);
     const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-    const pos=outsideMediaPosition(media,viewport,w,h,[close,...viewerObstacles(candidate.root,media,BTN)])||viewerToolbarPosition(media,viewport,w,h,close);
+    const clip=threadsIntersection(media,candidate.snapshot.rect);
+    if(!mediaTopVisible(media,clip,viewport)){entry.group.hidden=true;return;}
+    entry.group.hidden=false;
+    const close=candidate.close?.getBoundingClientRect(),{w,h,stack}=viewerToolbarSizes(entry.group);
+    const outside=outsideMediaPosition(media,viewport,w,h,[close,...viewerObstacles(candidate.root,media,BTN)],stack);
+    const pos=outside||viewerToolbarPosition(media,viewport,w,h,close);
+    entry.group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
     entry.group.style.right='auto';entry.group.style.left=Math.round(pos.left)+'px';
     entry.group.style.top=Math.round(pos.top)+'px';
   }
@@ -1684,7 +1695,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.5 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.6 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -1720,6 +1731,7 @@
       '.'+CLASS+'-media-overlay svg,.'+CLASS+'-video-portal svg{width:22px;height:22px}',
       '.'+CLASS+'-video-portal{background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none;gap:8px}',
       '.'+CLASS+'-expanded-side{position:fixed!important;left:0;right:auto;top:0;z-index:2147483000;pointer-events:auto}',
+      '.'+CLASS+'.mmd-side-vertical{flex-direction:column!important}',
       '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',
       '.mmd-ig-grid-layer{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
       '.'+CLASS+'-grid-portal{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;pointer-events:auto;backdrop-filter:none;-webkit-backdrop-filter:none}',
@@ -2760,7 +2772,10 @@
       for(let p=video.parentElement;p&&p!==document.body;p=p.parentElement){
         const entry=bound.get(p);
         if(entry?.group.isConnected&&!entry.group.classList.contains(CLASS+'-video-portal')&&
-           entry.host?.contains(video)&&visible(entry.group)){
+           entry.host?.contains(video)){
+          const overlay=mediaToolbars.get(entry.group);
+          if(overlay?.anchorHidden&&overlay.validate())return true;
+          if(!visible(entry.group))continue;
           const r=entry.group.getBoundingClientRect();
           const x=r.left+r.width/2,y=r.top+r.height/2;
           const top=document.elementFromPoint(x,y);
@@ -2798,9 +2813,9 @@
          media.top>innerHeight/2||media.bottom<innerHeight/2)return null;
       return node.closest('article')||node.closest('main,[role="main"]')||node.parentElement;
     }
-    function expandedIGPosition(group,node,media,w,h,menu,root){
+    function expandedIGPosition(group,node,media,w,h,menu,root,stack){
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      return outsideMediaPosition(media,viewport,w,h,[menu,...viewerObstacles(root,media,CLASS)]);
+      return outsideMediaPosition(media,viewport,w,h,[menu,...viewerObstacles(root,media,CLASS)],stack);
     }
     function positionMediaOverlay(entry){
       const {scope,host,group}=entry;
@@ -2814,14 +2829,18 @@
           .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
       }
       if(!selected){group.hidden=true;return;}
-      const media=igPaintedBounds(selected.node,selected.rect);
-      if(media.width<80||media.height<45){group.hidden=true;return;}
+      const media=igPaintedBounds(selected.node,selected.node.getBoundingClientRect());
+      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      const clip=intersection(intersection(media,selected.rect),viewport);
+      entry.anchorHidden=!mediaTopVisible(media,clip,viewport);
+      if(entry.anchorHidden||media.width<80||media.height<45){group.hidden=true;return;}
       group.hidden=false;
-      const w=group.offsetWidth||76,h=group.offsetHeight||36;
+      const {w,h,stack}=viewerToolbarSizes(group);
       if(media.width<w||media.height<h){group.hidden=true;return;}
       const menu=postMoreControl(scope,host)?.getBoundingClientRect();
       const root=expandedIGLayout(selected.node,media);
-      const outside=root&&expandedIGPosition(group,selected.node,media,w,h,menu,root);
+      const outside=root&&expandedIGPosition(group,selected.node,media,w,h,menu,root,stack);
+      group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
       // Use the same toolbar and action handlers. Move it to body only
       // while there is external space, so overflow/transform ancestors
       // cannot clip it. Restore its existing host in ordinary views.
@@ -2850,15 +2869,18 @@
       const r=playableRect(video);
       if(!r||normalVideoToolbar(video)){entry.group.hidden=true;return;}
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      const media=igPaintedBounds(video,intersection(r,viewport));
-      if(media.width<80||media.height<45){entry.group.hidden=true;return;}
+      const media=igPaintedBounds(video,r);
+      const clip=intersection(intersection(media,clippedRect(video,document.body)),viewport);
+      if(!mediaTopVisible(media,clip,viewport)||media.width<80||media.height<45){entry.group.hidden=true;return;}
       entry.group.hidden=false;
-      const w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
+      const {w,h,stack}=viewerToolbarSizes(entry.group);
       if(media.width<w||media.height<h){entry.group.hidden=true;return;}
       const menu=localVideoTarget(video).menu?.getBoundingClientRect();
       const root=expandedIGLayout(video,media);
-      const pos=(root&&expandedIGPosition(entry.group,video,media,w,h,menu,root))||igInsetPosition(media,w,h,menu);
-      const hit=document.elementFromPoint(media.left+media.width/2,media.top+media.height/2);
+      const outside=root&&expandedIGPosition(entry.group,video,media,w,h,menu,root,stack);
+      const pos=outside||igInsetPosition(media,w,h,menu);
+      entry.group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
+      const hit=document.elementFromPoint(clip.left+clip.width/2,clip.top+clip.height/2);
       const dialog=hit?.closest('[role="dialog"],[aria-modal="true"]');
       if(dialog&&!dialog.contains(video)){entry.group.hidden=true;return;}
       entry.group.style.right='auto';
@@ -2924,6 +2946,7 @@
           mediaToolbars.delete(entry.group);entry.group.remove();continue;
         }
         if(nearViewport(entry.host,innerHeight*.5))positionMediaOverlay(entry);
+        else{entry.anchorHidden=true;entry.group.hidden=true;}
       }
       if(storyIdentity()){
         for(const entry of videoFallbacks.values())entry.group.remove();
@@ -3243,7 +3266,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.5 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.6 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();
