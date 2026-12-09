@@ -264,7 +264,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.4',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.5',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -427,5 +427,53 @@
     if(/^(top|bottom)$/.test(parts[0])||/^(left|right)$/.test(parts[1]))parts.reverse();
     const left=box.left+offset(parts[0],box.width-w,'x'),top=box.top+offset(parts[1],box.height-h,'y');
     return threadsIntersection(box,{left,top,right:left+w,bottom:top+h});
+  }
+
+  // Expanded viewers only: use the painted media edge, not the browser
+  // corner. Do not resize the player or modify the native layout.
+  function outsideMediaPosition(media,viewport,w,h,obstacles=[]){
+    const gap=12,edge=8;
+    const r=threadsIntersection(media,viewport);
+    if(r.width<=0||r.height<=0||w<=0||h<=0)return null;
+    const loX=viewport.left+edge,hiX=viewport.right-edge-w;
+    const loY=viewport.top+edge,hiY=viewport.bottom-edge-h;
+    if(hiX<loX||hiY<loY)return null;
+    const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
+    const y=clamp(r.top+gap,loY,hiY),x=clamp(r.right-w,loX,hiX);
+    const candidates=[];
+    // Try the right edge first. If a native control is there, slide
+    // vertically within the same side before considering other margins.
+    for(const [side,left] of [['right',r.right+gap],['left',r.left-gap-w]]){
+      if(left<loX||left>hiX)continue;
+      const ys=[y,...obstacles.filter(Boolean).map(o=>o.bottom+8),clamp(r.bottom-h-gap,loY,hiY)];
+      for(const top of ys)if(top>=loY&&top<=hiY&&top>=r.top-h/2&&top+h<=r.bottom+h/2)candidates.push({left,top,side});
+    }
+    candidates.push({left:x,top:r.bottom+gap,side:'bottom'},{left:x,top:r.top-gap-h,side:'top'});
+    return candidates.find(p=>{
+      if(p.left<loX||p.left>hiX||p.top<loY||p.top>hiY)return false;
+      const box={left:p.left,top:p.top,right:p.left+w,bottom:p.top+h};
+      const overlap=threadsIntersection(box,r);
+      if(overlap.width&&overlap.height)return false;
+      return !obstacles.filter(Boolean).some(o=>{
+        const hit=threadsIntersection({left:box.left-4,top:box.top-4,right:box.right+4,bottom:box.bottom+4},o);
+        return hit.width&&hit.height;
+      });
+    })||null;
+  }
+  // Keep native action buttons, playback controls and close controls
+  // clear of the external toolbar. Only inspect a bounded viewer scope.
+  function viewerObstacles(root,media,excludeClass){
+    if(!root?.querySelectorAll)return [];
+    const out=[];
+    for(const n of root.querySelectorAll('button,[role="button"],a[href]')){
+      if(n.closest('.'+excludeClass))continue;
+      const r=n.getBoundingClientRect();
+      if(r.width<12||r.height<12||r.width>240||r.height>180||
+         r.right<media.left-180||r.left>media.right+220||r.bottom<media.top-100||r.top>media.bottom+100||
+         getComputedStyle(n).visibility==='hidden'||getComputedStyle(n).display==='none')continue;
+      out.push(r);
+      if(out.length>=100)break;
+    }
+    return out;
   }
 
