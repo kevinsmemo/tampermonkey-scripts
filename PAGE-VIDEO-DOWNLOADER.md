@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.4.2 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.4.3 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -22,7 +22,7 @@ Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/li
 
 ## Overlay behavior / 按鈕位置
 
-- The download control is always anchored inside the video's top-right corner, 12 CSS pixels from its edges. Thumbnails at least 120 × 90 CSS pixels can use a narrower control. No right-side external placement; hide if the control cannot fit in the viewport or an unrelated overlay covers its center.
+- The download control anchors inside the visible top-right corner (12 CSS px, 8 px for compact thumbnails). Minimum visible rectangle is 80 × 60 CSS px. Nearby single-video poster/hover wrappers are accepted; unrelated overlays and shared feed wrappers are rejected. Position updates on scroll via animation frames. Observe initially small videos so their controls appear when they grow. The local diagnostic lists visible dimensions and reasons for hidden controls. The menu 選擇影片下載 supports explicit selection by number if controls are unavailable; existing source/protection checks still apply.
 - Hide all download controls immediately on standard fullscreen entry; support WebKit fullscreen events/properties as a compatibility fallback. Restore on exit through the existing layout scheduler. Fullscreen does not cancel downloads. Browser F11 fullscreen without a fullscreen media element is not treated as video fullscreen.
 
 ## Provenance / 來源資料

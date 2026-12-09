@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.4.2
+// @version      1.4.3
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,9 +22,9 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.4.2', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.4.3', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
-  const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource 串流：找不到明確的原始 HLS 來源。可使用選單「指定目前影片的 M3U8」',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕'};
+  const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource 串流：找不到明確的原始 HLS 來源。可使用選單「指定目前影片的 M3U8」',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
   function enabledOrigins(){
     const value=GM_getValue(KEY,[]);
@@ -537,37 +537,34 @@
   }
 
   // 06. Video selection, per-player state, and UI
-  // Menu actions require one unambiguous visible video; individual controls bind directly.
+  // Share viewport geometry between the menu, scan and overlay.
+  function visibleRect(r,width,height){
+    const left=Math.max(0,r.left),top=Math.max(0,r.top),right=Math.min(width,r.right),bottom=Math.min(height,r.bottom);
+    return {left,top,right,bottom,width:Math.max(0,right-left),height:Math.max(0,bottom-top)};
+  }
+  function videoVisible(video){
+    const css=getComputedStyle(video);
+    return css.display!=='none'&&css.visibility!=='hidden'&&css.visibility!=='collapse'&&Number(css.opacity)!==0;
+  }
+  function visibleVideos(videos,width,height){
+    return videos.filter(video=>video.isConnected&&videoVisible(video)).map(video=>{
+      const r=visibleRect(video.getBoundingClientRect(),width,height);
+      return {video,r,area:r.width*r.height,playing:!video.paused&&!video.ended};
+    }).filter(x=>x.r.width>=80&&x.r.height>=60).sort((a,b)=>Number(b.playing)-Number(a.playing)||b.area-a.area);
+  }
   function chooseVideo(videos,width,height){
-    const candidates=videos.map(video=>{
-      const r=video.getBoundingClientRect();
-      const area=Math.max(0,Math.min(r.right,width)-Math.max(r.left,0))*Math.max(0,Math.min(r.bottom,height)-Math.max(r.top,0));
-      return {video,area,playing:!video.paused&&!video.ended};
-    }).filter(x=>x.area>10000).sort((a,b)=>Number(b.playing)-Number(a.playing)||b.area-a.area);
-    if(!candidates.length)return null;
-    const [a,b]=candidates;
+    const [a,b]=visibleVideos(videos,width,height);
+    if(!a)return null;
     return b&&a.playing===b.playing&&b.area>=a.area*.85?null:a.video;
   }
-  function sameBox(a,b){
-    return ['top','right','bottom','left'].every(k=>Math.abs(a[k]-b[k])<=3);
-  }
-  function nativeHost(video){
-    const r=video.getBoundingClientRect();
-    if(r.width<120||r.height<90)return null;
-    // Only reuse an existing, already-positioned wrapper with the same
-    // bounds. No style/class changes to the original video or its parent.
-    for(let p=video.parentElement,d=0;p&&p!==document.body&&d<8;p=p.parentElement,d++){
-      if(!p.matches('div,section,figure,article'))continue;
-      const css=getComputedStyle(p);
-      if(css.position==='static'||css.display==='contents'||!sameBox(r,p.getBoundingClientRect()))continue;
-      if([...p.querySelectorAll('video')].some(v=>v!==video))continue;
-      return p;
-    }
-    return null;
+  function selectVideo(candidates,raw){
+    if(typeof raw!=='string'||!/^\d+$/.test(raw.trim()))return null;
+    const n=Number(raw.trim());
+    return Number.isSafeInteger(n)&&n>=1&&n<=candidates.length?candidates[n-1].video:null;
   }
   // One job per video. Jobs contain abort controllers, never credentials or histories.
-  const entries=new Map(),busy=new WeakSet(),jobs=new Map();
-  let observer=null,resize=null,timer=null,frame=null,scrollTimer=null,scrolling=false,enabled=false;
+  const entries=new Map(),busy=new WeakSet(),jobs=new Map(),observed=new Set();
+  let observer=null,resize=null,timer=null,frame=null,scrollTimer=null,enabled=false;
   function diagnostic(video){
     if(video){
       const media=sourceFor(video,location.href);
@@ -578,11 +575,20 @@
         try{const u=new URL(media.url);details+='\n來源（本機顯示，已省略查詢參數）：\n'+u.origin+u.pathname;}
         catch(_){}
       }
-      return details;
+      return details+'\n'+overlayDiagnostic([video]);
     }
     const all=[...document.querySelectorAll('video')];
     if(!all.length)return labels[document.querySelector('iframe')?'iframe':'none'];
-    return all.some(v=>{const r=v.getBoundingClientRect();return r.width>=120&&r.height>=90&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;})?labels.ambiguous:labels.none;
+    const candidates=visibleVideos(all,innerWidth,innerHeight);
+    return (candidates.length>1?labels.ambiguous:candidates.length===1?'已找到可見影片':labels.none)+'\n'+overlayDiagnostic(candidates.map(x=>x.video));
+  }
+  function overlayDiagnostic(videos){
+    const lines=videos.slice(0,20).map((v,i)=>{
+      const r=visibleRect(v.getBoundingClientRect(),innerWidth,innerHeight),e=entries.get(v);
+      const reason=isFullscreen()?'全螢幕':!e?'尚未建立':e.host.hidden?(e.reason||'等待畫面更新'):'已顯示';
+      return (i+1)+'. '+Math.round(r.width)+' × '+Math.round(r.height)+'：'+reason;
+    });
+    return '可見影片：'+videos.length+'\n'+lines.join('\n')+(videos.length>20?'\n其餘略':'');
   }
   function formatETA(sec){
     if(sec>=3600)return Math.floor(sec/3600)+'h '+Math.floor(sec%3600/60)+'m';
@@ -687,7 +693,7 @@
   // 08. Overlay lifecycle: isolated shadow DOM, no changes to native player CSS.
   function remove(video){
     const e=entries.get(video);
-    if(e){jobs.get(video)?.abort();e.host.remove();resize?.unobserve(video);entries.delete(video);}
+    if(e){jobs.get(video)?.abort();e.host.remove();entries.delete(video);}
   }
   const BUTTON_W=132,BUTTON_H=54;
   function create(video,parent){
@@ -695,7 +701,7 @@
     const host=document.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',top:'0',left:'0',zIndex:'2147483000',width:BUTTON_W+'px',height:BUTTON_H+'px',pointerEvents:'auto'});
     const shadow=host.attachShadow({mode:'closed'}),style=document.createElement('style'),button=document.createElement('button');
-    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:9px;overflow:hidden;width:100%;height:54px;border:1px solid rgba(255,255,255,.15);border-radius:10px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:7px 10px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:21px;height:21px;flex:none}.copy{min-width:0;display:grid;gap:3px}.label{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail{font-size:10px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label{color:#f6a5a5}';
+    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:9px;overflow:hidden;width:100%;height:100%;border:1px solid rgba(255,255,255,.15);border-radius:10px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:7px 10px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:21px;height:21px;flex:none}.copy{min-width:0;display:grid;gap:3px}.label{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail{font-size:10px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label{color:#f6a5a5}:host([data-compact]) button{gap:4px;padding:4px 6px}:host([data-compact]) .icon{width:17px;height:17px}:host([data-compact]) .detail{display:none}:host([data-compact]) .label{font-size:11px}';
     button.type='button';
     button.innerHTML='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span class="copy"><span class="label"></span><span class="detail"></span></span><span class="track"><span class="bar" style="display:block"></span></span>';
     const e={host,button,parent:null,video,label:button.querySelector('.label'),detail:button.querySelector('.detail'),bar:button.querySelector('.bar')};
@@ -706,18 +712,37 @@
       const job=jobs.get(video);if(job){job.abort();return;}
       download(video,e);
     });
-    shadow.append(style,button);host.hidden=true;document.body.appendChild(host);
-    entries.set(video,e);resize?.observe(video);
+    shadow.append(style,button);host.hidden=true;document.documentElement.appendChild(host);
+    entries.set(video,e);
   }
-  // Anchor to the video itself, never to neighboring page content.
-  // Narrow thumbnails retain a smaller button; keep a fixed inset and height.
+  // Anchor inside the visible part of the video, never outside its bounds.
   function corner(r,width,height){
-    const inset=12;
-    if(r.width<120||r.height<90)return null;
-    const buttonWidth=Math.min(BUTTON_W,Math.floor(r.width)-2*inset);
-    const right=Math.floor(r.right-inset),left=right-buttonWidth,top=Math.ceil(r.top+inset);
-    if(left<0||top<0||right>width||top+BUTTON_H>height)return null;
-    return {left,top,width:buttonWidth};
+    const v=visibleRect(r,width,height);
+    if(v.width<80||v.height<60)return null;
+    const inset=v.width<120||v.height<90?8:12;
+    const buttonWidth=Math.min(BUTTON_W,Math.floor(v.width)-2*inset);
+    const buttonHeight=v.height<90?40:BUTTON_H;
+    const right=Math.floor(v.right-inset),left=right-buttonWidth,top=Math.ceil(v.top+inset);
+    if(left<v.left||top<v.top||right>v.right||top+buttonHeight>v.bottom)return null;
+    return {left,top,width:buttonWidth,height:buttonHeight};
+  }
+  // Sites often put poster, play and hover layers beside the video in a
+  // common player wrapper. Accept a nearby single-video wrapper, not a
+  // broad feed container, another player or an unrelated modal.
+  function playerLayer(top,video,r){
+    if(top===video)return true;
+    if(!top)return false;
+    for(let p=video.parentElement,depth=0;p&&p!==document.body&&p!==document.documentElement&&depth<6;p=p.parentElement,depth++){
+      if(!p.contains(top))continue;
+      const box=p.getBoundingClientRect();
+      if(box.width>r.width+Math.max(48,r.width*.25)||box.height>r.height+Math.max(48,r.height*.25))continue;
+      if(![...p.querySelectorAll('video')].some(v=>v!==video))return true;
+    }
+    return false;
+  }
+  function unobstructed(p,v,r){
+    const top=document.elementsFromPoint(p.left+p.width/2,p.top+p.height/2).find(x=>!own(x));
+    return playerLayer(top,v,r);
   }
   function isFullscreen(){
     return !!(document.fullscreenElement||document.webkitFullscreenElement)||
@@ -732,21 +757,24 @@
     frame=null;const plans=[],fullscreen=isFullscreen();
     for(const e of entries.values()){
       const v=e.video;
-      if(scrolling||!v.isConnected||fullscreen){plans.push([e,null]);continue;}
-      const r=v.getBoundingClientRect();
-      let p=corner(r,innerWidth,innerHeight);
-      if(p){
-        // Preserve the existing hit-test guard against unrelated page overlays.
-        const top=document.elementsFromPoint(p.left+p.width/2,p.top+BUTTON_H/2).find(x=>!x.closest('[data-pvd-control]'));
-        if(!top||top!==v&&!v.parentElement?.contains(top))p=null;
+      let p=null,reason='';
+      if(fullscreen)reason='全螢幕';
+      else if(!v.isConnected||!videoVisible(v))reason='影片不可見';
+      else{
+        const r=v.getBoundingClientRect();
+        p=corner(r,innerWidth,innerHeight);
+        if(!p)reason='可見區域太小或在視窗外';
+        else if(!unobstructed(p,v,r)){p=null;reason='其他頁面元素遮擋';}
       }
-      plans.push([e,p]);
+      plans.push([e,p,reason]);
     }
-    for(const [e,p] of plans){
-      e.host.hidden=!p;
+    for(const [e,p,reason] of plans){
+      e.reason=reason;e.host.hidden=!p;
       if(p){
-        const width=p.width+'px',transform='translate3d('+p.left+'px,'+p.top+'px,0)';
+        const width=p.width+'px',height=p.height+'px',transform='translate3d('+p.left+'px,'+p.top+'px,0)';
         if(e.host.style.width!==width)e.host.style.width=width;
+        if(e.host.style.height!==height)e.host.style.height=height;
+        e.host.toggleAttribute('data-compact',p.width<108||p.height<BUTTON_H);
         if(e.host.style.transform!==transform)e.host.style.transform=transform;
       }
     }
@@ -757,9 +785,12 @@
     for(const [v,e] of entries){
       if(!v.isConnected||!e.host.isConnected||e.parent&&!e.parent.contains(v))remove(v);
     }
-    for(const v of document.querySelectorAll('video')){
+    const videos=[...document.querySelectorAll('video')],present=new Set(videos);
+    for(const v of observed)if(!present.has(v)){resize?.unobserve(v);observed.delete(v);}
+    for(const v of videos){
+      if(!observed.has(v)){observed.add(v);resize?.observe(v);}
       const r=v.getBoundingClientRect();
-      if(r.width<120||r.height<90)continue;
+      if(r.width<80||r.height<60)continue;
       if(!entries.has(v))create(v,null);
     }
     scheduleLayout();
@@ -767,9 +798,8 @@
   function scheduleScan(){if(enabled&&timer===null)timer=setTimeout(scan,120);}
   function own(n){return n?.nodeType===1&&!!n.closest('[data-pvd-control]');}
   function onScroll(){
-    scrolling=true;
-    for(const e of entries.values())if(!e.parent)e.host.hidden=true;
-    clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>{scrolling=false;scheduleLayout();scheduleScan();},150);
+    scheduleLayout();
+    clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>{scheduleScan();},150);
   }
   function onMedia(e){
     if(e.target?.tagName==='VIDEO'){
@@ -782,9 +812,9 @@
     if(enabled)return;enabled=true;
     if(typeof ResizeObserver==='function')resize=new ResizeObserver(()=>{scheduleLayout();scheduleScan();});
     observer=new MutationObserver(records=>{
-      if(records.some(r=>!own(r.target)&&[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!own(n))))scheduleScan();
+      if(records.some(r=>!own(r.target)&&(r.type==='attributes'?[...observed].some(v=>r.target===v||r.target.contains(v)):[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!own(n)))))scheduleScan();
     });
-    observer.observe(document.body,{subtree:true,childList:true});
+    observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden']});
     window.addEventListener('scroll',onScroll,{passive:true,capture:true});
     window.addEventListener('resize',scheduleScan,{passive:true});
     for(const event of ['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.addEventListener(event,onFullscreenChange,true);
@@ -793,7 +823,7 @@
   }
   function stop(){
     enabled=false;for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
-    clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrolling=false;
+    clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrollTimer=null;observed.clear();
     if(frame!==null)cancelAnimationFrame(frame);frame=null;
     window.removeEventListener('scroll',onScroll,true);window.removeEventListener('resize',scheduleScan);
     for(const event of ['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true);
@@ -836,6 +866,18 @@
     download(video,entries.get(video),{video,page,blob,url:media.url});
   });
   GM_registerMenuCommand('取消所有 HLS 下載',()=>{for(const controller of jobs.values())controller.abort();});
+  GM_registerMenuCommand('選擇影片下載',()=>{
+    if(!enabled)return alert('請先啟用目前網站');
+    const page=location.href, candidates=visibleVideos([...document.querySelectorAll('video')],innerWidth,innerHeight);
+    if(!candidates.length)return alert(diagnostic(null));
+    const list=candidates.map((x,i)=>(i+1)+'. '+Math.round(x.r.width)+' × '+Math.round(x.r.height)+(x.playing?'（播放中）':'')+'｜'+labels[sourceFor(x.video,page).kind]).join('\n');
+    const raw=prompt('請輸入要下載的影片編號：\n'+list);
+    if(raw===null)return;
+    const video=selectVideo(candidates,raw);
+    if(!video)return alert('無效的影片編號');
+    if(page!==location.href||!visibleVideos([video],innerWidth,innerHeight).length)return alert('影片已變更或不可見，請重試');
+    download(video,entries.get(video));
+  });
   GM_registerMenuCommand('下載目前影片',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     const video=current();if(video)download(video,entries.get(video));else alert(diagnostic(null));
