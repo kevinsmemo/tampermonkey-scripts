@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.5
+# Meta Media Downloader 7.0.6
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -65,3 +65,8 @@ The generated script was verified to equal the concatenated source fragments, wi
 - Threads media viewer and Instagram Reel pages/video dialogs prefer a toolbar 12 px outside the painted media's right edge. Native controls are avoided when identifiable. Left/bottom/top margins are alternatives; the existing inset is the last fallback if the viewport has no free margin.
 - Ordinary posts, thumbnails, Stories, media resolution and permissions remain unchanged. Instagram moves the existing expanded toolbar to the document body only while external placement is available, and restores the local host otherwise. No native media resizing or network changes. Browser-native fullscreen (Fullscreen API) is not verified.
 - Synthetic regression checks: 73. Live website layout still needs acceptance.
+
+## 7.0.6: scroll-safe media anchors
+- Expanded viewer toolbars align exactly with the original painted media top, 12 px to the right when possible. Stack buttons vertically when the right margin is narrow; prefer the left margin before the existing inset fallback. Do not move down to dodge native controls.
+- IG regular media and video fallback use unclipped painted bounds; hide when the top/right anchor is clipped rather than pinning controls to the viewport. Prevent redundant fallback for an intentionally hidden normal toolbar. Thumbnail and Story layouts and download resolution are unchanged.
+- 78 synthetic regression checks passed. Live site scroll and layout acceptance remain outstanding.
