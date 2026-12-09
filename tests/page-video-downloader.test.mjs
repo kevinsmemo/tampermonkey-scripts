@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.5.1'}
+  downloader: {name:'Page Video Downloader',version:'1.6.0'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -186,8 +186,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.5\.1$/m);
-  assert.match(source,/const VERSION='1\.5\.1'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.6\.0$/m);
+  assert.match(source,/const VERSION='1\.6\.0'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -280,4 +280,30 @@ test('sole declared Blob source is recognized only when currentSrc and explicit 
   assert.equal(p.playerBlob(v,page),null);
   v.getAttribute=()=>null;v.querySelectorAll=()=>[{src:localURL},{src:'blob:https://example.invalid/other'}];
   assert.equal(p.playerBlob(v,page),null);
+});
+
+test('same-origin iframe discovery respects browser access and frame bounds',()=>{
+  const v={isConnected:true},w={isConnected:true};
+  const origin='https://example.invalid';
+  const make=(videos,frames,locationOrigin=origin)=>({body:{},location:{origin:locationOrigin},querySelectorAll:q=>q==='video'?videos:frames});
+  const nested=make([w],[]),child=make([v],[{contentDocument:nested}]);
+  const cross=make([],[],'https://other.invalid');
+  const root=make([], [{contentDocument:child},{contentDocument:cross},{contentDocument:null},{get contentDocument(){throw Error('blocked');}}]);
+  const info=p.discoverDocuments(root,origin);
+  assert.equal(info.docs.length,3);assert.equal(info.frames,5);assert.equal(info.blocked,3);
+  assert.deepEqual(Array.from(p.allVideos(info)),[v,w]);
+  sandbox.document=root;
+  try{
+    const outer={isConnected:true,contentDocument:child,ownerDocument:root};
+    child.defaultView={frameElement:outer,innerWidth:640,innerHeight:360};
+    v.ownerDocument=child;
+    assert.equal(p.activeVideo(v),true);
+    assert.deepEqual(plain(p.viewport(v,1280,720)),{width:640,height:360});
+    outer.contentDocument=make([],[]);
+    assert.equal(p.activeVideo(v),false);
+  }finally{delete sandbox.document;}
+});
+test('frame relative video sources resolve against the owning document',()=>{
+  const v={ownerDocument:{baseURI:'https://example.invalid/embed/'},currentSrc:'',getAttribute:k=>k==='src'?'clip.mp4':null,querySelectorAll:()=>[]};
+  assert.equal(p.sourceFor(v,page).url,'https://example.invalid/embed/clip.mp4');
 });

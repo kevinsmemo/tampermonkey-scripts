@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.5.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.6.0 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -25,9 +25,15 @@ Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/li
 - The download control anchors inside the visible top-right corner (12 CSS px, 8 px for compact thumbnails). Minimum visible rectangle is 80 × 60 CSS px. Nearby single-video poster/hover wrappers are accepted; unrelated overlays and shared feed wrappers are rejected. Position updates on scroll via animation frames. Observe initially small videos so their controls appear when they grow. The local diagnostic lists visible dimensions and reasons for hidden controls. The menu 選擇影片下載 supports explicit selection by number if controls are unavailable; existing source/protection checks still apply.
 - Hide all download controls immediately on standard fullscreen entry; support WebKit fullscreen events/properties as a compatibility fallback. Restore on exit through the existing layout scheduler. Fullscreen does not cancel downloads. Browser F11 fullscreen without a fullscreen media element is not treated as video fullscreen.
 
+## Same-origin frames / 同源 iframe
+
+- One top-level instance remains responsible for the site allowlist, menu and downloads. Traverse browser-accessible HTTP(S) documents with the same origin only (at most 4 levels and 32 documents including the root). No additional grants or cross-origin access.
+- Place each control in its own document using its viewport and hit testing. Register frame-local observers and media/fullscreen/scroll/load listeners, detach on navigation or disable, and reject detached frame videos before downloading.
+- Sandboxed, cross-origin, not-yet-loaded and non-HTTP(S) frame documents are not traversed. Menus report accessible and inaccessible frame counts; browser security boundaries remain intact. Actual browser frame layout and navigation require manual acceptance.
+
 ## Manual Blob / 手動指定 Blob
 
-- Enable the current site and select 指定 Blob 網址下載 in Tampermonkey. Paste an exact same-origin blob: URL matching one connected HTML5 video on the current page. If there is exactly one eligible Blob URL on the main page, prefill it in the prompt. Recognize a single declared source only when currentSrc and explicit src are empty. Distinguish missing, ambiguous, protected and srcObject matches and report local video/Blob/match/iframe counts without URLs. No iframe traversal or relaxation of protection checks. No URL persistence or new permissions; do not include real private test URLs in this repository.
+- Enable the current site and select 指定 Blob 網址下載 in Tampermonkey. Paste an exact same-origin blob: URL matching one connected HTML5 video in the accessible page documents. If there is exactly one eligible Blob URL in the accessible documents, prefill it in the prompt. Recognize a single declared source only when currentSrc and explicit src are empty. Distinguish missing, ambiguous, protected and srcObject matches and report local video/Blob/match/iframe counts without URLs. Same-origin iframe documents are included, without relaxing protection checks. No URL persistence or new permissions; do not include real private test URLs in this repository.
 - Only ordinary, complete, directly fetchable video/mp4 Blob objects (up to 512 MiB) are supported. Require a full response and bounded MP4 boxes, refuse known protected markers, MediaKeys, encrypted events and srcObject. Reuse the original bytes and existing XMP/JSON export without re-encoding.
 - MediaSource object URLs, revoked handles, ambiguous matches, other origins, other containers and invalid/partial files are rejected with a local diagnostic. No playback interception, SourceBuffer capture, stream reconstruction or access-control bypass. A Blob URL alone does not identify a downloadable HTTP source.
 
