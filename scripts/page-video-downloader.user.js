@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.4.3
+// @version      1.5.0
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,9 +22,9 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.4.3', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.5.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
-  const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource 串流：找不到明確的原始 HLS 來源。可使用選單「指定目前影片的 M3U8」',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
+  const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
   function enabledOrigins(){
     const value=GM_getValue(KEY,[]);
@@ -63,6 +63,24 @@
     const raw=video.currentSrc||video.getAttribute('src')||'';
     return classify(raw,base).kind==='blob'?raw:null;
   }
+  // Only accept the current page's exact local object URL, never a remote URL.
+  function localBlobURL(raw,base){
+    if(typeof raw!=='string'||!raw.startsWith('blob:'))return null;
+    try{
+      const u=new URL(raw),inner=new URL(raw.slice(5)),page=new URL(base);
+      if(u.protocol!=='blob:'||!['https:','http:'].includes(page.protocol)||
+         inner.origin!==page.origin||u.origin!==page.origin||inner.username||inner.password||
+         u.search||u.hash||inner.search||inner.hash||inner.pathname==='/')return null;
+      return u.href===raw?raw:null;
+    }catch(_){return null;}
+  }
+  function matchingBlobVideo(videos,url,page){
+    if(!localBlobURL(url,page))return null;
+    const matches=videos.filter(v=>v.isConnected&&playerBlob(v,page)===url);
+    if(matches.length!==1)return null;
+    const v=matches[0];
+    return v.mediaKeys||encrypted.has(v)||v.srcObject?null:v;
+  }
   function sourceFor(video,base,manual=null){
     if(video.mediaKeys||encrypted.has(video))return {kind:'drm'};
     if(video.srcObject)return {kind:'object'};
@@ -72,6 +90,8 @@
       // A user-selected URL is scoped to this exact video instance, page,
       // and blob handle for a single job. Never save it or infer unrelated URLs.
       if(manual&&manual.video===video&&manual.page===base&&manual.blob===blob){
+        if(manual.localBlob===true&&manual.url===blob&&localBlobURL(blob,base))
+          return {kind:'localblob',url:blob};
         const selected=classify(manual.url,base);
         if(selected.kind==='hls')return {...selected,via:'manual'};
       }
@@ -219,14 +239,20 @@
   }
   // Bounded streaming read with per-request timeout and job cancellation.
   // The same reader is reused for optional direct-MP4 metadata embedding.
-  async function hlsRead(url,limit,valid,playlist=false,signal=null){
+  async function hlsRead(url,limit,valid,playlist=false,signal=null,localBlob=false){
     if(!valid())hlsFail('HLS：影片已變更或網站已停用');
+    if(localBlob&&!localBlobURL(url,location.href))hlsFail('Blob：必須是目前網站的 Blob 網址');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
     const abort=()=>controller.abort();if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
     try{
       const r=await fetch(url,hlsRequestOptions(playlist,controller.signal));
       if(!r.ok)hlsFail('HLS：伺服器回應 HTTP '+r.status,r.status);
-      if(r.url)hlsURL(r.url,url);
+      if(localBlob){
+        if(r.url&&r.url!==url)hlsFail('Blob：來源不符');
+        if(r.status!==200)hlsFail('Blob：不是完整的檔案回應');
+        if((r.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()!=='video/mp4')
+          hlsFail('Blob：目前僅支援可直接讀取的 MP4 檔案');
+      }else if(r.url)hlsURL(r.url,url);
       const length=Number(r.headers.get('content-length')||0);
       if(length>limit)hlsFail('HLS：超過單次下載容量上限');
       if(!r.body?.getReader)hlsFail('HLS：瀏覽器不支援安全的分段讀取');
@@ -249,6 +275,23 @@
       if(signal?.aborted||!valid())hlsFail('HLS：下載已取消或影片已變更');
       hlsFail(e?.name==='AbortError'?'HLS：讀取逾時':'HLS：讀取失敗（可能為 CORS、網路或存取限制）',-1);
     }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+  }
+  // Ordinary Blob objects can be read with standard Fetch. MediaSource handles
+  // generally cannot; never intercept SourceBuffers or reconstruct a stream.
+  async function readLocalBlob(url,valid,signal,read=hlsRead){
+    let fetched;
+    try{fetched=await read(url,HLS_LIMIT,valid,false,signal,true);}
+    catch(e){
+      if(!valid()||signal?.aborted)hlsFail('下載已取消或影片已變更');
+      if(e instanceof HLSError&&e.message.startsWith('Blob：'))throw e;
+      if(e instanceof HLSError&&e.message.includes('容量上限'))hlsFail('Blob：超過 512 MiB 容量上限');
+      hlsFail('Blob：無法直接讀取，可能是 MediaSource 串流、網址已失效或瀏覽器限制；請重新播放或使用未加密 M3U8 來源');
+    }
+    if(!valid()||signal?.aborted)hlsFail('下載已取消或影片已變更');
+    const bytes=fetched.bytes,kind=inspectAppendableMP4([bytes]);
+    if(!['ok','existing_xmp'].includes(kind))hlsFail('Blob：不是可驗證的完整 MP4 容器');
+    if(protectedInit(bytes))hlsFail('Blob：偵測到受保護的媒體標記，不支援');
+    return {parts:[bytes],ext:'mp4',mime:'video/mp4'};
   }
   // Retry transient errors only. Do not retry access denials or missing resources.
   function retryable(e){
@@ -621,12 +664,22 @@
     };
     try{
       const initialPage=location.href,initial=sourceFor(video,initialPage,manual);
-      if(!['direct','unknown','hls'].includes(initial.kind)){finish(labels[initial.kind],true);return;}
+      if(!['direct','unknown','hls','localblob'].includes(initial.kind)){finish(labels[initial.kind],true);return;}
       const media=await confirmFormat(initial),current=sourceFor(video,location.href,manual);
       if(!enabled||location.href!==initialPage||!video.isConnected||current.kind==='drm'||current.url!==initial.url){finish('影片來源已變更，請重試',true);return;}
-      if(!['direct','hls'].includes(media.kind)){finish(labels[media.kind]+(media.reason?'：'+media.reason:''),true);return;}
+      if(!['direct','hls','localblob'].includes(media.kind)){finish(labels[media.kind]+(media.reason?'：'+media.reason:''),true);return;}
       const snapshot=snapshotProvenance(video,media.kind),settings=exportSettings();
       const title=(document.title||'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().slice(0,100)||'video';
+      if(media.kind==='localblob'){
+        const page=location.href,controller=new AbortController();
+        jobs.set(video,controller);
+        if(entry){entry.button.disabled=false;entry.button.title='點擊取消下載';}
+        const valid=()=>!controller.signal.aborted&&enabled&&enabledOrigins().includes(origin)&&video.isConnected&&location.href===page&&sourceFor(video,page,manual).kind==='localblob'&&sourceFor(video,page,manual).url===initial.url;
+        updateProgress(entry,'下載 Blob','本機 MP4',0);
+        const result=await readLocalBlob(media.url,valid,controller.signal);
+        const embedded=await saveMedia(result,title,snapshot,settings,valid,label=>updateProgress(entry,label,'本機處理',1));
+        finish(embedded?'MP4 已交付儲存（XMP）':'MP4 已交付儲存（來源 JSON）');return;
+      }
       if(media.kind==='hls'){
         const page=location.href,controller=new AbortController();
         jobs.set(video,controller);
@@ -849,6 +902,19 @@
     if(!enabled)return alert('請先啟用目前網站');
     alert(diagnostic(current()));
   });
+  GM_registerMenuCommand('指定 Blob 網址下載',()=>{
+    if(!enabled)return alert('請先啟用目前網站');
+    const page=location.href;
+    const raw=prompt('請貼上目前頁面中你有權下載的 MP4 Blob 網址。僅本次使用，不儲存網址；MediaSource 串流不支援直接讀取。');
+    if(raw===null)return;
+    const url=localBlobURL(raw.trim(),page);
+    if(!url)return alert('請輸入目前網站的完整 blob: 網址');
+    if(location.href!==page)return alert('頁面已變更，請重試');
+    const video=matchingBlobVideo([...document.querySelectorAll('video')],url,page);
+    if(!video)return alert('找不到唯一符合網址且未偵測到保護的影片。請在原始頁面播放後重試。');
+    if(busy.has(video))return alert('目前影片正在下載');
+    download(video,entries.get(video),{video,page,blob:url,url,localBlob:true});
+  });
   GM_registerMenuCommand('指定目前影片的 M3U8',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     const video=current(),page=location.href;
@@ -865,7 +931,7 @@
     if(location.href!==page||!video.isConnected||playerBlob(video,page)!==blob)return alert('影片來源已變更，請重試');
     download(video,entries.get(video),{video,page,blob,url:media.url});
   });
-  GM_registerMenuCommand('取消所有 HLS 下載',()=>{for(const controller of jobs.values())controller.abort();});
+  GM_registerMenuCommand('取消所有進行中的下載',()=>{for(const controller of jobs.values())controller.abort();});
   GM_registerMenuCommand('選擇影片下載',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     const page=location.href, candidates=visibleVideos([...document.querySelectorAll('video')],innerWidth,innerHeight);

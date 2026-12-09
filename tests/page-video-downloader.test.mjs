@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.4.3'}
+  downloader: {name:'Page Video Downloader',version:'1.5.0'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -186,8 +186,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.4\.3$/m);
-  assert.match(source,/const VERSION='1\.4\.3'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.5\.0$/m);
+  assert.match(source,/const VERSION='1\.5\.0'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -210,4 +210,49 @@ test('manual selection accepts visible small videos but rejects hidden and inval
   const list=p.visibleVideos([a,b,c],1280,720);
   assert.equal(list.length,2);assert.equal(p.selectVideo(list,'1'),b);assert.equal(p.selectVideo(list,'2'),a);
   for(const bad of ['', '0','3','1.5','1e0',null])assert.equal(p.selectVideo(list,bad),null);
+});
+
+const localURL='blob:https://example.invalid/00000000-0000-4000-8000-000000000001';
+const blobVideo=(url=localURL)=>({isConnected:true,currentSrc:url,querySelectorAll:()=>[],getAttribute:()=>null});
+test('explicit Blob only matches one same-origin unprotected video and its exact page/handle',()=>{
+  assert.equal(p.localBlobURL(localURL,page),localURL);
+  for(const raw of ['https://example.invalid/a.mp4','blob:https://other.invalid/a','blob:null/a',localURL+'#x',localURL+'?x=1','blob:https://user@example.invalid/a'])
+    assert.equal(p.localBlobURL(raw,page),null);
+  const v=blobVideo(),manual={video:v,page,blob:localURL,url:localURL,localBlob:true};
+  assert.equal(p.matchingBlobVideo([v,blobVideo('blob:https://example.invalid/other')],localURL,page),v);
+  assert.equal(p.matchingBlobVideo([v,blobVideo()],localURL,page),null);
+  assert.equal(p.sourceFor(v,page).kind,'blob');
+  assert.equal(p.sourceFor(v,page,manual).kind,'localblob');
+  assert.equal(p.sourceFor(v,page+'#changed',manual).kind,'blob');
+  v.mediaKeys={};assert.equal(p.matchingBlobVideo([v],localURL,page),null);
+  assert.equal(p.sourceFor(v,page,manual).kind,'drm');
+});
+const concatBlobParts=parts=>Uint8Array.from(parts.flatMap(x=>Array.from(x)));
+test('local Blob accepts bounded complete MP4 bytes, rejects protected or incomplete containers and MSE failures',async()=>{
+  const bytes=concatBlobParts([box('ftyp'),box('moov'),box('mdat',Uint8Array.of(1,2,3))]);
+  const result=await p.readLocalBlob(localURL,()=>true,null,async(url,limit,valid,playlist,signal,local)=>{
+    assert.equal(url,localURL);assert.equal(limit,512*1024*1024);assert.equal(playlist,false);assert.equal(local,true);
+    return {bytes};
+  });
+  assert.equal(result.ext,'mp4');assert.deepEqual(result.parts[0],bytes);
+  await assert.rejects(p.readLocalBlob(localURL,()=>true,null,async()=>({bytes:box('mdat')})),/完整 MP4/);
+  const protectedBytes=concatBlobParts([box('ftyp'),box('moov',box('pssh')),box('mdat')]);
+  await assert.rejects(p.readLocalBlob(localURL,()=>true,null,async()=>({bytes:protectedBytes})),/受保護/);
+  await assert.rejects(p.readLocalBlob(localURL,()=>true,null,async()=>{throw new TypeError('Failed to fetch');}),/MediaSource/);
+  await assert.rejects(p.readLocalBlob(localURL,()=>false,null,async()=>({bytes})),/取消/);
+});
+test('Blob transport rejects other MIME, partial response and oversized content before reading',async()=>{
+  const original=sandbox.fetch;
+  const response=(type,status=200,length='0')=>({ok:true,url:localURL,status,headers:{get:k=>k==='content-type'?type:k==='content-length'?length:null},body:{getReader(){throw Error('must not read rejected data');}}});
+  try{
+    for(const [res,pattern] of [[response('text/html'),/MP4/],[response('video/mp4',206),/完整/],[response('video/mp4',200,'536870913'),/容量上限/]]){
+      sandbox.fetch=async()=>res;
+      await assert.rejects(p.hlsRead(localURL,512*1024*1024,()=>true,false,null,true),pattern);
+    }
+    const bytes=concatBlobParts([box('ftyp'),box('moov'),box('mdat')]);
+    let reads=0;
+    sandbox.fetch=async()=>({...response('video/mp4',200,String(bytes.length)),body:{getReader:()=>({read:async()=>reads++===0?{done:false,value:bytes}:{done:true},releaseLock(){}})}});
+    const result=await p.hlsRead(localURL,512*1024*1024,()=>true,false,null,true);
+    assert.deepEqual(Array.from(result.bytes),Array.from(bytes));
+  }finally{sandbox.fetch=original;}
 });
