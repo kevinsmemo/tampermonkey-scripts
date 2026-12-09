@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.8.0'}
+  downloader: {name:'Page Video Downloader',version:'1.8.1'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -200,8 +200,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.8\.0$/m);
-  assert.match(source,/const VERSION='1\.8\.0'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.8\.1$/m);
+  assert.match(source,/const VERSION='1\.8\.1'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -465,4 +465,20 @@ test('explicit HLS choice downloads only the selected clear variant and does not
   await assert.rejects(p.hlsDownload(base,()=>true,()=>{},blocked,new AbortController(),async()=>{},null,()=> '2'),/已停止下載/);
   assert.equal(calls.length,2);
   assert.ok(calls[1].endsWith('/low.m3u8'));
+});
+
+test('source selection combines fallback explanation and explicit confirmation in one prompt',()=>{
+  const hls={kind:'hls',display:'https://example.invalid/clear.m3u8',url:'https://example.invalid/clear.m3u8?token=synthetic'};
+  const dash={kind:'dash',display:'https://example.invalid/clear.mpd'};
+  const one=p.manifestSelectionPrompt([hls],true);
+  assert.equal(one.defaultValue,'1');
+  assert.match(one.message,/Blob 無法直接讀取/);
+  assert.match(one.message,/尚未確認屬於此影片/);
+  assert.match(one.message,/有權下載未加密內容/);
+  assert.ok(!one.message.includes('synthetic'));
+  assert.equal(p.manifestSelectionPrompt([hls,dash]).defaultValue,'');
+  assert.equal(p.manifestSelectionPrompt([dash]).defaultValue,'');
+  assert.equal(p.selectManifest([hls],null),null);
+  assert.ok(!source.includes("confirm('此 Blob 無法直接讀取"));
+  assert.ok(!source.includes("confirm('確認此 HLS 清單"));
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.8.0
+// @version      1.8.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.8.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.8.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -164,19 +164,29 @@
     const i=Number(raw.trim());
     return Number.isSafeInteger(i)&&i>=1&&i<=candidates.length?candidates[i-1]:null;
   }
-  function askManifest(video,page){
+  // One source selection is the explicit confirmation; never automatically
+  // submit an unassociated resource or relax the subsequent protection checks.
+  function manifestSelectionPrompt(candidates,fromBlob=false){
+    const list=candidates.map((x,i)=>(i+1)+'. '+(x.kind==='hls'?'HLS':'DASH（僅辨識）')+'｜'+x.display).join('\n');
+    return {
+      message:(fromBlob?'一般 Blob 無法直接讀取。\n':'')+
+        '以下為目前播放器文件的候選清單，尚未確認屬於此影片。\n'+
+        '按確定即表示你確認所選來源屬於目前影片、且有權下載未加密內容；取消則停止。\n'+list,
+      defaultValue:candidates.length===1&&candidates[0].kind==='hls'?'1':''
+    };
+  }
+  function askManifest(video,page,fromBlob=false){
     if(!activeVideo(video)||video.mediaKeys||encrypted.has(video)||video.srcObject)return null;
     const blob=playerBlob(video,page);
     if(!blob)return null;
     const candidates=playerManifests(video,page);
     if(!candidates.length){alert('未找到可辨識的 HLS／DASH 清單。僅能讀取瀏覽器已保留的資源紀錄。');return null;}
-    const list=candidates.map((x,i)=>(i+1)+'. '+(x.kind==='hls'?'HLS':'DASH（僅辨識）')+'｜'+x.display).join('\n');
-    const raw=prompt('以下是此播放器所在文件的候選清單，並非已確認屬於此影片。請僅選擇你有權下載且能確認屬於目前影片的來源。\n'+list,candidates.length===1?'1':'');
+    const choice=manifestSelectionPrompt(candidates,fromBlob);
+    const raw=prompt(choice.message,choice.defaultValue);
     if(raw===null)return null;
     const selected=selectManifest(candidates,raw);
     if(!selected){alert('無效的清單編號');return null;}
     if(selected.kind!=='hls'){alert('已辨識 DASH（MPD），本版尚不支援封裝。');return null;}
-    if(!confirm('確認此 HLS 清單屬於目前影片，而且你有權下載未加密內容？'))return null;
     if(location.href!==page||!activeVideo(video)||playerBlob(video,page)!==blob||video.mediaKeys||encrypted.has(video)||video.srcObject){alert('影片來源已變更或受保護');return null;}
     return {video,page,blob,url:selected.url};
   }
@@ -964,10 +974,8 @@
           // Never offer another source after a protection/validation failure.
           if(automaticBlob&&valid()&&e instanceof HLSError&&e.message.startsWith('Blob：無法直接讀取')){
             finish('一般 Blob 無法直接讀取');
-            if(confirm('此 Blob 無法直接讀取。是否檢視目前文件已載入的候選串流清單？')){
-              const selected=askManifest(video,page);
-              if(selected)return download(video,entry,selected,false,selectQuality);
-            }
+            const selected=askManifest(video,page,true);
+            if(selected)return download(video,entry,selected,false,selectQuality);
             return;
           }
           throw e;
@@ -1315,7 +1323,8 @@
     const page=location.href, candidates=visibleVideos(allVideos(),innerWidth,innerHeight);
     if(!candidates.length)return alert(diagnostic(null));
     const list=candidates.map((x,i)=>(i+1)+'. '+Math.round(x.r.width)+' × '+Math.round(x.r.height)+(x.playing?'（播放中）':'')+'｜'+labels[sourceFor(x.video,page).kind]).join('\n');
-    const raw=prompt('請輸入要下載的影片編號：\n'+list);
+    const raw=prompt('請輸入要下載的影片編號：\n'+list,candidates.length===1?'1':'');
+    if(raw===null)return;
     if(raw===null)return;
     const video=selectVideo(candidates,raw);
     if(!video)return alert('無效的影片編號');
