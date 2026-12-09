@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.0
+# Meta Media Downloader 7.0.5
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -60,3 +60,8 @@ node tests/meta-media-downloader.test.cjs
 ```
 
 The generated script was verified to equal the concatenated source fragments, with 32 synthetic regression checks passing in the JavaScript test harness. Live browser acceptance, performance measurements and download interoperability still require verification. No main-branch merge. Stable rollback baseline: 6.6.3 commit 846d028c06fc9c486137204624438685508e3d7f.
+
+## 7.0.5: expanded viewer side toolbar
+- Threads media viewer and Instagram Reel pages/video dialogs prefer a toolbar 12 px outside the painted media's right edge. Native controls are avoided when identifiable. Left/bottom/top margins are alternatives; the existing inset is the last fallback if the viewport has no free margin.
+- Ordinary posts, thumbnails, Stories, media resolution and permissions remain unchanged. Instagram moves the existing expanded toolbar to the document body only while external placement is available, and restores the local host otherwise. No native media resizing or network changes. Browser-native fullscreen (Fullscreen API) is not verified.
+- Synthetic regression checks: 73. Live website layout still needs acceptance.
