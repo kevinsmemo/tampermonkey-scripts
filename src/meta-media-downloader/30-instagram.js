@@ -31,6 +31,7 @@
       '.'+CLASS+'-media-overlay svg,.'+CLASS+'-video-portal svg{width:22px;height:22px}',
       '.'+CLASS+'-video-portal{background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none;gap:8px}',
       '.'+CLASS+'-expanded-side{position:fixed!important;left:0;right:auto;top:0;z-index:2147483000;pointer-events:auto}',
+      '.'+CLASS+'.mmd-side-vertical{flex-direction:column!important}',
       '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',
       '.mmd-ig-grid-layer{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
       '.'+CLASS+'-grid-portal{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;pointer-events:auto;backdrop-filter:none;-webkit-backdrop-filter:none}',
@@ -1071,7 +1072,10 @@
       for(let p=video.parentElement;p&&p!==document.body;p=p.parentElement){
         const entry=bound.get(p);
         if(entry?.group.isConnected&&!entry.group.classList.contains(CLASS+'-video-portal')&&
-           entry.host?.contains(video)&&visible(entry.group)){
+           entry.host?.contains(video)){
+          const overlay=mediaToolbars.get(entry.group);
+          if(overlay?.anchorHidden&&overlay.validate())return true;
+          if(!visible(entry.group))continue;
           const r=entry.group.getBoundingClientRect();
           const x=r.left+r.width/2,y=r.top+r.height/2;
           const top=document.elementFromPoint(x,y);
@@ -1109,9 +1113,9 @@
          media.top>innerHeight/2||media.bottom<innerHeight/2)return null;
       return node.closest('article')||node.closest('main,[role="main"]')||node.parentElement;
     }
-    function expandedIGPosition(group,node,media,w,h,menu,root){
+    function expandedIGPosition(group,node,media,w,h,menu,root,stack){
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      return outsideMediaPosition(media,viewport,w,h,[menu,...viewerObstacles(root,media,CLASS)]);
+      return outsideMediaPosition(media,viewport,w,h,[menu,...viewerObstacles(root,media,CLASS)],stack);
     }
     function positionMediaOverlay(entry){
       const {scope,host,group}=entry;
@@ -1125,14 +1129,18 @@
           .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
       }
       if(!selected){group.hidden=true;return;}
-      const media=igPaintedBounds(selected.node,selected.rect);
-      if(media.width<80||media.height<45){group.hidden=true;return;}
+      const media=igPaintedBounds(selected.node,selected.node.getBoundingClientRect());
+      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      const clip=intersection(intersection(media,selected.rect),viewport);
+      entry.anchorHidden=!mediaTopVisible(media,clip,viewport);
+      if(entry.anchorHidden||media.width<80||media.height<45){group.hidden=true;return;}
       group.hidden=false;
-      const w=group.offsetWidth||76,h=group.offsetHeight||36;
+      const {w,h,stack}=viewerToolbarSizes(group);
       if(media.width<w||media.height<h){group.hidden=true;return;}
       const menu=postMoreControl(scope,host)?.getBoundingClientRect();
       const root=expandedIGLayout(selected.node,media);
-      const outside=root&&expandedIGPosition(group,selected.node,media,w,h,menu,root);
+      const outside=root&&expandedIGPosition(group,selected.node,media,w,h,menu,root,stack);
+      group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
       // Use the same toolbar and action handlers. Move it to body only
       // while there is external space, so overflow/transform ancestors
       // cannot clip it. Restore its existing host in ordinary views.
@@ -1161,15 +1169,18 @@
       const r=playableRect(video);
       if(!r||normalVideoToolbar(video)){entry.group.hidden=true;return;}
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      const media=igPaintedBounds(video,intersection(r,viewport));
-      if(media.width<80||media.height<45){entry.group.hidden=true;return;}
+      const media=igPaintedBounds(video,r);
+      const clip=intersection(intersection(media,clippedRect(video,document.body)),viewport);
+      if(!mediaTopVisible(media,clip,viewport)||media.width<80||media.height<45){entry.group.hidden=true;return;}
       entry.group.hidden=false;
-      const w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
+      const {w,h,stack}=viewerToolbarSizes(entry.group);
       if(media.width<w||media.height<h){entry.group.hidden=true;return;}
       const menu=localVideoTarget(video).menu?.getBoundingClientRect();
       const root=expandedIGLayout(video,media);
-      const pos=(root&&expandedIGPosition(entry.group,video,media,w,h,menu,root))||igInsetPosition(media,w,h,menu);
-      const hit=document.elementFromPoint(media.left+media.width/2,media.top+media.height/2);
+      const outside=root&&expandedIGPosition(entry.group,video,media,w,h,menu,root,stack);
+      const pos=outside||igInsetPosition(media,w,h,menu);
+      entry.group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
+      const hit=document.elementFromPoint(clip.left+clip.width/2,clip.top+clip.height/2);
       const dialog=hit?.closest('[role="dialog"],[aria-modal="true"]');
       if(dialog&&!dialog.contains(video)){entry.group.hidden=true;return;}
       entry.group.style.right='auto';
@@ -1235,6 +1246,7 @@
           mediaToolbars.delete(entry.group);entry.group.remove();continue;
         }
         if(nearViewport(entry.host,innerHeight*.5))positionMediaOverlay(entry);
+        else{entry.anchorHidden=true;entry.group.hidden=true;}
       }
       if(storyIdentity()){
         for(const entry of videoFallbacks.values())entry.group.remove();
@@ -1554,6 +1566,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.5 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.6 Instagram loaded');
   }
 
