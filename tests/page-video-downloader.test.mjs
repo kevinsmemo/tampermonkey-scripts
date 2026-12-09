@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.7.1'}
+  downloader: {name:'Page Video Downloader',version:'1.7.2'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -200,8 +200,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.7\.1$/m);
-  assert.match(source,/const VERSION='1\.7\.1'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.7\.2$/m);
+  assert.match(source,/const VERSION='1\.7\.2'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -388,4 +388,44 @@ test('manifest transport accepts decoded full gzip but rejects partial and unpro
     sandbox.fetch=async()=>({ok:false,status:403});
     await assert.rejects(p.hlsRead(url,1024,()=>true,true),e=>e.status===403);
   }finally{sandbox.fetch=original;}
+});
+
+test('HLS protection diagnosis distinguishes known and unknown methods without leaking secrets',()=>{
+  const cases=[
+    ['#EXT-X-KEY:METHOD=AES-128,URI="https://example.invalid/key?token=synthetic-secret"','aes128','AES-128','identity'],
+    ['#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key"','sample_aes','SAMPLE-AES','identity'],
+    ['#EXT-X-KEY:METHOD=SAMPLE-AES-CTR,URI="key"','sample_aes','SAMPLE-AES-CTR','identity'],
+    ['#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.apple.streamingkeydelivery",URI="synthetic"','drm_format','SAMPLE-AES','FairPlay'],
+    ['#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",URI="key"','drm_format','SAMPLE-AES','Widevine'],
+    ['#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.microsoft.playready",URI="key"','drm_format','SAMPLE-AES','PlayReady'],
+    ['#EXT-X-KEY:METHOD=AES-128,KEYFORMAT="synthetic-secret",URI="key"','protected_format','AES-128','非 identity（未知保護格式）'],
+    ['#EXT-X-KEY:METHOD=synthetic-secret,URI="key"','unknown','未知加密方式','identity']
+  ];
+  for(const [line,kind,method,format] of cases){
+    const report=p.protectionDiagnostic(line);
+    assert.equal(report.kind,kind);assert.equal(report.method,method);assert.equal(report.format,format);
+    assert.ok(!JSON.stringify(report).includes('synthetic-secret'));
+    assert.ok(!p.protectionMessage(report).includes('synthetic-secret'));
+    assert.throws(()=>p.parseHLS(media.replace('#EXTINF:2,',line+'\n#EXTINF:2,'),base),/已停止下載/);
+  }
+  assert.equal(p.protectionDiagnostic('#EXT-X-KEY:METHOD=NONE'),null);
+  assert.equal(p.protectionDiagnostic('#EXTINF:2,'),null);
+  assert.equal(p.parseHLS(media.replace('#EXTINF:2,','#EXT-X-KEY:METHOD=NONE\n#EXTINF:2,'),base).kind,'media');
+});
+test('malformed and duplicate protection declarations fail closed',()=>{
+  for(const line of ['#EXT-X-KEY','#EXT-X-KEY:','#EXT-X-KEY:URI="key"','#EXT-X-KEY:METHOD=AES-128,METHOD=NONE','#EXT-X-KEY:METHOD=NONE,URI="key"','#EXT-X-SESSION-KEY:METHOD=NONE','#EXT-X-KEY:METHOD=NONE,','#EXT-X-KEY:METHOD=NONE,invalid']){
+    assert.equal(p.protectionDiagnostic(line).kind,'malformed');
+    assert.throws(()=>p.parseHLS(media.replace('#EXTINF:2,',line+'\n#EXTINF:2,'),base),/加密宣告/);
+  }
+});
+test('protected media and master playlists stop after manifest read, before any key or segment request',async()=>{
+  for(const manifest of [
+    media.replace('#EXTINF:2,','#EXT-X-KEY:METHOD=AES-128,URI="synthetic.key"\n#EXTINF:2,'),
+    '#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.apple.streamingkeydelivery",URI="synthetic.key"\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360\nchild.m3u8'
+  ]){
+    const calls=[];
+    const read=async url=>{calls.push(url);return {url,bytes:enc.encode(manifest)};};
+    await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{}),/已停止下載/);
+    assert.deepEqual(calls,[base]);
+  }
 });

@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.7.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.7.2 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -83,6 +83,11 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 ## HTTP response integrity
 
 - Complete manifests and segments use ordinary GET without an unnecessary Range header. A 206 response is accepted only with an exposed, unencoded Content-Range proving that all bytes were returned. A full 200 response with explicitly supported Content-Encoding is read to a clean stream end; its encoded Content-Length is not compared to decoded bytes. Decoded byte limits still apply. Unknown or hidden encoding with a length mismatch fails closed. No access-denial retry, header spoofing, or partial-content reconstruction. Error diagnostics include status, lengths, recognized encoding and whether a range header is exposed, without request URLs or credentials.
+
+## HLS protection diagnostics
+
+- Classify EXT-X-KEY and EXT-X-SESSION-KEY before requesting segments: distinguish identity AES-128, sample encryption, known DRM key-format declarations (FairPlay, Widevine, PlayReady), unknown protection and malformed declarations. The format declaration is not independent proof of a particular DRM implementation. METHOD=NONE is accepted only for an otherwise valid EXT-X-KEY with no extra attributes.
+- Never fetch a key URI, decrypt protected streams, retrieve licenses or bypass access controls. No raw key attributes, URLs, IVs or unknown server-controlled strings in diagnostics. All non-clear cases remain unsupported, even if a later tag declares NONE. Regression fixtures are synthetic and verify that protected playlists stop before key/media requests. Reference: RFC 8216 sections 4.3.2.4 and 4.3.4.5.
 
 ## Limits
 

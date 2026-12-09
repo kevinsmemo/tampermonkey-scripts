@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.7.1
+// @version      1.7.2
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.7.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.7.2', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -213,13 +213,63 @@
     let m;while((m=re.exec(value)))out[m[1]]=m[2].replace(/^"|"$/g,'');
     return out;
   }
+  // Protection diagnostics are intentionally read-only. Never return key
+  // URIs, IVs, raw attributes, or arbitrary server-controlled strings.
+  function protectionDiagnostic(line){
+    const tag=/^#EXT-X-(KEY|SESSION-KEY)(?::|$)/.exec(line);
+    if(!tag)return null;
+    const source=tag[1]==='KEY'?'EXT-X-KEY':'EXT-X-SESSION-KEY';
+    const malformed=()=>({kind:'malformed',method:'未知',format:'未知',source});
+    if(line[tag[0].length-1]!==':')return malformed();
+    const rest=line.slice(tag[0].length);
+    const attr=Object.create(null),re=/([A-Z0-9-]+)=("[^"\r\n]*"|[^,"\s]+)(,|$)/y;
+    let pos=0;
+    while(pos<rest.length){
+      re.lastIndex=pos;
+      const m=re.exec(rest);
+      if(!m||Object.prototype.hasOwnProperty.call(attr,m[1]))return malformed();
+      attr[m[1]]=m[2].replace(/^"|"$/g,'');
+      pos=re.lastIndex;
+      if(m[3]===','&&pos===rest.length)return malformed();
+    }
+    if(!attr.METHOD)return malformed();
+    if(attr.METHOD==='NONE'){
+      // NONE may not carry key attributes and is invalid for SESSION-KEY.
+      return source==='EXT-X-KEY'&&Object.keys(attr).length===1?null:malformed();
+    }
+    const method=['AES-128','SAMPLE-AES','SAMPLE-AES-CTR','AES-256-GCM','SAMPLE-AES-CENC'].includes(attr.METHOD)?attr.METHOD:'未知加密方式';
+    const keyformat=attr.KEYFORMAT??'identity';
+    const formats={
+      'com.apple.streamingkeydelivery':'FairPlay',
+      'com.widevine':'Widevine',
+      'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed':'Widevine',
+      'com.microsoft.playready':'PlayReady',
+      'urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95':'PlayReady'
+    };
+    if(Object.prototype.hasOwnProperty.call(formats,keyformat))return {kind:'drm_format',method,format:formats[keyformat],source};
+    if(keyformat!=='identity')return {kind:'protected_format',method,format:'非 identity（未知保護格式）',source};
+    const kind=method==='AES-128'?'aes128':method.startsWith('SAMPLE-AES')?'sample_aes':'unknown';
+    return {kind,method,format:'identity',source};
+  }
+  function protectionMessage(report){
+    const labels={
+      aes128:'AES-128 整段加密（不必然是 DRM）',
+      sample_aes:'樣本層加密（不必然是 DRM）',
+      drm_format:'偵測到 DRM 金鑰格式宣告',
+      protected_format:'未知的非 identity 金鑰格式',
+      unknown:'未知或尚未支援的加密方式',
+      malformed:'加密宣告不完整或格式異常'
+    };
+    return 'HLS：'+labels[report.kind]+'；METHOD='+report.method+'；KEYFORMAT='+report.format+'；'+report.source+'。已停止下載，未取得金鑰或媒體片段。';
+  }
   // Reject encryption, discontinuities, live playlists and unsupported audio layouts.
   // A master playlist selects the highest resolution, then bandwidth; no silent downgrade.
   function parseHLS(raw,base){
     const lines=raw.replace(/^\uFEFF/,'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
     if(lines[0]!=='#EXTM3U')hlsFail('HLS：伺服器未回傳有效播放清單');
     for(const l of lines){
-      if(/^#EXT-X-(?:KEY|SESSION-KEY):/.test(l)&&attributes(l.slice(l.indexOf(':')+1)).METHOD!=='NONE')hlsFail('HLS：加密或受保護串流，不支援');
+      const protection=protectionDiagnostic(l);
+      if(protection)hlsFail(protectionMessage(protection));
       if(/^#EXT-X-(?:BYTERANGE|DISCONTINUITY|GAP|SKIP|DEFINE|I-FRAMES-ONLY)(?::|$)/.test(l))hlsFail('HLS：此清單使用尚未支援的分段格式');
     }
     if(lines.some(l=>l.startsWith('#EXT-X-STREAM-INF:'))){
