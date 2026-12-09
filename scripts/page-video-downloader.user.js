@@ -946,7 +946,8 @@
   const mediaEvents=['loadedmetadata','play','encrypted'];
   function detachFrame(doc,ctx){
     ctx.observer?.disconnect();ctx.resize?.disconnect();
-    ctx.win.removeEventListener('scroll',onScroll,true);ctx.win.removeEventListener('resize',scheduleScan);
+    // A navigated WindowProxy may now be cross-origin; its old document is gone.
+    try{ctx.win.removeEventListener('scroll',onScroll,true);ctx.win.removeEventListener('resize',scheduleScan);}catch(_){}
     doc.removeEventListener('load',frameLoad,true);
     for(const event of fullEvents)doc.removeEventListener(event,onFullscreenChange,true);
     for(const event of mediaEvents)doc.removeEventListener(event,onMedia,true);
