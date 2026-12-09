@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.8.1
+// @version      1.8.2
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.8.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.8.2', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -272,6 +272,9 @@
     };
     return 'HLS：'+labels[report.kind]+'；METHOD='+report.method+'；KEYFORMAT='+report.format+'；'+report.source+'。已停止下載，未取得金鑰或媒體片段。';
   }
+  class HLSProtectionError extends HLSError {
+    constructor(report){super(protectionMessage(report));this.report=report;}
+  }
   // Reject encryption, discontinuities, live playlists and unsupported audio layouts.
   // A master playlist selects the highest resolution, then bandwidth; no silent downgrade.
   function parseHLS(raw,base,explicitQuality=false){
@@ -279,7 +282,7 @@
     if(lines[0]!=='#EXTM3U')hlsFail('HLS：伺服器未回傳有效播放清單');
     for(const l of lines){
       const protection=protectionDiagnostic(l);
-      if(protection)hlsFail(protectionMessage(protection));
+      if(protection)throw new HLSProtectionError(protection);
       if(/^#EXT-X-(?:BYTERANGE|DISCONTINUITY|GAP|SKIP|DEFINE|I-FRAMES-ONLY)(?::|$)/.test(l))hlsFail('HLS：此清單使用尚未支援的分段格式');
     }
     if(lines.some(l=>l.startsWith('#EXT-X-STREAM-INF:'))){
@@ -889,6 +892,8 @@
         try{const u=new URL(media.url);details+='\n來源（本機顯示，已省略查詢參數）：\n'+u.origin+u.pathname;}
         catch(_){}
       }
+      const entry=entries.get(video);
+      if(entry?.button.dataset.state==='protected')details+='\n上次下載：'+entry.button.title;
       return details+'\n'+overlayDiagnostic([video]);
     }
     const info=discoverDocuments(document,origin),all=allVideos(info);
@@ -908,13 +913,23 @@
     if(sec>=3600)return Math.floor(sec/3600)+'h '+Math.floor(sec%3600/60)+'m';
     return Math.floor(sec/60)+'m '+sec%60+'s';
   }
-  function status(entry,label){
+  function status(entry,label,protection=null){
     if(!entry)return;
     entry.button.title=label;entry.button.setAttribute('aria-label',label);
+    if(protection){
+      entry.label.textContent='受保護';
+      entry.detail.textContent=protection.kind==='drm_format'?'DRM 格式':protection.kind==='aes128'?'AES-128':protection.kind==='sample_aes'?'樣本加密':'不支援的加密';
+      entry.bar.style.width='0%';entry.button.dataset.state='protected';return;
+    }
     entry.label.textContent=label==='下載影片'?'下載':label.includes('已交付')||label.startsWith('下載完成')?'完成':label==='下載已取消'?'已取消':label.startsWith('正在')?'處理中':'重試';
     entry.detail.textContent=label==='下載影片'?'原始畫質':label.startsWith('下載完成')?'檔案已儲存':label.includes('已交付')?label.startsWith('MP4')?'MP4':'原始 TS':label==='下載已取消'?'點擊重新下載':'';
     entry.bar.style.width=label.includes('已交付')||label.startsWith('下載完成')?'100%':'0%';
     entry.button.dataset.state=label==='下載影片'?'idle':label.includes('已交付')||label.startsWith('下載完成')?'done':label.startsWith('正在')?'busy':label==='下載已取消'?'idle':'error';
+  }
+  // A visible overlay is the notification surface. Menu-only downloads
+  // still need one error message when no overlay is available.
+  function shouldAlertFailure(entry,notify,protection){
+    return !!notify&&(!protection||!entry?.host?.isConnected||entry.host.hidden);
   }
   function updateProgress(entry,label,detail,ratio){
     if(!entry)return;
@@ -929,9 +944,9 @@
     if(!enabled||!enabledOrigins().includes(origin)||!activeVideo(video)||busy.has(video))return;
     busy.add(video);if(entry)entry.button.disabled=true;
     status(entry,'正在辨識來源');
-    const finish=(label,notify=false)=>{
-      busy.delete(video);jobs.delete(video);if(entry)entry.button.disabled=false;status(entry,label);
-      if(notify)alert(label);
+    const finish=(label,notify=false,protection=null)=>{
+      busy.delete(video);jobs.delete(video);if(entry)entry.button.disabled=false;status(entry,label,protection);
+      if(shouldAlertFailure(entry,notify,protection))alert(label);
     };
     try{
       const initialPage=location.href;
@@ -1052,7 +1067,7 @@
             finish('下載完成（來源 JSON）');
           }catch(_){finish('下載完成，來源 JSON 建立失敗',true);}
         },onerror:()=>finish('下載失敗：來源或瀏覽器限制',true),ontimeout:()=>finish('下載逾時',true)});
-    }catch(e){const cancelled=e instanceof HLSError&&(e.message==='下載已取消'||jobs.get(video)?.signal.aborted&&/下載已取消|影片已變更/.test(e.message));finish(cancelled?'下載已取消':e instanceof HLSError?e.message:'下載失敗',!cancelled);}
+    }catch(e){const cancelled=e instanceof HLSError&&(e.message==='下載已取消'||jobs.get(video)?.signal.aborted&&/下載已取消|影片已變更/.test(e.message));finish(cancelled?'下載已取消':e instanceof HLSError?e.message:'下載失敗',!cancelled,e instanceof HLSProtectionError?e.report:null);}
   }
   // 08. Overlay lifecycle: isolated shadow DOM, no changes to native player CSS.
   function remove(video){
@@ -1066,7 +1081,7 @@
     const host=doc.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',top:'0',left:'0',zIndex:'2147483000',width:BUTTON_W+'px',height:BUTTON_H+'px',pointerEvents:'auto'});
     const shadow=host.attachShadow({mode:'closed'}),style=doc.createElement('style'),button=doc.createElement('button');
-    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:9px;overflow:hidden;width:100%;height:100%;border:1px solid rgba(255,255,255,.15);border-radius:10px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:7px 10px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:21px;height:21px;flex:none}.copy{min-width:0;display:grid;gap:3px}.label{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail{font-size:10px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label{color:#f6a5a5}:host([data-compact]) button{gap:4px;padding:4px 6px}:host([data-compact]) .icon{width:17px;height:17px}:host([data-compact]) .detail{display:none}:host([data-compact]) .label{font-size:11px}';
+    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:9px;overflow:hidden;width:100%;height:100%;border:1px solid rgba(255,255,255,.15);border-radius:10px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:7px 10px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:21px;height:21px;flex:none}.copy{min-width:0;display:grid;gap:3px}.label{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail{font-size:10px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label,button[data-state=protected] .label{color:#f6a5a5}:host([data-compact]) button{gap:4px;padding:4px 6px}:host([data-compact]) .icon{width:17px;height:17px}:host([data-compact]) .detail{display:none}:host([data-compact]) .label{font-size:11px}';
     button.type='button';
     button.innerHTML='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span class="copy"><span class="label"></span><span class="detail"></span></span><span class="track"><span class="bar" style="display:block"></span></span>';
     const e={host,button,parent:null,video,label:button.querySelector('.label'),detail:button.querySelector('.detail'),bar:button.querySelector('.bar')};

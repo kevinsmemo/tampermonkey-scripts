@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.8.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.8.2 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -91,10 +91,15 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 - Remaining feature work: independently validate static clear DASH, separate clear audio/video tracks, disk-backed muxing, subtitle handling and real-media playback/synchronization. These require test fixtures and a reviewed muxer; they are not implemented. Preserve the allowlist, minimal grants, original-quality preference and provenance behavior.
 - Acceptance: test with generated or openly licensed media; require actual playback, A/V sync, resolution, XMP and failure/cancellation behavior. Synthetic CI alone is not a browser acceptance test.
 
+## Real media regression / 真實影音測試
+
+- When FFmpeg and ffprobe are installed, the Node regression suite generates a short H.264/AAC test pattern and tone, performs an offline AES-128 round-trip using its own disposable key, verifies PVD rejects the protected fixture before any key or media request, then tests the clear HLS path through the actual mux.js remux, XMP export, ffprobe track/size/duration checks and decoder. No private media, external network or downloaded keys. If FFmpeg/ffprobe is unavailable, this integration test is explicitly skipped.
+- The offline cryptographic fixture is only a test. It does not implement online AES-128 decryption in the userscript, and does not establish browser playback or precise A/V sync.
+
 ## HLS protection diagnostics
 
 - Classify EXT-X-KEY and EXT-X-SESSION-KEY before requesting segments: distinguish identity AES-128, sample encryption, known DRM key-format declarations (FairPlay, Widevine, PlayReady), unknown protection and malformed declarations. The format declaration is not independent proof of a particular DRM implementation. METHOD=NONE is accepted only for an otherwise valid EXT-X-KEY with no extra attributes.
-- Never fetch a key URI, decrypt protected streams, retrieve licenses or bypass access controls. No raw key attributes, URLs, IVs or unknown server-controlled strings in diagnostics. All non-clear cases remain unsupported, even if a later tag declares NONE. Regression fixtures are synthetic and verify that protected playlists stop before key/media requests. Reference: RFC 8216 sections 4.3.2.4 and 4.3.4.5.
+- The userscript never fetches a key URI, decrypts protected streams, retrieves licenses or bypasses access controls. A protected HLS failure shows its type and diagnostic tooltip directly on the visible video overlay rather than opening a blocking alert. The menu-only path retains a single error message when no overlay is visible. The current video diagnostic includes the last displayed protection error. No raw key attributes, URLs, IVs or unknown server-controlled strings in diagnostics. All non-clear cases remain unsupported, even if a later tag declares NONE. Regression fixtures are synthetic and verify that protected playlists stop before key/media requests. Reference: RFC 8216 sections 4.3.2.4 and 4.3.4.5.
 
 ## Limits
 

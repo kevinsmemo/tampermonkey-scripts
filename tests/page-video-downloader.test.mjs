@@ -1,14 +1,17 @@
 // Offline unit/transport tests; no browser, real media URLs, credentials or dependencies.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
-import { webcrypto } from 'node:crypto';
+import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,shouldAlertFailure,remuxTS';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +37,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.8.1'}
+  downloader: {name:'Page Video Downloader',version:'1.8.2'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -200,8 +203,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.8\.1$/m);
-  assert.match(source,/const VERSION='1\.8\.1'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.8\.2$/m);
+  assert.match(source,/const VERSION='1\.8\.2'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -481,4 +484,82 @@ test('source selection combines fallback explanation and explicit confirmation i
   assert.equal(p.selectManifest([hls],null),null);
   assert.ok(!source.includes("confirm('此 Blob 無法直接讀取"));
   assert.ok(!source.includes("confirm('確認此 HLS 清單"));
+});
+
+test('protection is a distinct error and uses inline status when an overlay is visible',()=>{
+  const manifest=media.replace('#EXTINF:2,','#EXT-X-KEY:METHOD=AES-128,URI="fixture.key"\n#EXTINF:2,');
+  let error;
+  try{p.parseHLS(manifest,base);}catch(e){error=e;}
+  assert.ok(error instanceof p.HLSProtectionError);
+  assert.equal(error.report.kind,'aes128');
+  const entry={host:{isConnected:true,hidden:false},button:{dataset:{},setAttribute(){}},label:{},detail:{},bar:{style:{}}};
+  p.status(entry,error.message,error.report);
+  assert.equal(entry.label.textContent,'受保護');
+  assert.equal(entry.detail.textContent,'AES-128');
+  assert.equal(entry.button.dataset.state,'protected');
+  assert.ok(!entry.button.title.includes('fixture.key'));
+  assert.equal(p.shouldAlertFailure(entry,true,error.report),false);
+  assert.equal(p.shouldAlertFailure(entry,true,null),true);
+  entry.host.hidden=true;
+  assert.equal(p.shouldAlertFailure(entry,true,error.report),true);
+  assert.equal(p.shouldAlertFailure(null,true,error.report),true);
+  p.status(entry,'正在辨識來源');
+  assert.equal(entry.button.dataset.state,'busy');
+});
+
+test('generated real media: authorized offline AES fixture, clear HLS export and protected HLS rejection', {timeout:45000}, async ctx=>{
+  // No outside media or network. A disposable key exists only for our own
+  // generated fixture; this does not add decryption or key retrieval to PVD.
+  if(['ffmpeg','ffprobe'].some(bin=>spawnSync(bin,['-version'],{stdio:'ignore',timeout:5000}).status!==0)){
+    ctx.skip('FFmpeg/ffprobe not installed');return;
+  }
+  const dir=mkdtempSync(join(tmpdir(),'pvd-fixture-'));
+  const ff=(args)=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error',...args],{cwd:dir,timeout:15000,stdio:'pipe',maxBuffer:4*1024*1024});
+  const probe=(file)=>JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,codec_type,width,height,duration:format=duration','-of','json',file],{cwd:dir,timeout:10000,encoding:'utf8'}));
+  try{
+    ff(['-f','lavfi','-i','testsrc2=size=160x90:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','2','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','25','-sc_threshold','0','-c:a','aac','-f','hls','-hls_time','2','-hls_playlist_type','vod','-hls_segment_filename','clear-%02d.ts','clear.m3u8']);
+    const playlist=readFileSync(join(dir,'clear.m3u8'),'utf8');
+    const plan=p.parseHLS(playlist,base);
+    assert.equal(plan.kind,'media');
+    assert.equal(plan.segments.length,1);
+    const clear=readFileSync(join(dir,'clear-00.ts'));
+    assert.ok(p.validTS(clear));
+    const key=randomBytes(16),iv=randomBytes(16);
+    let encryptedFixture;
+    try{
+      const cipher=createCipheriv('aes-128-cbc',key,iv);
+      encryptedFixture=Buffer.concat([cipher.update(clear),cipher.final()]);
+      const decipher=createDecipheriv('aes-128-cbc',key,iv);
+      assert.deepEqual(Buffer.concat([decipher.update(encryptedFixture),decipher.final()]),clear);
+    }finally{key.fill(0);iv.fill(0);}
+    assert.notDeepEqual(encryptedFixture,clear);
+    const protectedPlaylist=playlist.replace('#EXTINF:','#EXT-X-KEY:METHOD=AES-128,URI="fixture.key"\n#EXTINF:');
+    const calls=[];
+    await assert.rejects(p.hlsDownload(base,()=>true,()=>{},async url=>{
+      calls.push(url);
+      assert.equal(url,base,'must stop before any other request');
+      return {url,bytes:enc.encode(protectedPlaylist)};
+    }),e=>e instanceof p.HLSProtectionError&&e.report.kind==='aes128');
+    assert.deepEqual(calls,[base]);
+    const result=await p.hlsDownload(base,()=>true,()=>{},async url=>{
+      if(url===base)return {url,bytes:enc.encode(playlist)};
+      assert.equal(url,plan.segments[0]);return {url,bytes:Uint8Array.from(clear)};
+    });
+    const mp4=await p.remuxTS(result,()=>true,()=>{});
+    assert.equal(mp4.ext,'mp4');
+    const prepared=p.prepareExport(mp4,snapshot);
+    assert.equal(prepared.embedded,true);
+    const output=Buffer.concat(prepared.parts.map(x=>Buffer.from(x)));
+    assert.ok(output.includes(Buffer.from('dc:source')));
+    writeFileSync(join(dir,'result.mp4'),output);
+    const info=probe('result.mp4');
+    const video=info.streams.find(s=>s.codec_type==='video');
+    const audio=info.streams.find(s=>s.codec_type==='audio');
+    assert.equal(video?.codec_name,'h264');
+    assert.equal(audio?.codec_name,'aac');
+    assert.equal(video.width,160);assert.equal(video.height,90);
+    assert.ok(Math.abs(Number(info.format.duration)-2)<0.35);
+    // Decode both tracks, not just inspect container headers.
+    ff(['-xerror','-i','result.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
