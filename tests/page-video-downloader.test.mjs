@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.5.0'}
+  downloader: {name:'Page Video Downloader',version:'1.5.1'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -186,8 +186,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.5\.0$/m);
-  assert.match(source,/const VERSION='1\.5\.0'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.5\.1$/m);
+  assert.match(source,/const VERSION='1\.5\.1'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -255,4 +255,29 @@ test('Blob transport rejects other MIME, partial response and oversized content 
     const result=await p.hlsRead(localURL,512*1024*1024,()=>true,false,null,true);
     assert.deepEqual(Array.from(result.bytes),Array.from(bytes));
   }finally{sandbox.fetch=original;}
+});
+
+test('Blob matching distinguishes missing, duplicate, protected and non-file players without exposing URLs',()=>{
+  const a=blobVideo(),b=blobVideo();
+  const other=blobVideo('blob:https://example.invalid/another');
+  let report=p.blobMatchReport([other],localURL,page);
+  assert.equal(report.kind,'missing');assert.equal(report.total,1);assert.equal(report.blobCount,1);assert.equal(report.count,0);
+  const message=p.blobMatchMessage(report,2);
+  assert.match(message,/iframe：2/);assert.match(message,/精確匹配：0/);assert.ok(!message.includes(localURL));
+  report=p.blobMatchReport([a,b],localURL,page);assert.equal(report.kind,'ambiguous');assert.equal(report.count,2);
+  b.mediaKeys={};report=p.blobMatchReport([a,b],localURL,page);assert.equal(report.kind,'drm');assert.equal(report.video,null);
+  delete b.mediaKeys;a.srcObject={};assert.equal(p.blobMatchReport([a],localURL,page).kind,'object');
+  delete a.srcObject;assert.equal(p.blobMatchReport([a],localURL,page).video,a);
+});
+test('sole declared Blob source is recognized only when currentSrc and explicit src are empty',()=>{
+  const v=blobVideo('');
+  v.querySelectorAll=()=>[{src:localURL}];
+  assert.equal(p.playerBlob(v,page),localURL);
+  assert.equal(p.matchingBlobVideo([v],localURL,page),v);
+  v.currentSrc='https://example.invalid/current.mp4';
+  assert.equal(p.playerBlob(v,page),null);
+  v.currentSrc='';v.getAttribute=()=> 'https://example.invalid/explicit.mp4';
+  assert.equal(p.playerBlob(v,page),null);
+  v.getAttribute=()=>null;v.querySelectorAll=()=>[{src:localURL},{src:'blob:https://example.invalid/other'}];
+  assert.equal(p.playerBlob(v,page),null);
 });

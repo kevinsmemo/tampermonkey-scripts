@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.5.0 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.5.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -27,7 +27,7 @@ Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/li
 
 ## Manual Blob / 手動指定 Blob
 
-- Enable the current site and select 指定 Blob 網址下載 in Tampermonkey. Paste an exact same-origin blob: URL matching one connected HTML5 video on the current page. No URL persistence or new permissions; do not include real private test URLs in this repository.
+- Enable the current site and select 指定 Blob 網址下載 in Tampermonkey. Paste an exact same-origin blob: URL matching one connected HTML5 video on the current page. If there is exactly one eligible Blob URL on the main page, prefill it in the prompt. Recognize a single declared source only when currentSrc and explicit src are empty. Distinguish missing, ambiguous, protected and srcObject matches and report local video/Blob/match/iframe counts without URLs. No iframe traversal or relaxation of protection checks. No URL persistence or new permissions; do not include real private test URLs in this repository.
 - Only ordinary, complete, directly fetchable video/mp4 Blob objects (up to 512 MiB) are supported. Require a full response and bounded MP4 boxes, refuse known protected markers, MediaKeys, encrypted events and srcObject. Reuse the original bytes and existing XMP/JSON export without re-encoding.
 - MediaSource object URLs, revoked handles, ambiguous matches, other origins, other containers and invalid/partial files are rejected with a local diagnostic. No playback interception, SourceBuffer capture, stream reconstruction or access-control bypass. A Blob URL alone does not identify a downloadable HTTP source.
 

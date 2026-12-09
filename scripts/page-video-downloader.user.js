@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.5.0
+// @version      1.5.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.5.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.5.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -60,7 +60,13 @@
     return [...found.values()];
   }
   function playerBlob(video,base){
-    const raw=video.currentSrc||video.getAttribute('src')||'';
+    // Never override a nonempty currentSrc or explicit video src with a stale
+    // child source. A sole declared source is useful before selection completes.
+    let raw=video.currentSrc||video.getAttribute('src')||'';
+    if(!raw){
+      const sources=[...video.querySelectorAll('source[src]')];
+      if(sources.length===1)raw=sources[0].src||sources[0].getAttribute('src')||'';
+    }
     return classify(raw,base).kind==='blob'?raw:null;
   }
   // Only accept the current page's exact local object URL, never a remote URL.
@@ -74,12 +80,31 @@
       return u.href===raw?raw:null;
     }catch(_){return null;}
   }
-  function matchingBlobVideo(videos,url,page){
-    if(!localBlobURL(url,page))return null;
-    const matches=videos.filter(v=>v.isConnected&&playerBlob(v,page)===url);
-    if(matches.length!==1)return null;
-    const v=matches[0];
-    return v.mediaKeys||encrypted.has(v)||v.srcObject?null:v;
+  function blobMatchReport(videos,url,page){
+    if(!localBlobURL(url,page))return {kind:'invalid',video:null,count:0};
+    const connected=videos.filter(v=>v.isConnected);
+    const matches=connected.filter(v=>playerBlob(v,page)===url);
+    const count=matches.length,blobCount=connected.filter(v=>playerBlob(v,page)).length;
+    const report=(kind,video=null)=>({kind,video,count,blobCount,total:connected.length});
+    if(matches.some(v=>v.mediaKeys||encrypted.has(v)))return report('drm');
+    if(matches.some(v=>v.srcObject))return report('object');
+    if(count>1)return report('ambiguous');
+    if(!count)return report('missing');
+    return report('ok',matches[0]);
+  }
+  function matchingBlobVideo(videos,url,page){return blobMatchReport(videos,url,page).video;}
+  function blobMatchMessage(report,frames){
+    const reasons={
+      invalid:'網址格式或來源不符',
+      drm:'偵測到 MediaKeys 或加密媒體，已停止',
+      object:'影片使用 srcObject，並非一般 Blob 檔案',
+      ambiguous:'有多個影片使用同一 Blob 網址，無法唯一匹配',
+      missing:'主頁面沒有符合此 Blob 網址的影片'
+    };
+    return 'Blob 匹配失敗：'+(reasons[report.kind]||'未知')+
+      '\n主頁面影片：'+(report.total||0)+'\nBlob 影片：'+(report.blobCount||0)+
+      '\n精確匹配：'+report.count+'\niframe：'+frames+
+      (report.kind==='missing'?'\n請在目前播放的原始頁面重新取得最新網址。若影片在 iframe 內，本版不支援框架內影片。':'');
   }
   function sourceFor(video,base,manual=null){
     if(video.mediaKeys||encrypted.has(video))return {kind:'drm'};
@@ -905,13 +930,17 @@
   GM_registerMenuCommand('指定 Blob 網址下載',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     const page=location.href;
-    const raw=prompt('請貼上目前頁面中你有權下載的 MP4 Blob 網址。僅本次使用，不儲存網址；MediaSource 串流不支援直接讀取。');
+    const videos=[...document.querySelectorAll('video')];
+    const candidates=[...new Set(videos.map(v=>playerBlob(v,page)).filter(url=>url&&matchingBlobVideo(videos,url,page)))];
+    const raw=prompt('請貼上目前頁面中你有權下載的 MP4 Blob 網址。僅本次使用，不儲存網址；MediaSource 串流不支援直接讀取。'+
+      (candidates.length===1?'\n已自動填入目前唯一符合條件的 Blob。':''),candidates.length===1?candidates[0]:'');
     if(raw===null)return;
     const url=localBlobURL(raw.trim(),page);
     if(!url)return alert('請輸入目前網站的完整 blob: 網址');
     if(location.href!==page)return alert('頁面已變更，請重試');
-    const video=matchingBlobVideo([...document.querySelectorAll('video')],url,page);
-    if(!video)return alert('找不到唯一符合網址且未偵測到保護的影片。請在原始頁面播放後重試。');
+    const report=blobMatchReport([...document.querySelectorAll('video')],url,page);
+    const video=report.video;
+    if(!video)return alert(blobMatchMessage(report,document.querySelectorAll('iframe').length));
     if(busy.has(video))return alert('目前影片正在下載');
     download(video,entries.get(video),{video,page,blob:url,url,localBlob:true});
   });
