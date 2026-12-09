@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.7.2 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 1.8.0 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -83,6 +83,13 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 ## HTTP response integrity
 
 - Complete manifests and segments use ordinary GET without an unnecessary Range header. A 206 response is accepted only with an exposed, unencoded Content-Range proving that all bytes were returned. A full 200 response with explicitly supported Content-Encoding is read to a clean stream end; its encoded Content-Length is not compared to decoded bytes. Decoded byte limits still apply. Unknown or hidden encoding with a length mismatch fails closed. No access-denial retry, header spoofing, or partial-content reconstruction. Error diagnostics include status, lengths, recognized encoding and whether a range header is exposed, without request URLs or credentials.
+
+## Feature integration roadmap
+
+- Reimplement selected capabilities independently rather than copying complete third-party scripts. TM HLS/DASH Downloader and puemos/hls-downloader document MIT licensing; no third-party code from either project is included by this change. OmniFetch licensing was not verified, so do not copy its source.
+- Optional quality selection: the "選擇 HLS 下載畫質" menu lists at most 50 sorted variants with declared resolution and bitrate, omitting URLs. Normal downloads keep the highest quality by default and never silently downgrade. The explicit selection path refuses independent audio and checks the selected playlist for protection before any segment requests. No automatic fallback on protected content.
+- Remaining feature work: independently validate static clear DASH, separate clear audio/video tracks, disk-backed muxing, subtitle handling and real-media playback/synchronization. These require test fixtures and a reviewed muxer; they are not implemented. Preserve the allowlist, minimal grants, original-quality preference and provenance behavior.
+- Acceptance: test with generated or openly licensed media; require actual playback, A/V sync, resolution, XMP and failure/cancellation behavior. Synthetic CI alone is not a browser acceptance test.
 
 ## HLS protection diagnostics
 

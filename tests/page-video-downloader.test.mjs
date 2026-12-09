@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.7.2'}
+  downloader: {name:'Page Video Downloader',version:'1.8.0'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -200,8 +200,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.7\.2$/m);
-  assert.match(source,/const VERSION='1\.7\.2'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.8\.0$/m);
+  assert.match(source,/const VERSION='1\.8\.0'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -428,4 +428,41 @@ test('protected media and master playlists stop after manifest read, before any 
     await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{}),/已停止下載/);
     assert.deepEqual(calls,[base]);
   }
+});
+
+test('explicit quality selection is bounded, validates input and omits source URLs',()=>{
+  const variants=[
+    {url:'https://example.invalid/high.m3u8?token=synthetic',width:1920,height:1080,bandwidth:3000000,externalAudio:false},
+    {url:'https://example.invalid/low.m3u8',width:1280,height:720,bandwidth:1500000,externalAudio:false},
+    {url:'https://example.invalid/audio.m3u8',width:640,height:360,bandwidth:1000000,externalAudio:true}
+  ];
+  assert.equal(p.chooseHLSQuality(variants,(message,value)=>{assert.equal(value,'1');assert.ok(!message.includes('example.invalid'));assert.ok(message.includes('1080'));return '2';}),variants[1]);
+  for(const invalid of ['0','4','1.5','1e0','99999999999999999999'])assert.throws(()=>p.chooseHLSQuality(variants,()=>invalid),/無效畫質/);
+  assert.throws(()=>p.chooseHLSQuality(variants,()=>null),/取消/);
+  assert.throws(()=>p.chooseHLSQuality(variants,()=> '3'),/分離音軌/);
+});
+test('explicit HLS choice downloads only the selected clear variant and does not fall back when it is protected',async()=>{
+  const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\nlow.m3u8';
+  const child='#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST';
+  const calls=[];
+  const read=async url=>{
+    calls.push(url);
+    if(url===base)return {url,bytes:enc.encode(master)};
+    if(url.endsWith('/low.m3u8'))return {url,bytes:enc.encode(child)};
+    if(url.endsWith('/segment.ts'))return {url,bytes:ts(1)};
+    throw Error('unexpected read');
+  };
+  const result=await p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{},null,()=> '2');
+  assert.equal(result.quality.height,720);
+  assert.equal(result.parts.length,1);
+  assert.equal(calls.length,3);
+  assert.ok(!calls.some(url=>url.endsWith('/high.m3u8')));
+  calls.length=0;
+  const blocked=async url=>{
+    calls.push(url);
+    return {url,bytes:enc.encode(url===base?master:child.replace('#EXTINF:2,','#EXT-X-KEY:METHOD=AES-128,URI="synthetic.key"\n#EXTINF:2,'))};
+  };
+  await assert.rejects(p.hlsDownload(base,()=>true,()=>{},blocked,new AbortController(),async()=>{},null,()=> '2'),/已停止下載/);
+  assert.equal(calls.length,2);
+  assert.ok(calls[1].endsWith('/low.m3u8'));
 });
