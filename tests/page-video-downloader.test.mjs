@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -34,7 +34,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.6.0'}
+  downloader: {name:'Page Video Downloader',version:'1.7.0'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -186,8 +186,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.6\.0$/m);
-  assert.match(source,/const VERSION='1\.6\.0'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.7\.0$/m);
+  assert.match(source,/const VERSION='1\.7\.0'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -306,4 +306,50 @@ test('same-origin iframe discovery respects browser access and frame bounds',()=
 test('frame relative video sources resolve against the owning document',()=>{
   const v={ownerDocument:{baseURI:'https://example.invalid/embed/'},currentSrc:'',getAttribute:k=>k==='src'?'clip.mp4':null,querySelectorAll:()=>[]};
   assert.equal(p.sourceFor(v,page).url,'https://example.invalid/embed/clip.mp4');
+});
+
+test('resource candidates are limited, deduplicated, query-redacted, and not auto-attributed',()=>{
+  const items=[
+    {name:'https://example.invalid/old.m3u8?token=old',responseStatus:403},
+    {name:'https://example.invalid/ok.m3u8?token=synthetic'},
+    {name:'https://example.invalid/ok.m3u8?token=synthetic'},
+    {name:'https://example.invalid/video.mpd'},
+    {name:'http://example.invalid/downgrade.m3u8'},
+    {name:'https://example.invalid/not-video.ts'},
+    {name:'https://user:secret@example.invalid/a.m3u8'}
+  ];
+  const found=p.manifestCandidates(items,page);
+  assert.equal(found.length,2);
+  assert.equal(found[0].kind,'dash');
+  assert.equal(found[1].kind,'hls');
+  assert.ok(!found[1].display.includes('token'));
+  assert.equal(p.selectManifest(found,'2'),found[1]);
+  assert.equal(p.selectManifest(found,'0'),null);
+  assert.equal(p.selectManifest(found,'1.5'),null);
+  assert.equal(p.manifestCandidates(Array.from({length:100},(_,i)=>({name:'https://example.invalid/'+i+'.m3u8'})),page).length,20);
+});
+test('strict streaming boxes refuse open-ended and malformed parts',()=>{
+  const bytes=box('mdat');
+  assert.ok(p.strictStreamBoxes(bytes));
+  new DataView(bytes.buffer).setUint32(0,0);
+  assert.equal(p.strictStreamBoxes(bytes),null);
+  assert.equal(p.strictStreamBoxes(Uint8Array.of(0,0,0)),null);
+});
+test('disk HLS writes fMP4 in order and does not accumulate output parts',async()=>{
+  const manifest='#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\na.m4s\n#EXTINF:2,\nb.m4s\n#EXT-X-ENDLIST';
+  const init=concatBlobParts([box('ftyp'),box('moov')]);
+  const a=concatBlobParts([box('moof'),box('mdat',Uint8Array.of(1))]);
+  const b=concatBlobParts([box('moof'),box('mdat',Uint8Array.of(2))]);
+  const written=[],read=async url=>({url,bytes:url===base?enc.encode(manifest):url.endsWith('init.mp4')?init:url.endsWith('a.m4s')?a:b});
+  const result=await p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{}, {write:async bytes=>written.push(bytes)});
+  assert.equal(result.parts.length,0);assert.equal(result.streamed,true);
+  assert.deepEqual(written,[init,a,b]);assert.equal(result.bytes,init.length+a.length+b.length);
+});
+test('stream export commits on success and aborts on failure',async()=>{
+  const written=[];let close=0,abort=0;
+  const handle={createWritable:async()=>({write:async x=>written.push(x),close:async()=>close++,abort:async()=>abort++})};
+  const result=await p.streamExport(handle,async sink=>{await sink.write(box('mdat'));return {ext:'mp4',bytes:8,existingXMP:false};},snapshot,{},()=>true);
+  assert.equal(close,1);assert.equal(abort,0);assert.equal(result.embedded,true);assert.equal(written.length,2);
+  await assert.rejects(p.streamExport(handle,async()=>{throw Error('failure');},snapshot,{},()=>true),/failure/);
+  assert.equal(abort,1);assert.equal(close,1);
 });
