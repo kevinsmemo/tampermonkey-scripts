@@ -353,3 +353,9 @@ test('stream export commits on success and aborts on failure',async()=>{
   await assert.rejects(p.streamExport(handle,async()=>{throw Error('failure');},snapshot,{},()=>true),/failure/);
   assert.equal(abort,1);assert.equal(close,1);
 });
+
+test('Blob HTTP rejection and incomplete responses never trigger alternate-source discovery',async()=>{
+  for(const status of [403,404,0]){
+    await assert.rejects(p.readLocalBlob(localURL,()=>true,null,async()=>{throw new p.HLSError('synthetic rejection',status);}),/安全檢查/);
+  }
+});

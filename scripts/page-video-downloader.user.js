@@ -145,11 +145,11 @@
       const media=classify(item.name,base);
       if(media.kind!=='hls'&&media.kind!=='dash')continue;
       try{
-        const u=new URL(media.url);
+        const u=new URL(item.name);
         if(!/^https?:\/\//i.test(item.name)||u.hash||u.protocol!=='https:'&&new URL(base).protocol==='https:')continue;
         // Do not show or persist query strings. Preserve exact URL in memory
         // only for the single user-confirmed job.
-        if(!found.has(u.href))found.set(u.href,{...media,display:u.origin+u.pathname.slice(0,180)});
+        if(!found.has(u.href))found.set(u.href,{...media,url:u.href,display:u.origin+u.pathname.slice(0,180)});
       }catch(_){}
       if(found.size>=20)break;
     }
@@ -357,6 +357,8 @@
       if(!valid()||signal?.aborted)hlsFail('下載已取消或影片已變更');
       if(e instanceof HLSError&&e.message.startsWith('Blob：'))throw e;
       if(e instanceof HLSError&&e.message.includes('容量上限'))hlsFail('Blob：超過 512 MiB 容量上限');
+      // Do not offer alternate sources after an HTTP denial or incomplete response.
+      if(e instanceof HLSError&&e.status!==-1)hlsFail('Blob：讀取未通過安全檢查，已停止');
       hlsFail('Blob：無法直接讀取，可能是 MediaSource 串流、網址已失效或瀏覽器限制；請重新播放或使用未加密 M3U8 來源');
     }
     if(!valid()||signal?.aborted)hlsFail('下載已取消或影片已變更');
