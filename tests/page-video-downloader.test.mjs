@@ -8,7 +8,7 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -33,7 +33,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.4.0'}
+  downloader: {name:'Page Video Downloader',version:'1.4.1'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -142,4 +142,49 @@ test('SHA-256 covers final bytes; unavailable and size limit are explicit', asyn
 test('bundled mux.js loads without a network dependency', () => {
   assert.equal(typeof p.getMux().mp4.Transmuxer,'function');
   assert.equal(typeof p.getMux().mp2t.tools.inspect,'function');
+});
+
+const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
+test('download button stays inside the top-right corner even when outside space is available',()=>{
+  assert.deepEqual(plain(p.corner(rect(100,50,320,180),1280,720)),{left:276,top:62,width:132});
+  assert.deepEqual(plain(p.corner(rect(100,50,120,90),1280,720)),{left:112,top:62,width:96});
+  assert.equal(p.corner(rect(100,50,119,90),1280,720),null);
+  assert.equal(p.corner(rect(100,50,320,89),1280,720),null);
+  assert.equal(p.corner(rect(1100,50,320,180),1280,720),null);
+  assert.equal(p.corner(rect(100,-30,320,180),1280,720),null);
+});
+test('fullscreen hides all controls immediately and exit restores their original anchors',()=>{
+  const makeVideo=(left)=>({isConnected:true, getBoundingClientRect:()=>rect(left,50,320,180)});
+  const v=makeVideo(100),w=makeVideo(500);
+  const e={video:v,host:{hidden:true,style:{}}},f={video:w,host:{hidden:true,style:{}}};
+  const doc={fullscreenElement:null,webkitFullscreenElement:null,elementsFromPoint:x=>[x<500?v:w]};
+  v.closest=w.closest=()=>null;
+  Object.assign(sandbox,{document:doc,innerWidth:1280,innerHeight:720});
+  p.entries.set(v,e);p.entries.set(w,f);
+  try{
+    p.layout();
+    assert.equal(e.host.hidden,false);assert.equal(f.host.hidden,false);
+    assert.equal(e.host.style.transform,'translate3d(276px,62px,0)');
+    for(const key of ['fullscreenElement','webkitFullscreenElement']){
+      doc[key]=v;p.onFullscreenChange();
+      assert.equal(e.host.hidden,true);assert.equal(f.host.hidden,true);
+      p.layout();assert.equal(e.host.hidden,true);
+      doc[key]=null;p.onFullscreenChange();p.layout();
+      assert.equal(e.host.hidden,false);assert.equal(f.host.hidden,false);
+    }
+    v.webkitDisplayingFullscreen=true;p.onFullscreenChange();
+    assert.equal(e.host.hidden,true);assert.equal(f.host.hidden,true);
+    v.webkitDisplayingFullscreen=false;p.onFullscreenChange();p.layout();
+    assert.equal(e.host.hidden,false);
+    doc.elementsFromPoint=()=>[{closest:()=>null}];p.layout();
+    assert.equal(e.host.hidden,true);assert.equal(f.host.hidden,true);
+  }finally{p.entries.clear();delete sandbox.document;}
+});
+test('fullscreen listeners have matching cleanup and hidden hosts enforce display none',()=>{
+  assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.addEventListener(event,onFullscreenChange,true)"));
+  assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
+  assert.ok(source.includes(':host([hidden]){display:none!important}'));
+  const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
+  assert.match(metadata,/^\/\/ @version\s+1\.4\.1$/m);
+  assert.match(source,/const VERSION='1\.4\.1'/);
 });

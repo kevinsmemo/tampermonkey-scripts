@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.4.0
+// @version      1.4.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -20,7 +20,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.4.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.4.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource 串流：找不到明確的原始 HLS 來源。可使用選單「指定目前影片的 M3U8」',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -693,7 +693,7 @@
     const host=document.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',top:'0',left:'0',zIndex:'2147483000',width:BUTTON_W+'px',height:BUTTON_H+'px',pointerEvents:'auto'});
     const shadow=host.attachShadow({mode:'closed'}),style=document.createElement('style'),button=document.createElement('button');
-    style.textContent=':host{color-scheme:dark}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:9px;overflow:hidden;width:132px;height:54px;border:1px solid rgba(255,255,255,.15);border-radius:10px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:7px 10px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:21px;height:21px;flex:none}.copy{min-width:0;display:grid;gap:3px}.label{font-size:13px;font-weight:600;white-space:nowrap}.detail{font-size:10px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label{color:#f6a5a5}';
+    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:9px;overflow:hidden;width:100%;height:54px;border:1px solid rgba(255,255,255,.15);border-radius:10px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:7px 10px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:21px;height:21px;flex:none}.copy{min-width:0;display:grid;gap:3px}.label{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail{font-size:10px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label{color:#f6a5a5}';
     button.type='button';
     button.innerHTML='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span class="copy"><span class="label"></span><span class="detail"></span></span><span class="track"><span class="bar" style="display:block"></span></span>';
     const e={host,button,parent:null,video,label:button.querySelector('.label'),detail:button.querySelector('.detail'),bar:button.querySelector('.bar')};
@@ -707,42 +707,46 @@
     shadow.append(style,button);host.hidden=true;document.body.appendChild(host);
     entries.set(video,e);resize?.observe(video);
   }
-  function corner(r,width,height,side=true){
-    const top=r.top+12,left=side?r.right+12:r.right-BUTTON_W-12;
-    if(r.width<Math.max(120,side?120:BUTTON_W+24)||r.height<90||left<0||top<0||
-       left+BUTTON_W>width||top+BUTTON_H>height)return null;
-    return {left:Math.round(left),top:Math.round(top),side};
+  // Anchor to the video itself, never to neighboring page content.
+  // Narrow thumbnails retain a smaller button; keep a fixed inset and height.
+  function corner(r,width,height){
+    const inset=12;
+    if(r.width<120||r.height<90)return null;
+    const buttonWidth=Math.min(BUTTON_W,Math.floor(r.width)-2*inset);
+    const right=Math.floor(r.right-inset),left=right-buttonWidth,top=Math.ceil(r.top+inset);
+    if(left<0||top<0||right>width||top+BUTTON_H>height)return null;
+    return {left,top,width:buttonWidth};
   }
-  function clearSide(p,v){
-    const samples=[[4,4],[BUTTON_W-4,4],[BUTTON_W/2,BUTTON_H/2],[4,BUTTON_H-4],[BUTTON_W-4,BUTTON_H-4]];
-    return samples.every(([x,y])=>{
-      const top=document.elementsFromPoint(p.left+x,p.top+y).find(el=>!el.closest('[data-pvd-control]'));
-      // Empty area or an ancestor of this video only; avoid covering content or controls.
-      return !!top&&top!==v&&top.contains(v)&&!top.closest('a,button,input,[role="button"]');
-    });
+  function isFullscreen(){
+    return !!(document.fullscreenElement||document.webkitFullscreenElement)||
+      [...entries.keys()].some(v=>v.webkitDisplayingFullscreen===true);
   }
-  // Prefer free space to the right; fall back to an unobtrusive top-right overlay.
+  function onFullscreenChange(){
+    // Hide synchronously on entry, before the next animation frame.
+    if(isFullscreen())for(const e of entries.values())e.host.hidden=true;
+    scheduleLayout();scheduleScan();
+  }
   function layout(){
-    frame=null;const plans=[];
+    frame=null;const plans=[],fullscreen=isFullscreen();
     for(const e of entries.values()){
       const v=e.video;
-      if(scrolling||!v.isConnected||document.fullscreenElement){plans.push([e,null]);continue;}
+      if(scrolling||!v.isConnected||fullscreen){plans.push([e,null]);continue;}
       const r=v.getBoundingClientRect();
-      if(r.bottom<=0||r.right<=0||r.top>=innerHeight||r.left>=innerWidth){plans.push([e,null]);continue;}
-      let p=corner(r,innerWidth,innerHeight,true);
-      if(p&&!clearSide(p,v))p=null;
-      if(!p){
-        p=corner(r,innerWidth,innerHeight,false);
-        if(p){
-          const top=document.elementsFromPoint(p.left+BUTTON_W/2,p.top+BUTTON_H/2).find(x=>!x.closest('[data-pvd-control]'));
-          if(!top||top!==v&&!v.parentElement?.contains(top))p=null;
-        }
+      let p=corner(r,innerWidth,innerHeight);
+      if(p){
+        // Preserve the existing hit-test guard against unrelated page overlays.
+        const top=document.elementsFromPoint(p.left+p.width/2,p.top+BUTTON_H/2).find(x=>!x.closest('[data-pvd-control]'));
+        if(!top||top!==v&&!v.parentElement?.contains(top))p=null;
       }
       plans.push([e,p]);
     }
     for(const [e,p] of plans){
       e.host.hidden=!p;
-      if(p){const transform='translate3d('+p.left+'px,'+p.top+'px,0)';if(e.host.style.transform!==transform)e.host.style.transform=transform;}
+      if(p){
+        const width=p.width+'px',transform='translate3d('+p.left+'px,'+p.top+'px,0)';
+        if(e.host.style.width!==width)e.host.style.width=width;
+        if(e.host.style.transform!==transform)e.host.style.transform=transform;
+      }
     }
   }
   function scheduleLayout(){if(enabled&&frame===null)frame=requestAnimationFrame(layout);}
@@ -781,7 +785,7 @@
     observer.observe(document.body,{subtree:true,childList:true});
     window.addEventListener('scroll',onScroll,{passive:true,capture:true});
     window.addEventListener('resize',scheduleScan,{passive:true});
-    document.addEventListener('fullscreenchange',scheduleLayout);
+    for(const event of ['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.addEventListener(event,onFullscreenChange,true);
     for(const event of ['loadedmetadata','play','encrypted'])document.addEventListener(event,onMedia,true);
     scan();
   }
@@ -790,7 +794,7 @@
     clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrolling=false;
     if(frame!==null)cancelAnimationFrame(frame);frame=null;
     window.removeEventListener('scroll',onScroll,true);window.removeEventListener('resize',scheduleScan);
-    document.removeEventListener('fullscreenchange',scheduleLayout);
+    for(const event of ['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true);
     for(const event of ['loadedmetadata','play','encrypted'])document.removeEventListener(event,onMedia,true);
     for(const v of entries.keys())remove(v);
   }

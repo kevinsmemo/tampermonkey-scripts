@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.4.0. Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. Sites are disabled by default; enable the current site via the script menu.
+Version 1.4.1 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -19,6 +19,11 @@ The single userscript is self-contained. Its numbered section comments are the m
 | 09 | Menu and local settings |
 
 Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/libs/mux.js/7.1.0/mux.min.js`, verified by GitHub blob SHA `d7eabf6eaf600b7346192519efdece6b19164f64`. License: `vendor/mux-js-7.1.0-LICENSE.txt`. No runtime CDN dependency.
+
+## Overlay behavior / 按鈕位置
+
+- The download control is always anchored inside the video's top-right corner, 12 CSS pixels from its edges. Thumbnails at least 120 × 90 CSS pixels can use a narrower control. No right-side external placement; hide if the control cannot fit in the viewport or an unrelated overlay covers its center.
+- Hide all download controls immediately on standard fullscreen entry; support WebKit fullscreen events/properties as a compatibility fallback. Restore on exit through the existing layout scheduler. Fullscreen does not cancel downloads. Browser F11 fullscreen without a fullscreen media element is not treated as video fullscreen.
 
 ## Provenance / 來源資料
 
@@ -54,7 +59,7 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 - HLS: master resolution ranking, segment order, bounded concurrency, retry and cancellation, TS/fMP4 validation.
 - Remux: real AVC/AAC TS fixture; verify original audio/video are not re-encoded and check fallback for unsupported codecs.
 - Export: original MP4 byte arrays unchanged, XMP UUID and size valid, XML escapes special characters, strip token queries, reject malformed/open-ended boxes for append, preserve existing XMP, TS fallback JSON, hash on final bytes and size limit.
-- Browser: enable site; test actual player, right-side/inside placement, full download/playback, multiple-download permission, XMP extraction, optional sidecar and cancellation. These are manual tests, not proven by isolated JS checks.
+- Browser: enable site; test actual player, inside top-right placement on wide and narrow thumbnails, scrolling, standard/WebKit fullscreen enter/exit, full download/playback, multiple-download permission, XMP extraction, optional sidecar and cancellation. These are manual tests, not proven by isolated JS checks.
 
 ## Limits
 
