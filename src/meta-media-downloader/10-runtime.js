@@ -264,7 +264,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.5',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.6',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -431,34 +431,42 @@
 
   // Expanded viewers only: use the painted media edge, not the browser
   // corner. Do not resize the player or modify the native layout.
-  function outsideMediaPosition(media,viewport,w,h,obstacles=[]){
+  // The original media corner must remain visible. Never turn a clipped
+  // media rectangle into a new anchor at the viewport's top edge.
+  function mediaTopVisible(media,clip,viewport){
+    return media.width>0&&media.height>0&&clip.width>0&&clip.height>0&&
+      media.top>=viewport.top&&media.top<viewport.bottom&&
+      clip.top<=media.top+1&&clip.right>=media.right-1;
+  }
+  function outsideMediaPosition(media,viewport,w,h,obstacles=[],stack=null){
     const gap=12,edge=8;
-    const r=threadsIntersection(media,viewport);
-    if(r.width<=0||r.height<=0||w<=0||h<=0)return null;
-    const loX=viewport.left+edge,hiX=viewport.right-edge-w;
-    const loY=viewport.top+edge,hiY=viewport.bottom-edge-h;
-    if(hiX<loX||hiY<loY)return null;
-    const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
-    const y=clamp(r.top+gap,loY,hiY),x=clamp(r.right-w,loX,hiX);
-    const candidates=[];
-    // Try the right edge first. If a native control is there, slide
-    // vertically within the same side before considering other margins.
-    for(const [side,left] of [['right',r.right+gap],['left',r.left-gap-w]]){
-      if(left<loX||left>hiX)continue;
-      const ys=[y,...obstacles.filter(Boolean).map(o=>o.bottom+8),clamp(r.bottom-h-gap,loY,hiY)];
-      for(const top of ys)if(top>=loY&&top<=hiY&&top>=r.top-h/2&&top+h<=r.bottom+h/2)candidates.push({left,top,side});
+    if(!mediaTopVisible(media,threadsIntersection(media,viewport),viewport))return null;
+    const sizes=[{w,h,vertical:false}];
+    if(stack)sizes.push({w:stack.width,h:stack.height,vertical:true});
+    // Keep the toolbar's top exactly aligned to the original painted
+    // media. Prefer stacking in a narrow right margin to drifting down.
+    for(const side of ['right','left'])for(const size of sizes){
+      const {w,h,vertical}=size;
+      const left=side==='right'?media.right+gap:media.left-gap-w,top=media.top;
+      if(w<=0||h<=0||left<viewport.left+edge||left+w>viewport.right-edge||
+         top<viewport.top||top+h>viewport.bottom-edge)continue;
+      const box={left:left-4,top:top-4,right:left+w+4,bottom:top+h+4};
+      if(obstacles.filter(Boolean).some(o=>{
+        const hit=threadsIntersection(box,o);return hit.width&&hit.height;
+      }))continue;
+      return {left,top,side,vertical};
     }
-    candidates.push({left:x,top:r.bottom+gap,side:'bottom'},{left:x,top:r.top-gap-h,side:'top'});
-    return candidates.find(p=>{
-      if(p.left<loX||p.left>hiX||p.top<loY||p.top>hiY)return false;
-      const box={left:p.left,top:p.top,right:p.left+w,bottom:p.top+h};
-      const overlap=threadsIntersection(box,r);
-      if(overlap.width&&overlap.height)return false;
-      return !obstacles.filter(Boolean).some(o=>{
-        const hit=threadsIntersection({left:box.left-4,top:box.top-4,right:box.right+4,bottom:box.bottom+4},o);
-        return hit.width&&hit.height;
-      });
-    })||null;
+    return null;
+  }
+  function viewerToolbarSizes(group){
+    const st=getComputedStyle(group),px=v=>parseFloat(v)||0;
+    const buttons=[...group.querySelectorAll('button')];
+    const widths=buttons.map(n=>n.offsetWidth),heights=buttons.map(n=>n.offsetHeight);
+    const padX=px(st.paddingLeft)+px(st.paddingRight)+px(st.borderLeftWidth)+px(st.borderRightWidth);
+    const padY=px(st.paddingTop)+px(st.paddingBottom)+px(st.borderTopWidth)+px(st.borderBottomWidth);
+    const gap=px(st.gap)*Math.max(0,buttons.length-1);
+    return {w:widths.reduce((a,b)=>a+b,0)+gap+padX,h:Math.max(0,...heights)+padY,
+      stack:{width:Math.max(0,...widths)+padX,height:heights.reduce((a,b)=>a+b,0)+gap+padY}};
   }
   // Keep native action buttons, playback controls and close controls
   // clear of the external toolbar. Only inspect a bounded viewer scope.
