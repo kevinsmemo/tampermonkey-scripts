@@ -11,7 +11,7 @@ import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:c
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,shouldAlertFailure,remuxTS';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,shouldAlertFailure,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -37,7 +37,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.8.2'}
+  downloader: {name:'Page Video Downloader',version:'1.9.0'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -203,8 +203,8 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.8\.2$/m);
-  assert.match(source,/const VERSION='1\.8\.2'/);
+  assert.match(metadata,/^\/\/ @version\s+1\.9\.0$/m);
+  assert.match(source,/const VERSION='1\.9\.0'/);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
@@ -525,12 +525,18 @@ test('generated real media: authorized offline AES fixture, clear HLS export and
     const clear=readFileSync(join(dir,'clear-00.ts'));
     assert.ok(p.validTS(clear));
     const key=randomBytes(16),iv=randomBytes(16);
-    let encryptedFixture;
+    let encryptedFixture,offlineResult;
     try{
       const cipher=createCipheriv('aes-128-cbc',key,iv);
       encryptedFixture=Buffer.concat([cipher.update(clear),cipher.final()]);
       const decipher=createDecipheriv('aes-128-cbc',key,iv);
       assert.deepEqual(Buffer.concat([decipher.update(encryptedFixture),decipher.final()]),clear);
+      const manifest=playlist.replace('#EXTINF:','#EXT-X-KEY:METHOD=AES-128,URI="fixture.key",IV=0x'+iv.toString('hex')+'\n#EXTINF:');
+      offlineResult=await p.importLocalAES(manifest,async(name)=>{
+        if(name==='fixture.key')return Uint8Array.from(key);
+        assert.equal(name,'clear-00.ts');return Uint8Array.from(encryptedFixture);
+      },()=>true);
+      assert.deepEqual(Buffer.from(offlineResult.parts[0]),clear);
     }finally{key.fill(0);iv.fill(0);}
     assert.notDeepEqual(encryptedFixture,clear);
     const protectedPlaylist=playlist.replace('#EXTINF:','#EXT-X-KEY:METHOD=AES-128,URI="fixture.key"\n#EXTINF:');
@@ -545,7 +551,8 @@ test('generated real media: authorized offline AES fixture, clear HLS export and
       if(url===base)return {url,bytes:enc.encode(playlist)};
       assert.equal(url,plan.segments[0]);return {url,bytes:Uint8Array.from(clear)};
     });
-    const mp4=await p.remuxTS(result,()=>true,()=>{});
+    const mp4=await p.remuxTS(offlineResult,()=>true,()=>{});
+    assert.deepEqual(Buffer.from(result.parts[0]),Buffer.from(offlineResult.parts[0]));
     assert.equal(mp4.ext,'mp4');
     const prepared=p.prepareExport(mp4,snapshot);
     assert.equal(prepared.embedded,true);
@@ -562,4 +569,45 @@ test('generated real media: authorized offline AES fixture, clear HLS export and
     // Decode both tracks, not just inspect container headers.
     ff(['-xerror','-i','result.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('offline import accepts only owner-provided local assets and rejects remote/key rotation/DRM',()=>{
+  const input='#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-KEY:METHOD=AES-128,URI="owned.key"\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST';
+  const plan=p.localAESPlan(input);
+  assert.equal(plan.keyName,'owned.key');assert.equal(plan.sequence,42n);
+  assert.equal(p.localImportOrigin('http://localhost:8000/'),true);
+  assert.equal(p.localImportOrigin('http://127.0.0.1:8000/'),true);
+  assert.equal(p.localImportOrigin('https://localhost.example.invalid/'),false);
+  assert.equal(p.localImportOrigin('https://example.invalid/'),false);
+  for(const bad of [
+    input.replace('owned.key','https://example.invalid/owned.key'),
+    input.replace('owned.key','../owned.key'),
+    input.replace('a.ts','https://example.invalid/a.ts'),
+    input.replace('a.ts','../a.ts'),
+    input.replace('METHOD=AES-128','METHOD=SAMPLE-AES'),
+    input.replace('METHOD=AES-128','METHOD=AES-128,KEYFORMAT="com.apple.streamingkeydelivery"'),
+    input.replace('#EXTINF:2,','#EXT-X-KEY:METHOD=AES-128,URI="other.key"\n#EXTINF:2,'),
+    input.replace('#EXTINF:2,','#EXT-X-DISCONTINUITY\n#EXTINF:2,'),
+    input.replace('#EXT-X-ENDLIST','')
+  ])assert.throws(()=>p.localAESPlan(bad),/本機 HLS/);
+  assert.throws(()=>p.parseHLS(input,base),e=>e instanceof p.HLSProtectionError);
+});
+test('offline AES decrypts own synthetic segments with explicit or sequence IV, validates size and cancellation',async()=>{
+  const key=randomBytes(16),clear=ts(7);
+  for(const explicit of [true,false]){
+    const iv=Buffer.alloc(16);iv[15]=explicit?5:42;
+    const cipher=createCipheriv('aes-128-cbc',key,iv);
+    const encrypted=Buffer.concat([cipher.update(clear),cipher.final()]);
+    const manifest='#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:42\n#EXT-X-KEY:METHOD=AES-128,URI="owned.key"'+(explicit?',IV=0x5':'')+'\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST';
+    const calls=[],keyCopy=Uint8Array.from(key);
+    const read=async(name,limit)=>{calls.push(name);assert.ok(limit>0);return name==='owned.key'?keyCopy:Uint8Array.from(encrypted);};
+    const result=await p.importLocalAES(manifest,read,()=>true);
+    assert.deepEqual(Array.from(result.parts[0]),Array.from(clear));
+    assert.deepEqual(calls,['owned.key','a.ts']);
+    assert.ok(keyCopy.every(x=>x===0));
+    await assert.rejects(p.importLocalAES(manifest,async(name)=>name==='owned.key'?new Uint8Array(15):Uint8Array.from(encrypted),()=>true),/16 bytes/);
+    await assert.rejects(p.importLocalAES(manifest,async(name)=>name==='owned.key'?Uint8Array.from(key):new Uint8Array(15),()=>true),/大小異常/);
+    await assert.rejects(p.importLocalAES(manifest,async()=>{throw Error('unexpected read');},()=>false),/取消/);
+  }
+  key.fill(0);
 });

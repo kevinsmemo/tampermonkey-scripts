@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.8.2
+// @version      1.9.0
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.8.2', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='1.9.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -808,6 +808,137 @@
     return prepared.embedded;
   }
 
+  // 05b. Offline import for owner-supplied local files and keys.
+  // Deliberately separate from the website downloader: no fetch, key URL,
+  // browser session, player state, or remote manifest is used by this path.
+  function localImportOrigin(page){
+    try{
+      const u=new URL(page);
+      return ['http:','https:'].includes(u.protocol)&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)&&!u.username&&!u.password;
+    }catch(_){return false;}
+  }
+  function localAssetName(name){
+    return typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,199}$/.test(name)&&!name.includes('..');
+  }
+  function localAESPlan(raw){
+    if(typeof raw!=='string'||raw.length>HLS_LIST_LIMIT)hlsFail('本機 HLS：播放清單大小異常');
+    const lines=raw.replace(/^\uFEFF/,'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    if(lines[0]!=='#EXTM3U'||lines.at(-1)!=='#EXT-X-ENDLIST')hlsFail('本機 HLS：僅支援完整點播清單');
+    let keyName=null,iv=null,sequence=0n,seenSequence=false,pending=null,duration=0;
+    const segments=[];
+    for(const line of lines.slice(1,-1)){
+      if(line.startsWith('#EXT-X-KEY:')){
+        if(keyName||segments.length||pending!==null)hlsFail('本機 HLS：僅支援單一 AES-128 金鑰');
+        // Strict syntax with a local basename only; no URL, path, key rotation
+        // or remote key format. Reuse the protection classifier for duplicates.
+        const report=protectionDiagnostic(line),a=attributes(line.slice(11));
+        if(report?.kind!=='aes128'||Object.keys(a).some(k=>!['METHOD','URI','IV','KEYFORMAT','KEYFORMATVERSIONS'].includes(k))||
+           (a.KEYFORMATVERSIONS!==undefined&&a.KEYFORMATVERSIONS!=='1')||!localAssetName(a.URI)||!a.URI.endsWith('.key'))
+          hlsFail('本機 HLS：需要合法持有的本機 .key 檔案與 identity AES-128');
+        keyName=a.URI;
+        if(a.IV!==undefined){
+          if(!/^0x[0-9a-fA-F]{1,32}$/.test(a.IV))hlsFail('本機 HLS：IV 格式異常');
+          iv=a.IV.slice(2).padStart(32,'0');
+        }
+      }else if(line.startsWith('#EXT-X-MEDIA-SEQUENCE:')){
+        if(seenSequence||segments.length||pending!==null||!/^#EXT-X-MEDIA-SEQUENCE:\d{1,20}$/.test(line))
+          hlsFail('本機 HLS：媒體序號異常');
+        seenSequence=true;sequence=BigInt(line.slice(22));
+        if(sequence>0xffffffffffffffffn)hlsFail('本機 HLS：媒體序號超出上限');
+      }else if(line.startsWith('#EXTINF:')){
+        if(!keyName||pending!==null)hlsFail('本機 HLS：媒體片段結構異常');
+        const seconds=Number(line.slice(8).split(',')[0]);
+        if(!Number.isFinite(seconds)||seconds<=0)hlsFail('本機 HLS：片段長度異常');
+        pending=seconds;
+      }else if(!line.startsWith('#')){
+        if(pending===null||!localAssetName(line)||!line.endsWith('.ts'))hlsFail('本機 HLS：僅接受資料夾內的 MPEG-TS 檔案');
+        segments.push(line);duration+=pending;pending=null;
+        if(segments.length>HLS_SEGMENTS||sequence+BigInt(segments.length-1)>0xffffffffffffffffn)hlsFail('本機 HLS：片段或序號超出上限');
+      }else if(/^#EXT(?:-X-)?/.test(line)&&
+        !/^#EXT-X-(?:VERSION:\d+|TARGETDURATION:\d+|PLAYLIST-TYPE:VOD|INDEPENDENT-SEGMENTS)$/.test(line)){
+        hlsFail('本機 HLS：不支援的播放清單標記');
+      }
+    }
+    if(!keyName||!segments.length||pending!==null)hlsFail('本機 HLS：找不到完整加密影音片段');
+    return {keyName,iv,sequence,segments,duration};
+  }
+  async function importLocalAES(raw,readFile,valid,progress=()=>{},cryptoImpl=globalThis.crypto){
+    const plan=localAESPlan(raw);
+    if(!cryptoImpl?.subtle)hlsFail('本機 HLS：瀏覽器不支援 Web Crypto');
+    const active=()=>{if(!valid())hlsFail('下載已取消');};
+    active();
+    const keyBytes=await readFile(plan.keyName,16);
+    let key;
+    try{
+      active();
+      if(keyBytes.byteLength!==16)hlsFail('本機 HLS：AES-128 金鑰必須為 16 bytes');
+      key=await cryptoImpl.subtle.importKey('raw',keyBytes,{name:'AES-CBC'},false,['decrypt']);
+    }finally{keyBytes.fill(0);}
+    const parts=[];let encryptedTotal=0,clearTotal=0;
+    for(let i=0;i<plan.segments.length;i++){
+      active();
+      const bytes=await readFile(plan.segments[i],Math.min(64*1024*1024,HLS_LIMIT-encryptedTotal));
+      active();encryptedTotal+=bytes.byteLength;
+      if(!bytes.byteLength||bytes.byteLength%16||encryptedTotal>HLS_LIMIT)hlsFail('本機 HLS：加密片段大小異常');
+      const ivHex=plan.iv||(plan.sequence+BigInt(i)).toString(16).padStart(32,'0');
+      const iv=Uint8Array.from(ivHex.match(/../g),hex=>parseInt(hex,16));
+      let clear;
+      try{clear=new Uint8Array(await cryptoImpl.subtle.decrypt({name:'AES-CBC',iv},key,bytes));}
+      catch(_){hlsFail('本機 HLS：解密失敗，請檢查自有金鑰及檔案完整性');}
+      active();clearTotal+=clear.byteLength;
+      // CBC has no authentication; padding alone is insufficient. Retain
+      // the clear-media structural checks and require lossless MP4 remux.
+      if(clearTotal>HLS_LIMIT||!validTS(clear))hlsFail('本機 HLS：解密後的 MPEG-TS 格式異常');
+      parts.push(clear);progress(i+1,plan.segments.length);
+    }
+    return {parts,ext:'ts',mime:'video/mp2t',duration:plan.duration,quality:null};
+  }
+  let localImportController=null;
+  async function runLocalImport(){
+    // Localhost is necessary but not sufficient for trust: the user must
+    // explicitly enable their own local page and choose their own folder.
+    if(!localImportOrigin(location.href)||!enabledOrigins().includes(origin))return alert('僅在你自行管理且已啟用的本機 localhost 頁面提供此功能');
+    if(localImportController)return;
+    if(!window.isSecureContext||typeof window.showDirectoryPicker!=='function')return alert('此瀏覽器不支援本機資料夾選擇');
+    const controller=new AbortController();localImportController=controller;
+    const page=location.href,valid=()=>!controller.signal.aborted&&location.href===page&&enabledOrigins().includes(origin);
+    let panel=null;
+    try{
+      const folder=await window.showDirectoryPicker({mode:'read'});
+      if(!valid())hlsFail('下載已取消');
+      const names=[];let count=0;
+      for await(const [name,handle] of folder.entries()){
+        if(!valid())hlsFail('下載已取消');
+        if(++count>HLS_SEGMENTS+10)hlsFail('本機 HLS：資料夾檔案數超出上限');
+        if(handle.kind==='file'&&localAssetName(name)&&name.endsWith('.m3u8'))names.push(name);
+      }
+      if(names.length!==1)hlsFail('本機 HLS：資料夾必須包含唯一的 .m3u8 播放清單');
+      const readFile=async(name,limit)=>{
+        if(!valid()||!localAssetName(name))hlsFail('下載已取消或檔名異常');
+        const file=await (await folder.getFileHandle(name,{create:false})).getFile();
+        if(!file.size||file.size>limit)hlsFail('本機 HLS：檔案大小超出上限');
+        const bytes=new Uint8Array(await file.arrayBuffer());
+        if(bytes.byteLength!==file.size||bytes.byteLength>limit)hlsFail('本機 HLS：檔案大小異常');
+        return bytes;
+      };
+      panel=document.createElement('div');
+      panel.style.cssText='position:fixed;right:16px;bottom:16px;z-index:2147483647';
+      const root=panel.attachShadow({mode:'closed'}),box=document.createElement('div'),label=document.createElement('span'),cancel=document.createElement('button');
+      box.style.cssText='padding:12px;background:#222;color:#fff;border:1px solid #777;border-radius:8px;font:14px system-ui;display:flex;gap:12px;align-items:center';
+      cancel.textContent='取消';cancel.addEventListener('click',()=>controller.abort(),{once:true});
+      label.textContent='讀取自有影音素材';box.append(label,cancel);root.append(box);document.body.append(panel);
+      const raw=new TextDecoder().decode(await readFile(names[0],HLS_LIST_LIMIT));
+      const result=await importLocalAES(raw,readFile,valid,(i,total)=>{label.textContent='本機解密 '+i+'/'+total;});
+      label.textContent='無損 MP4 封裝';
+      const mp4=await remuxTS(result,valid,(i,total)=>{label.textContent='MP4 封裝 '+i+'/'+total;});
+      if(!valid())hlsFail('下載已取消');
+      const title=names[0].slice(0,-5),snapshot={schema_version:1,title,description:'Authorized local AES-128 HLS import',webpage_url:'',downloaded_at:new Date().toISOString(),source_type:'local-aes128-hls',playback_resolution:null,playback_duration_seconds:result.duration,downloader:{name:'Page Video Downloader',version:VERSION}};
+      await saveMedia(mp4,title,snapshot,exportSettings(),valid,stage=>{label.textContent=stage;});
+    }catch(e){
+      if(e?.name!=='AbortError'&&!controller.signal.aborted&&e?.message!=='下載已取消')alert(e instanceof HLSError?e.message:'本機 HLS：讀取或無損封裝失敗');
+    }finally{panel?.remove();localImportController=null;}
+  }
+
   // 06. Video selection, per-player state, and UI
   // Keep a single top-level instance. Traverse only ordinary, same-origin
   // frame documents that the browser already permits this page to access.
@@ -1332,7 +1463,8 @@
     const video=current();if(!video)return alert(diagnostic(null));
     download(video,entries.get(video),null,true);
   });
-  GM_registerMenuCommand('取消所有進行中的下載',()=>{for(const controller of jobs.values())controller.abort();});
+  if(localImportOrigin(location.href))GM_registerMenuCommand('匯入自有 AES-128 HLS 本機資料夾',()=>{void runLocalImport();});
+  GM_registerMenuCommand('取消所有進行中的下載',()=>{for(const controller of jobs.values())controller.abort();localImportController?.abort();});
   GM_registerMenuCommand('選擇影片下載',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     const page=location.href, candidates=visibleVideos(allVideos(),innerWidth,innerHeight);
