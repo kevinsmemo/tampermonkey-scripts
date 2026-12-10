@@ -1566,6 +1566,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.7 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.8 Instagram loaded');
   }
 
