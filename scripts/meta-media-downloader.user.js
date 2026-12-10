@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.7
+// @version      7.0.8
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -340,7 +340,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.7',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.8',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -1262,7 +1262,7 @@
   function thumbHost(node,card){
     const full=thumbFullRect(node);
     if(!full)return null;
-    let fallback=null;
+    let fallback=null,positioned=null;
     // Do not place buttons in <picture>, <video> or the whole card.
     // Prefer an already positioned native container of exactly one slide.
     for(let host=node.parentElement,depth=0;host&&host!==card&&depth<10;host=host.parentElement,depth++){
@@ -1276,10 +1276,12 @@
       if(other)continue;
       const css=getComputedStyle(host);
       if(css.display==='contents'||css.display==='inline')continue;
-      if(css.position!=='static')return {host,owned:host.classList.contains(THUMB_ANCHOR)};
-      if(!fallback&&safeStaticThumbHost(host))fallback={host,owned:true};
+      // Prefer the outermost already-positioned wrapper of this one slide.
+      // Inner media layers can sit under carousel interaction overlays.
+      if(css.position!=='static')positioned={host,owned:host.classList.contains(THUMB_ANCHOR)};
+      else if(!fallback&&safeStaticThumbHost(host))fallback={host,owned:true};
     }
-    return fallback;
+    return positioned||fallback;
   }
   function removeThumb(entry){
     thumbnailActions.delete(entry.group);
@@ -1296,12 +1298,41 @@
   // directly to a button. Dispatch from window capture for our own
   // registered thumbnail only; never intercept native media clicks by
   // coordinates. Preserve normal button focus and keyboard activation.
-  function guardThreadThumbEvent(event,actions){
+  // Some carousel slides have an additional transparent media hit layer.
+  // A coordinate fallback is allowed only when the browser hit stack
+  // actually contains one registered, visible toolbar at that point.
+  // Never consume real native action buttons, other cards or clipped tiles.
+  function thumbHitAction(event,actions,hitStack){
+    if(!['pointerdown','pointerup','mousedown','mouseup','click','dblclick','auxclick'].includes(event.type)||
+       !Number.isFinite(event.clientX)||!Number.isFinite(event.clientY)||
+       (event.type==='click'&&event.detail===0))return null;
+    const stack=hitStack(event.clientX,event.clientY);
+    const target=event.target;
+    if(!target?.closest)return null;
+    const nativeControl=target.closest('button,[role="button"],a[href],input,select,textarea,[role="menuitem"]');
+    // Only plain media hit surfaces or explicit media-viewer links qualify.
+    if(nativeControl&&!nativeControl.matches('a[href*="/media"]'))return null;
+    const groups=[...new Set(stack.map(n=>n.closest?.('.'+THUMB)).filter(g=>g&&actions.has(g)&&g.isConnected&&!g.hidden))];
+    if(groups.length!==1)return null;
+    const group=groups[0],action=actions.get(group),entry=action.entry;
+    if(!entry||!entry.card.contains(target)||!entry.host.isConnected||!entry.node.isConnected||
+       !entry.host.contains(entry.node)||group.parentElement!==entry.host||
+       !stack.includes(entry.node)&&!entry.host.contains(target))return null;
+    const r=group.getBoundingClientRect(),m=entry.node.getBoundingClientRect();
+    const x=event.clientX,y=event.clientY;
+    if(x<r.left||x>=r.right||y<r.top||y>=r.bottom||
+       x<m.left||x>=m.right||y<m.top||y>=m.bottom)return null;
+    // A modal/menu covering the post must retain its own interaction.
+    if(target.closest('[role="dialog"],[aria-modal="true"],[role="menu"]'))return null;
+    return group;
+  }
+  function guardThreadThumbEvent(event,actions,hitStack=null){
     if((event.type==='keydown'||event.type==='keyup')&&
        event.key!=='Enter'&&event.key!==' '&&event.key!=='Spacebar')return false;
     const path=typeof event.composedPath==='function'?event.composedPath():[];
     const group=path.find(n=>actions.has(n))||
-      event.target?.closest?.('.'+THUMB);
+      event.target?.closest?.('.'+THUMB)||
+      (hitStack?thumbHitAction(event,actions,hitStack):null);
     const action=group&&actions.get(group);
     if(!action||!group.isConnected)return false;
     event.stopImmediatePropagation();
@@ -1343,10 +1374,11 @@
       const group=document.createElement('div');group.className=BTN+' '+THUMB;
       const button=document.createElement('button');button.type='button';button.dataset.action='current';
       button.title='下載此圖片／影片';button.setAttribute('aria-label',button.title);downloadIcon(button,'current');
-      thumbnailActions.set(group,e=>downloadPost(e,card,identity,group,button,'current',null,node));
+      const entry={node,card,identity,group,host,owned};
+      const action=e=>downloadPost(e,card,identity,group,button,'current',null,node);
+      action.entry=entry;thumbnailActions.set(group,action);
       group.appendChild(button);
       host.appendChild(group);
-      const entry={node,card,identity,group,host,owned};
       thumbnailEntries.set(node,entry);cardEntries.add(entry);
     }
   }
@@ -1689,7 +1721,7 @@
       // and keyboard events keep their native defaults (including focus
       // and generating a click); only actual click activation downloads.
       for(const type of ['pointerdown','pointerup','mousedown','mouseup','touchstart','touchend','click','dblclick','auxclick','keydown','keyup']){
-        window.addEventListener(type,e=>guardThreadThumbEvent(e,thumbnailActions),{capture:true,passive:type==='touchstart'||type==='touchend'});
+        window.addEventListener(type,e=>guardThreadThumbEvent(e,thumbnailActions,(x,y)=>document.elementsFromPoint(x,y)),{capture:true,passive:type==='touchstart'||type==='touchend'});
       }
     }
     if(typeof IntersectionObserver==='function'){
@@ -1725,7 +1757,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.7 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.8 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -3296,7 +3328,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.7 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.8 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();
