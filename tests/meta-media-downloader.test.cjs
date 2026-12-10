@@ -14,7 +14,7 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition,guardThreadThumbEvent};')
     .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,outsideMediaPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
@@ -70,9 +70,38 @@ async function runSuite(source) {
   const narrow=rect(20,30,900,800),narrowVP=rect(0,0,990,900);
   const stacked=api.outsideMediaPosition(narrow,narrowVP,76,36,[],{width:40,height:72});
   check(stacked?.side==='right'&&stacked.vertical&&stacked.top===30,'narrow right margin stacks at original top');
-  check(source.includes("right:12px;left:auto;top:12px;z-index:2"),'Threads thumbnail corner unchanged');
+  check(source.includes("right:12px;left:auto;top:12px;z-index:100"),'Threads thumbnail corner unchanged');
   check(source.includes("const pos=gridCorner(rect,clip,w,h)"),'IG grid positioning unchanged');
   check(source.includes("group.classList.remove(CLASS+'-expanded-side')"),'IG local toolbar restored');
+  const thumbGroup={isConnected:true},thumbButton={},thumbSVG={},nativeImage={};
+  const actions=new WeakMap();let activations=0;
+  actions.set(thumbGroup,()=>activations++);
+  const evt=(type,path,extra={})=>({type,button:0,key:'',stopped:false,prevented:false,
+    composedPath:()=>path,stopImmediatePropagation(){this.stopped=true;},
+    preventDefault(){this.prevented=true;},...extra});
+  let e=evt('pointerdown',[thumbSVG,thumbButton,thumbGroup]);
+  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&!e.prevented&&activations===0,'thumbnail pointer capture preserves native focus');
+  e=evt('pointerup',[thumbButton,thumbGroup]);
+  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&activations===0,'thumbnail pointer up cannot trigger native viewer');
+  e=evt('click',[thumbSVG,thumbButton,thumbGroup]);
+  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&e.prevented&&activations===1,'thumbnail icon click downloads once before ancestor handlers');
+  e=evt('click',[thumbGroup]);
+  check(th.guardThreadThumbEvent(e,actions)&&activations===2,'toolbar padding activates its single download');
+  e=evt('click',[nativeImage]);
+  check(!th.guardThreadThumbEvent(e,actions)&&!e.stopped&&!e.prevented&&activations===2,'native image click still opens viewer');
+  e=evt('keydown',[thumbButton,thumbGroup],{key:'Enter'});
+  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&!e.prevented&&activations===2,'keyboard keeps native button activation');
+  e=evt('keydown',[thumbButton,thumbGroup],{key:'Tab'});
+  check(!th.guardThreadThumbEvent(e,actions)&&!e.stopped,'tab navigation unaffected');
+  e=evt('dblclick',[thumbButton,thumbGroup]);
+  check(th.guardThreadThumbEvent(e,actions)&&e.prevented&&activations===2,'double click does not invoke another handler');
+  e=evt('auxclick',[thumbButton,thumbGroup],{button:1});
+  check(th.guardThreadThumbEvent(e,actions)&&e.prevented&&activations===2,'middle click cannot open native viewer');
+  actions.delete(thumbGroup);
+  e=evt('click',[thumbButton,thumbGroup]);
+  check(!th.guardThreadThumbEvent(e,actions)&&activations===2,'removed thumbnail action no longer captured');
+  check(source.includes('window.addEventListener(type,e=>guardThreadThumbEvent')&&source.includes('{capture:true,passive:'),'window capture installed');
+  check(source.includes("thumbnailActions.set(group,e=>downloadPost")&&!source.includes("button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node)"),'single activation route');
   const loaded={isConnected:true,tagName:'IMG',complete:true,naturalWidth:200,naturalHeight:300};
   check(ig.readyGridNode(loaded),'loaded grid image');
   check(!ig.readyGridNode({...loaded,complete:false}),'unloaded grid image rejected');
