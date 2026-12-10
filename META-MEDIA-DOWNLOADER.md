@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.6
+# Meta Media Downloader 7.0.7
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -70,3 +70,7 @@ The generated script was verified to equal the concatenated source fragments, wi
 - Expanded viewer toolbars align exactly with the original painted media top, 12 px to the right when possible. Stack buttons vertically when the right margin is narrow; prefer the left margin before the existing inset fallback. Do not move down to dodge native controls.
 - IG regular media and video fallback use unclipped painted bounds; hide when the top/right anchor is clipped rather than pinning controls to the viewport. Prevent redundant fallback for an intentionally hidden normal toolbar. Thumbnail and Story layouts and download resolution are unchanged.
 - 78 synthetic regression checks passed. Live site scroll and layout acceptance remain outstanding.
+
+## 7.0.7: Threads thumbnail click isolation
+- Register thumbnail actions in a WeakMap and dispatch clicks from window capture, ahead of React root/ancestor handlers. Only registered toolbar targets are intercepted; normal media clicks, scrolling and Tab navigation remain native. Pointer and keyboard defaults are preserved. Raise the local toolbar stacking priority and make SVGs non-interactive so the button receives the click.
+- Thumbnail position, expanded viewer, download resolver, Instagram and permissions remain unchanged. 90 synthetic checks passed; actual Threads browser hit-testing and download acceptance remain outstanding.
