@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.7
+# Meta Media Downloader 7.0.8
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -74,3 +74,7 @@ The generated script was verified to equal the concatenated source fragments, wi
 ## 7.0.7: Threads thumbnail click isolation
 - Register thumbnail actions in a WeakMap and dispatch clicks from window capture, ahead of React root/ancestor handlers. Only registered toolbar targets are intercepted; normal media clicks, scrolling and Tab navigation remain native. Pointer and keyboard defaults are preserved. Raise the local toolbar stacking priority and make SVGs non-interactive so the button receives the click.
 - Thumbnail position, expanded viewer, download resolver, Instagram and permissions remain unchanged. 90 synthetic checks passed; actual Threads browser hit-testing and download acceptance remain outstanding.
+
+## 7.0.8: Threads carousel thumbnail hit testing
+- Prefer the outermost already-positioned single-slide wrapper; preserve fixed 12 px local inset. A scoped hit-stack fallback handles transparent native media surfaces over a registered toolbar, only when the point is inside the actual visible toolbar and associated media. Explicit native controls and unrelated cards are excluded.
+- Download resolver, Instagram, expanded layout and permissions unchanged. 98 synthetic checks passed. Live carousel hit testing and download acceptance remain outstanding.
