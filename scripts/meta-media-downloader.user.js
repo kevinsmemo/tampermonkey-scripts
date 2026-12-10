@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.6
+// @version      7.0.7
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -340,7 +340,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.6',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.7',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -563,6 +563,7 @@
 
   // Threads adapter.
   function initThreads(){
+  const thumbnailActions=new WeakMap();
   const style = document.createElement('style');
   style.textContent = [
     '.'+BTN+'{position:absolute!important;display:inline-flex!important;flex-direction:row;align-items:center;justify-content:center;gap:8px;z-index:100;margin:0!important;padding:0;border:0;background:transparent;box-shadow:none;box-sizing:border-box;line-height:0;white-space:nowrap;right:12px;top:8px}',
@@ -576,9 +577,11 @@
     '.'+VIEWER+'.mmd-side-vertical{flex-direction:column!important}',
     '.'+VIEWER+'[hidden]{display:none!important}',
     '.'+THUMB_ANCHOR+'{position:relative}',
-    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
+    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:100;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
     'body.tm-threads-viewer-open .'+THUMB+'{display:none!important}',
     '.'+THUMB+'[hidden]{display:none!important}',
+    '.'+THUMB+',.'+THUMB+' button{pointer-events:auto!important}',
+    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none!important}',
     '.'+THUMB+' button:hover{background:rgba(255,255,255,.22)}'
   ].join('');
   (document.head || document.documentElement).appendChild(style);
@@ -1279,6 +1282,7 @@
     return fallback;
   }
   function removeThumb(entry){
+    thumbnailActions.delete(entry.group);
     entry.group.remove();thumbnailEntries.delete(entry.node);
     threadEntriesByCard.get(entry.card)?.delete(entry);
     if(entry.owned&&!entry.host.querySelector('.'+THUMB))entry.host.classList.remove(THUMB_ANCHOR);
@@ -1287,6 +1291,25 @@
     return entry?.group.isConnected&&entry.node.isConnected&&entry.host.isConnected&&
       entry.host.contains(entry.node)&&entry.group.parentElement===entry.host&&
       entry.card===card&&samePost(entry.identity,identity);
+  }
+  // React's ancestor capture handlers can run before a listener attached
+  // directly to a button. Dispatch from window capture for our own
+  // registered thumbnail only; never intercept native media clicks by
+  // coordinates. Preserve normal button focus and keyboard activation.
+  function guardThreadThumbEvent(event,actions){
+    if((event.type==='keydown'||event.type==='keyup')&&
+       event.key!=='Enter'&&event.key!==' '&&event.key!=='Spacebar')return false;
+    const path=typeof event.composedPath==='function'?event.composedPath():[];
+    const group=path.find(n=>actions.has(n))||
+      event.target?.closest?.('.'+THUMB);
+    const action=group&&actions.get(group);
+    if(!action||!group.isConnected)return false;
+    event.stopImmediatePropagation();
+    if(event.type==='click'||event.type==='dblclick'||event.type==='auxclick'){
+      event.preventDefault();
+      if(event.type==='click'&&(event.button===undefined||event.button===0))action(event);
+    }
+    return true;
   }
   function attach(anchor,visited){
     if(!settings.thumbnails||captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
@@ -1318,10 +1341,9 @@
       const {host,owned}=slot;
       if(owned)host.classList.add(THUMB_ANCHOR);
       const group=document.createElement('div');group.className=BTN+' '+THUMB;
-      group.addEventListener('pointerdown',e=>e.stopPropagation());
       const button=document.createElement('button');button.type='button';button.dataset.action='current';
       button.title='下載此圖片／影片';button.setAttribute('aria-label',button.title);downloadIcon(button,'current');
-      button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node),true);
+      thumbnailActions.set(group,e=>downloadPost(e,card,identity,group,button,'current',null,node));
       group.appendChild(button);
       host.appendChild(group);
       const entry={node,card,identity,group,host,owned};
@@ -1662,6 +1684,14 @@
   }
 
   if(document.body){
+    if(settings.thumbnails){
+      // Window capture precedes document and React root capture. Pointer
+      // and keyboard events keep their native defaults (including focus
+      // and generating a click); only actual click activation downloads.
+      for(const type of ['pointerdown','pointerup','mousedown','mouseup','touchstart','touchend','click','dblclick','auxclick','keydown','keyup']){
+        window.addEventListener(type,e=>guardThreadThumbEvent(e,thumbnailActions),{capture:true,passive:type==='touchstart'||type==='touchend'});
+      }
+    }
     if(typeof IntersectionObserver==='function'){
       threadObserver=new IntersectionObserver(entries=>{
         for(const e of entries)if(e.isIntersecting)pendingThreadAnchors.add(e.target);
@@ -1695,7 +1725,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.6 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.7 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -3266,7 +3296,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.6 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.7 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();
