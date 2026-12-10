@@ -14,7 +14,7 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition,guardThreadThumbEvent};')
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition,guardThreadThumbEvent,thumbHitAction};')
     .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,outsideMediaPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
@@ -101,7 +101,38 @@ async function runSuite(source) {
   e=evt('click',[thumbButton,thumbGroup]);
   check(!th.guardThreadThumbEvent(e,actions)&&activations===2,'removed thumbnail action no longer captured');
   check(source.includes('window.addEventListener(type,e=>guardThreadThumbEvent')&&source.includes('{capture:true,passive:'),'window capture installed');
-  check(source.includes("thumbnailActions.set(group,e=>downloadPost")&&!source.includes("button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node)"),'single activation route');
+  check(source.includes("action.entry=entry;thumbnailActions.set(group,action)")&&!source.includes("button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node)"),'single activation route');
+  // A second-slide interaction layer can receive the native event even
+  // though the actual download button is present underneath in the hit stack.
+  const secondGroup={isConnected:true,hidden:false,getBoundingClientRect:()=>rect(260,20,40,36)};
+  const secondNode={isConnected:true,getBoundingClientRect:()=>rect(100,0,212,250)};
+  const surface={closest:()=>null},otherSurface={closest:()=>null};
+  const host={isConnected:true,contains:n=>n===secondNode||n===surface};
+  secondGroup.parentElement=host;
+  const card={contains:n=>n===surface};
+  const groupHit={closest:()=>secondGroup};
+  const secondAction=()=>activations++;
+  secondAction.entry={card,host,node:secondNode};
+  actions.set(secondGroup,secondAction);
+  const hits=()=>[surface,groupHit,secondNode];
+  e=evt('click',[surface],{target:surface,clientX:270,clientY:30,detail:1});
+  check(th.guardThreadThumbEvent(e,actions,hits)&&e.prevented&&activations===3,'second slide transparent layer activates only registered toolbar');
+  e=evt('click',[surface],{target:surface,clientX:200,clientY:30,detail:1});
+  check(!th.guardThreadThumbEvent(e,actions,hits)&&activations===3,'outside toolbar keeps native action');
+  e=evt('click',[otherSurface],{target:otherSurface,clientX:270,clientY:30,detail:1});
+  check(!th.guardThreadThumbEvent(e,actions,hits),'unrelated post rejected');
+  const nativePanorama={closest:q=>q.startsWith('button')?{matches:()=>false}:null};
+  card.contains=n=>n===surface||n===nativePanorama;
+  e=evt('click',[nativePanorama],{target:nativePanorama,clientX:270,clientY:30,detail:1});
+  check(!th.guardThreadThumbEvent(e,actions,hits),'native panorama control not hijacked');
+  e=evt('click',[surface],{target:surface,clientX:270,clientY:30,detail:1});
+  check(!th.guardThreadThumbEvent(e,actions,()=>[surface,secondNode]),'clipped or absent toolbar rejected');
+  secondGroup.hidden=true;
+  check(!th.guardThreadThumbEvent(e,actions,hits),'hidden toolbar rejected');
+  secondGroup.hidden=false;
+  e=evt('click',[surface],{target:surface,clientX:270,clientY:30,detail:0});
+  check(!th.guardThreadThumbEvent(e,actions,hits),'keyboard or synthetic native click not redirected by coordinates');
+  check(source.includes('return positioned||fallback;'),'prefer outer single-slide positioned wrapper');
   const loaded={isConnected:true,tagName:'IMG',complete:true,naturalWidth:200,naturalHeight:300};
   check(ig.readyGridNode(loaded),'loaded grid image');
   check(!ig.readyGridNode({...loaded,complete:false}),'unloaded grid image rejected');
