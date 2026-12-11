@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.2.0 (development, pending installed Tampermonkey and site acceptance). Import `scripts/page-video-downloader.user.js` into Tampermonkey. Enable the site in the Tampermonkey menu. If the page shows a gear, select the embedded player origin you have permission to use, confirm, and reload. The download button appears inside the authorized iframe when its video is visible. For a Blob player, open the button and choose 「手動確認 HLS 來源」 after playback starts.
+Version 3.3.0 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click its download arrow. The script activates automatically in normal HTTP(S) pages and embedded players. A single source with a single quality starts downloading on the first click. Use the Tampermonkey site toggle to pause the script on a site.
 
 ## Architecture / 維護指南
 
@@ -8,7 +8,7 @@ The single userscript is self-contained. Its numbered section comments are the m
 
 | Section | Responsibility |
 | --- | --- |
-| 01 | Configuration, local site allowlist, JSON and hash preference keys |
+| 01 | Configuration, site opt-out, JSON and hash preference keys |
 | 02 | Resolve actual HTML5 media URL, explicit HLS declarations, per-job manual source; reject detected protected media |
 | 03 | Parse finite unencrypted HLS, pick highest declared resolution then bandwidth, bounded normal Fetch, retries and ordered concurrent batches |
 | 04 | Bundled mux.js 7.1.0, remux compatible TS to fMP4 without re-encoding; keep TS when incompatible |
@@ -27,19 +27,19 @@ Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/li
 
 ## Same-origin frames / 同源 iframe
 
-- One top-level instance remains responsible for the site allowlist, menu and downloads. Traverse browser-accessible HTTP(S) documents with the same origin only (at most 4 levels and 32 documents including the root). No additional grants or cross-origin access.
+- The nearest document with its own script instance manages same-origin descendants. Traverse browser-accessible HTTP(S) documents with the same origin only (at most 4 levels and 32 documents including the root).
 - Place each control in its own document using its viewport and hit testing. Register frame-local observers and media/fullscreen/scroll/load listeners, detach on navigation or disable, and reject detached frame videos before downloading.
 - Sandboxed, cross-origin, not-yet-loaded and non-HTTP(S) frame documents are not traversed. Menus report accessible and inaccessible frame counts; browser security boundaries remain intact. Actual browser frame layout and navigation require manual acceptance.
 
 ## Manual Blob / 手動指定 Blob
 
-- Enable the current site and select 指定 Blob 網址下載 in Tampermonkey. Paste an exact same-origin blob: URL matching one connected HTML5 video in the accessible page documents. If there is exactly one eligible Blob URL in the accessible documents, prefill it in the prompt. Recognize a single declared source only when currentSrc and explicit src are empty. Distinguish missing, ambiguous, protected and srcObject matches and report local video/Blob/match/iframe counts without URLs. Same-origin iframe documents are included, without relaxing protection checks. No URL persistence or new permissions; do not include real private test URLs in this repository.
+- For the optional manual path, select 指定 Blob 網址下載 in Tampermonkey. Enter an exact same-origin blob: URL matching one connected HTML5 video in the accessible page documents. The prompt pre-fills a unique match. Recognize a single declared source only when currentSrc and explicit src are empty. Report local video, Blob and iframe counts without URLs for missing, ambiguous, protected and srcObject results.
 - Only ordinary, complete, directly fetchable video/mp4 Blob objects (up to 512 MiB) are supported. Require a full response and bounded MP4 boxes, refuse known protected markers, MediaKeys, encrypted events and srcObject. Reuse the original bytes and existing XMP/JSON export without re-encoding.
 - MediaSource object URLs, revoked handles, ambiguous matches, other origins, other containers and invalid/partial files are rejected with a local diagnostic. No playback interception, SourceBuffer capture, stream reconstruction or access-control bypass. A Blob URL alone does not identify a downloadable HTTP source.
 
 ## Source discovery and large files / P0–P2
 
-- P0: A normal download click attempts an ordinary MP4 Blob when no explicitly declared HLS source exists. If it cannot be read, the user may explicitly view Resource Timing manifest candidates in the player's own document. No polling, hooks, guessed URLs, or retained URL history. Only existing .m3u8/.mpd resource entries are considered (last 1000, up to 20 distinct candidates; query strings omitted from display). A candidate is not proof of ownership or association; the single source selection prompt explicitly requires confirmation of association and authorization before ordinary Fetch/CORS. A single HLS candidate is prefilled, never automatically submitted. Blob fallback no longer asks a separate question before showing candidates. Cancel stops the job. Browser save dialogs, explicit quality selection and protection checks remain unchanged. Protected/invalid data is not eligible for automatic fallback.
+- P0: Pair a unique HLS candidate with the sole Blob video in its document. Ambiguous sources appear as choices beside the download button. Detect up to 20 recent candidates from Resource Timing and readable playlist text already consumed by the page. Omit query strings from source labels. Try reading an ordinary MP4 Blob when there is no known HLS candidate. Requests start after a download click and use ordinary Fetch/CORS.
 - P1: Shift-click the existing overlay (or the large-file menu, if the browser grants activation) to choose a destination for finite unencrypted fMP4 HLS. One validated segment at a time, maximum 64 MiB per part and 8 GiB total, ordered writes, append XMP only when no existing XMP is found, abort writable on failure. No TS conversion or SHA-256 in disk mode. File picker is browser-dependent and requires a secure context and user activation. The existing buffered download remains the default.
 - P2 assessment: detect DASH manifests but do not download them. Separate DASH/HLS tracks require representation selection, initialization/track ID reconciliation, timescale and decode timestamp normalization, fragment/data-offset rewriting, and A/V sync verification. Existing mux.js TS transmuxer is not a general two-track fMP4 muxer. Do not concatenate separate tracks or rename TS as MP4. Evaluate a pinned licensed ISO BMFF muxer against public clear A/V fixtures before enabling; reject ContentProtection, encryption, live/multi-period streams and unsupported segment addressing. Current highest-quality external-audio HLS refusal remains unchanged.
 - References: MDN Performance.getEntriesByType / PerformanceResourceTiming and Window.showSaveFilePicker; DASH-IF dash.js track selection. No third-party dependency added. Manual browser acceptance and real media fixtures remain required.
@@ -74,11 +74,11 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 
 ## Regression checklist
 
-- Check userscript syntax, local allowlist, no new grants, source selection and protected-source refusal.
+- Check userscript syntax, automatic iframe detection, site opt-out, source selection and protected-source refusal.
 - HLS: master resolution ranking, segment order, bounded concurrency, retry and cancellation, TS/fMP4 validation.
 - Remux: real AVC/AAC TS fixture; verify original audio/video are not re-encoded and check fallback for unsupported codecs.
 - Export: original MP4 byte arrays unchanged, XMP UUID and size valid, XML escapes special characters, strip token queries, reject malformed/open-ended boxes for append, preserve existing XMP, TS fallback JSON, hash on final bytes and size limit.
-- Browser: enable site; test actual player, inside top-right placement on wide and narrow thumbnails, scrolling, standard/WebKit fullscreen enter/exit, full download/playback, multiple-download permission, XMP extraction, optional sidecar and cancellation. These are manual tests, not proven by isolated JS checks.
+- Browser: test an actual player, inside top-right placement on wide and narrow thumbnails, scrolling, standard/WebKit fullscreen enter/exit, full download/playback, XMP extraction, optional sidecar and cancellation.
 
 ## HTTP response integrity
 
@@ -88,7 +88,7 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 
 - Reimplement selected capabilities independently rather than copying complete third-party scripts. TM HLS/DASH Downloader and puemos/hls-downloader document MIT licensing; no third-party code from either project is included by this change. OmniFetch licensing was not verified, so do not copy its source.
 - Optional quality selection: the "選擇 HLS 下載畫質" menu lists at most 50 sorted variants with declared resolution and bitrate, omitting URLs. Normal downloads keep the highest quality by default and never silently downgrade. The explicit selection path refuses independent audio and checks the selected playlist for protection before any segment requests. No automatic fallback on protected content.
-- Remaining feature work: independently validate static clear DASH, separate clear audio/video tracks, disk-backed muxing, subtitle handling and real-media playback/synchronization. These require test fixtures and a reviewed muxer; they are not implemented. Preserve the allowlist, minimal grants, original-quality preference and provenance behavior.
+- Remaining feature work: independently validate static clear DASH, separate clear audio/video tracks, disk-backed muxing, subtitle handling and real-media playback/synchronization. Keep the current grants, original-quality preference and provenance behavior.
 - Acceptance: test with generated or openly licensed media; require actual playback, A/V sync, resolution, XMP and failure/cancellation behavior. Synthetic CI alone is not a browser acceptance test.
 
 ## Real media regression / 真實影音測試
@@ -98,7 +98,7 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 
 ## Offline owner-supplied AES-128 import
 
-- The local import menu is registered only on loopback HTTP(S) pages (localhost, 127.0.0.1, ::1). Use your own trusted local page, enable it via the existing allowlist, and choose "匯入自有 AES-128 HLS 本機資料夾". The folder picker is read-only. Select a folder containing exactly one complete media .m3u8, its own legitimately held 16-byte .key, and the encrypted .ts segments, all as simple local basenames. No external URLs, paths, key acquisition, license requests, player extraction, or website fallback. This is not a website downloader.
+- The local import menu is registered only on loopback HTTP(S) pages (localhost, 127.0.0.1, ::1). Open your local page and choose "匯入自有 AES-128 HLS 本機資料夾". Use the read-only picker to select a folder containing exactly one complete media .m3u8, its own legitimately held 16-byte .key, and the encrypted .ts segments, all as simple local basenames.
 - The importer accepts identity AES-128, one key, explicit IV or media sequence IV, finite TS VOD; no rotation, discontinuities, separate tracks, fMP4, SAMPLE-AES, or DRM. Uses Web Crypto with a non-extractable key; wipes the raw key buffer and does not persist key or IV data. CBC does not authenticate data; TS and remux validations are not cryptographic authentication.
 - 512 MiB total encrypted and decrypted limits, 64 MiB per segment, 4000 segments. The progress panel supports cancellation; fail closed on invalid input or remux. Exports MP4 with existing XMP/JSON options and no local path or website URL recorded. Requires secure context and File System Access API; no additional userscript grants.
 
@@ -163,3 +163,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 - On an enabled top-level page with no visible download control, the gear lists visible iframe origins that still need frame approval or HLS content detection. Setup confirms the exact top-page and player pair. The player runs in its own document.
 - On opted-in documents the response observer recognizes HLS text already consumed by the player, including a browser-readable CDN response or a URL with query parameters. The choices omit query strings. A user selects the candidate for the current Blob video. Downloads still use the browser's normal Fetch and CORS checks.
 - A standalone same-origin HLS control can appear on a document without a video even when the document contains unrelated frames. Its credential-free, unsigned, same-origin download checks still apply.
+
+## v3.3.0 automatic detection
+
+- Ordinary embedded players start automatically. A site opt-out removes controls and restores the native response APIs in its frames. Opaque sandboxed frames remain excluded.
+- Playback reveals a download button. Source or quality choices appear when several options exist. The Chromium regression exercises an embedded CORS playlist and a standalone playlist through to browser download submission using generated local fixture data.

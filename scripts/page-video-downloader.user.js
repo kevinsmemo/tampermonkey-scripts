@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      3.2.0
-// @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
+// @version      3.3.0
+// @description  Detect playable video and download unencrypted HLS VOD with lossless MP4 remux.
 // @match        https://*/*
 // @match        http://*/*
 // @run-at       document-start
@@ -19,15 +19,13 @@
 (() => {
   'use strict';
   // 01. Configuration / privacy boundary
-  // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
-  const KEY='pvd-enabled-origins-v1', FRAME_KEY='pvd-approved-frames-v1', OWNED_KEY='pvd-owned-discovery-v1', origin=location.origin;
+  const KEY='pvd-disabled-origins-v1', origin=location.origin;
   const topDocument=window.top===window.self;
-  const VERSION='3.2.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='3.3.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
-  // Normalize persisted allowlist data before making any page or network changes.
-  function enabledOrigins(){
+  function disabledOrigins(){
     const value=GM_getValue(KEY,[]);
     return Array.isArray(value)?value.filter(x=>typeof x==='string'):[];
   }
@@ -36,31 +34,22 @@
   function exactOrigin(raw){
     try{const u=new URL(raw);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&raw===u.origin?u.origin:null;}catch(_){return null;}
   }
-  function approvedFrames(value){
-    return Array.isArray(value)?value.filter(x=>Array.isArray(x)&&x.length===2&&exactOrigin(x[0])&&exactOrigin(x[1])):[];
-  }
-  function framePolicy(own,actual,isTop,ancestors,allowed,pairs){
+  function framePolicy(own,actual,isTop,ancestors,disabled){
     if(!exactOrigin(own)||own!==actual)return {root:false,allowed:false,top:null};
-    if(isTop)return {root:true,allowed:allowed.includes(own),top:own};
+    if(isTop)return {root:true,allowed:!disabled.includes(own),top:own};
     if(!ancestors.length||ancestors.some(x=>!exactOrigin(x)))return {root:false,allowed:false,top:null};
     const top=ancestors[ancestors.length-1];
     // A same-origin parent owns its descendants via the existing DOM traversal.
     if(ancestors[0]===own)return {root:false,allowed:false,top};
-    const required=new Set([own,...ancestors.filter(x=>x!==top)]);
-    required.delete(top);
-    return {root:true,allowed:allowed.includes(top)&&[...required].every(x=>pairs.some(p=>p[0]===top&&p[1]===x)),top};
+    return {root:true,allowed:![own,...ancestors].some(x=>disabled.includes(x)),top};
   }
   function currentFramePolicy(){
     const ancestors=topDocument?[]:Array.from(location.ancestorOrigins||[]);
-    return framePolicy(origin,window.origin??origin,topDocument,ancestors,enabledOrigins(),approvedFrames(GM_getValue(FRAME_KEY,[])));
+    return framePolicy(origin,window.origin??origin,topDocument,ancestors,disabledOrigins());
   }
   const independentRoot=currentFramePolicy().root;
   if(!independentRoot)return;
   function siteAllowed(){return currentFramePolicy().allowed;}
-  function ownedDiscoveryAllowed(){
-    const policy=currentFramePolicy();
-    return policy.allowed&&approvedFrames(GM_getValue(OWNED_KEY,[])).some(pair=>pair[0]===policy.top&&pair[1]===origin);
-  }
   // 02. Source resolution: classify the actual player URL, never guess CDN paths.
   // The URL is used only for the current job, not for provenance records.
   function classify(raw,base,mime=''){
@@ -147,7 +136,8 @@
     if(blob){
       // A user-selected URL is scoped to this exact video instance, page,
       // and blob handle for a single job. Never save it or infer unrelated URLs.
-      if(manual&&manual.video===video&&manual.page===base&&manual.blob===blob){
+      if(manual&&manual.video===video&&manual.page===base&&manual.blob===blob&&
+         (!manual.documentURL||manual.documentURL===video.ownerDocument?.URL)){
         if(manual.localBlob===true&&manual.url===blob&&localBlobURL(blob,base))
           return {kind:'localblob',url:blob};
         const selected=classify(manual.url,base,manual.hls===true?'application/vnd.apple.mpegurl':'');
@@ -255,11 +245,11 @@
     discoveryContexts.get(document)?.cache.clear();
   }
   function reconcileOwnedObserver(){
-    if(!ownedDiscoveryAllowed()){stopOwnedObserver();return;}
+    if(!siteAllowed()){stopOwnedObserver();return;}
     if(ownedObserver||typeof unsafeWindow==='undefined')return;
     // A CDN response can already be readable by the player even when its URL
     // has no recognizable extension. Standalone downloads still use ownedManifestURL.
-    ownedObserver=installManifestObserver(unsafeWindow,(url,status)=>status===200&&ownedDiscoveryAllowed()&&!!observedManifestURL(url,location.href),(url,text,status)=>{
+    ownedObserver=installManifestObserver(unsafeWindow,(url,status)=>status===200&&siteAllowed()&&!!observedManifestURL(url,location.href),(url,text,status)=>{
       const safe=observedManifest(url,text,status,location.href),ctx=discoveryContexts.get(document);
       if(!safe||!ctx)return;
       refreshDiscovery(document,ctx);
@@ -328,19 +318,28 @@
     }catch(_){return [];}
   }
   function playerManifests(video,page){return documentManifests(video.ownerDocument,page);}
+  function automaticManifest(video,page,candidates){
+    if(candidates.length!==1)return null;
+    // A document-wide manifest is ambiguous when the document has two
+    // players. Keep their sources in the regular source selector.
+    const doc=video.ownerDocument;
+    if([...doc.querySelectorAll('video')].filter(v=>playerBlob(v,doc.URL)).length!==1)return null;
+    return manifestChoice(video,page,candidates[0]);
+  }
+  function manifestChoice(video,page,candidate){
+    return {video,page,blob:playerBlob(video,page),url:candidate.url,hls:true,documentURL:video.ownerDocument.URL};
+  }
   function selectManifest(candidates,raw){
     if(typeof raw!=='string'||!/^\d+$/.test(raw.trim()))return null;
     const i=Number(raw.trim());
     return Number.isSafeInteger(i)&&i>=1&&i<=candidates.length?candidates[i-1]:null;
   }
-  // One source selection is the explicit confirmation; never automatically
-  // submit an unassociated resource or relax the subsequent protection checks.
+  // Optional menu commands use this numbered selector for ambiguous sources.
   function manifestSelectionPrompt(candidates,fromBlob=false){
     const list=candidates.map((x,i)=>(i+1)+'. '+(x.kind==='hls'?'HLS':'DASH（僅辨識）')+'｜'+x.display).join('\n');
     return {
       message:(fromBlob?'一般 Blob 無法直接讀取。\n':'')+
-        '以下為目前播放器文件的候選清單，尚未確認屬於此影片。\n'+
-        '按確定即表示你確認所選來源屬於目前影片、且有權下載未加密內容；取消則停止。\n'+list,
+        '選擇影片來源\n'+list,
       defaultValue:candidates.length===1&&candidates[0].kind==='hls'?'1':''
     };
   }
@@ -349,7 +348,9 @@
     const blob=playerBlob(video,page);
     if(!blob)return null;
     const candidates=playerManifests(video,page);
-    if(!candidates.length){alert('未找到 HLS／DASH 清單。請先播放影片。若仍找不到，請確認已為播放器啟用 HLS 內容偵測，然後重新整理。');return null;}
+    if(!candidates.length){alert('未找到 HLS／DASH 清單。請開始播放影片後再試一次。');return null;}
+    const automatic=automaticManifest(video,page,candidates.filter(x=>x.kind==='hls'));
+    if(automatic)return automatic;
     const choice=manifestSelectionPrompt(candidates,fromBlob);
     const raw=prompt(choice.message,choice.defaultValue);
     if(raw===null)return null;
@@ -357,7 +358,7 @@
     if(!selected){alert('無效的清單編號');return null;}
     if(selected.kind!=='hls'){alert('已辨識 DASH（MPD），本版尚不支援封裝。');return null;}
     if(location.href!==page||!activeVideo(video)||playerBlob(video,page)!==blob||video.mediaKeys||encrypted.has(video)||video.srcObject){alert('影片來源已變更或受保護');return null;}
-    return {video,page,blob,url:selected.url,hls:true};
+    return manifestChoice(video,page,selected);
   }
   // Extensionless media requires a recognized Content-Type via a normal HEAD request.
   async function confirmFormat(media){
@@ -1266,7 +1267,7 @@
         r.width<80||r.height<60?'可見區域太小或在視窗外':'尚未建立';
       return (i+1)+'. '+Math.round(r.width)+' × '+Math.round(r.height)+'：'+reason;
     });
-    return pageDiagnosticText(summary)+'\n自有來源內容偵測：'+(ownedDiscoveryAllowed()?(ownedObserver?.count||0)+' 項監聽':'未啟用')+(topDocument?'\n執行位置：頂層文件；跨來源播放器須另外授權':'\n執行位置：已授權的獨立播放器文件')+(details.length?'\n'+details.join('\n'):'')+
+    return pageDiagnosticText(summary)+'\nHLS 內容偵測：'+(ownedObserver?.count||0)+' 項監聽'+(topDocument?'\n執行位置：頂層文件':'\n執行位置：獨立播放器文件')+(details.length?'\n'+details.join('\n'):'')+
       (videos.length>20?'\n其餘略':'');
   }
   function diagnostic(video){
@@ -1336,6 +1337,10 @@
     try{
       const initialPage=location.href;
       let initial=sourceFor(video,initialPage,manual);
+      if(!manual&&initial.kind==='blob'){
+        manual=automaticManifest(video,initialPage,playerManifests(video,initialPage).filter(x=>x.kind==='hls'));
+        if(manual)initial=sourceFor(video,initialPage,manual);
+      }
       const automaticBlob=!manual&&!disk&&initial.kind==='blob';
       if(automaticBlob){
         const blob=playerBlob(video,initialPage);
@@ -1374,8 +1379,8 @@
           // Never offer another source after a protection/validation failure.
           if(automaticBlob&&valid()&&e instanceof HLSError&&e.message.startsWith('Blob：無法直接讀取')){
             finish('一般 Blob 無法直接讀取');
-            const selected=askManifest(video,page,true);
-            if(selected)return download(video,entry,selected,false,selectQuality);
+            if(entry&&playerManifests(video,page).some(x=>x.kind==='hls'))return openQualityMenu(entry);
+            alert('這個 Blob 無法直接下載。請播放影片後再試一次。');
             return;
           }
           throw e;
@@ -1443,7 +1448,7 @@
         jobs.delete(video);if(entry)entry.button.disabled=true;
       }
       status(entry,'正在下載');
-      GM_download({url:media.url,name:title+'.'+media.ext,saveAs:true,
+      GM_download({url:media.url,name:title+'.'+media.ext,saveAs:false,
         onload:async()=>{
           // Native download does not expose file bytes. The sidecar records
           // provenance without claiming a checksum or embedded metadata.
@@ -1463,8 +1468,8 @@
   const BUTTON_W=36,BUTTON_H=36;
   let openQualityEntry=null;
   // A single open panel keeps multiple players independent and limits listeners.
-  // No URLs are rendered or persisted. Only an explicit click reads a known HLS
-  // manifest; unrelated document candidates still require manual confirmation.
+  // A click opens the source or quality choices only when there is a choice.
+  // Source labels omit query strings, and media URLs stay in memory.
   function closeQualityMenu(restoreFocus=false){
     const e=openQualityEntry;if(!e)return;
     openQualityEntry=null;
@@ -1514,7 +1519,13 @@
     closeQualityMenu();
     const video=e.video,page=location.href,doc=video.ownerDocument||document,docURL=doc.URL;
     if(!enabled||!siteAllowed()||!activeVideo(video)||busy.has(video)||e.host.hidden)return;
-    const initial=sourceFor(video,page,manual),blob=playerBlob(video,page);
+    let initial=sourceFor(video,page,manual);
+    const blob=playerBlob(video,page),candidates=initial.kind==='blob'?playerManifests(video,page).filter(x=>x.kind==='hls'):[];
+    if(!manual&&initial.kind==='blob'){
+      manual=automaticManifest(video,page,candidates);
+      if(manual)initial=sourceFor(video,page,manual);
+      else if(!candidates.length){download(video,e);return;}
+    }
     if(!['hls','blob'].includes(initial.kind)){download(video,e,manual);return;}
     openQualityEntry=e;
     const valid=()=>openQualityEntry===e&&enabled&&siteAllowed()&&activeVideo(video)&&
@@ -1533,12 +1544,9 @@
     placeQualityMenu(e,p,size);
     if(!valid()){if(openQualityEntry===e)closeQualityMenu();return;}
     if(initial.kind==='blob'){
-      qualityNotice(e,'目前影片的下載選項');
-      qualityRow(e,'嘗試下載本機 MP4','僅限一般 Blob 檔案',()=>download(video,e,manual));
-      qualityRow(e,'手動確認 HLS 來源','文件候選清單尚未確認屬於此影片',()=>{
-        const selected=askManifest(video,page);
-        if(selected)void openQualityMenu(e,selected);
-      });
+      qualityNotice(e,'選擇影片來源');
+      for(const candidate of candidates)qualityRow(e,candidate.display,'HLS',()=>openQualityMenu(e,manifestChoice(video,page,candidate)));
+      qualityRow(e,'下載本機 MP4','一般 Blob 檔案',()=>download(video,e));
       return;
     }
     qualityNotice(e,'正在讀取此影片的畫質…');
@@ -1547,8 +1555,13 @@
       const r=await hlsRead(initial.url,HLS_LIST_LIMIT,valid,true,controller.signal);
       if(!valid()||controller.signal.aborted)return;
       const plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,true);
+      if(plan.kind==='media'){download(video,e,manual);return;}
+      const options=inlineChoices(plan);
+      if(options.length===1&&!options[0].disabled){
+        download(video,e,manual,false,false,{variant:options[0].variant});return;
+      }
       qualityNotice(e,'選擇此影片的下載畫質');
-      for(const option of inlineChoices(plan))
+      for(const option of options)
         qualityRow(e,option.label,option.detail,()=>download(video,e,manual,false,false,{variant:option.variant}),option.disabled);
       // No file size or duration estimate for a variant that has not been read.
       qualityRow(e,'大型檔案模式','僅支援 fMP4 HLS',()=>download(video,e,manual,true));
@@ -1615,15 +1628,13 @@
     return [document,...frameContexts.keys()].some(doc=>!!(doc.fullscreenElement||doc.webkitFullscreenElement))||
       [...entries.keys()].some(v=>v.webkitDisplayingFullscreen===true);
   }
-  // A diagnostic-only fallback, never a download or source-selection action.
-  // It appears on enabled pages with no visible per-video controls, even if
-  // the player is inaccessible. No new request, polling or permissions.
+  // Show a standalone control only when a download candidate exists.
   let fallbackHost=null,fallbackButton=null,standaloneJob=null;
   function shouldShowFallback(enabled,fullscreen,shown){return enabled&&!fullscreen&&shown===0;}
   // Do not infer attribution or bypass a hidden/protected player.
   function standaloneEligible(){
     // A sibling frame cannot invalidate a manifest observed in this document.
-    return enabled&&ownedDiscoveryAllowed()&&allVideos().length===0;
+    return enabled&&siteAllowed()&&allVideos().length===0;
   }
   function standaloneCandidates(){
     if(!standaloneEligible())return [];
@@ -1633,14 +1644,16 @@
   async function downloadStandalone(){
     if(standaloneJob){standaloneJob.controller.abort();return;}
     const page=location.href,candidates=standaloneCandidates();
-    if(!candidates.length)return alert(pageDiagnostic());
-    const choices=candidates.map((item,i)=>(i+1)+'. '+item.display).join('\n');
-    const choice=prompt('自有／公開授權未加密 HLS（無關聯 Video 元素）。請選擇你有權下載的來源；不會使用登入憑證或跨來源存取。\n'+choices,candidates.length===1?'1':'');
-    if(choice===null)return;
-    const selected=selectManifest(candidates,choice);
-    if(!selected)return alert('無效的清單編號');
-    if(!confirm('確認此來源為你自行管理或明確授權、可公開讀取的未加密影音？'))return;
-    if(page!==location.href||!standaloneEligible()||!standaloneCandidates().some(x=>x.url===selected.url))return alert('來源或授權已變更');
+    if(!candidates.length)return;
+    let selected=candidates[0];
+    if(candidates.length>1){
+      const choices=candidates.map((item,i)=>(i+1)+'. '+item.display).join('\n');
+      const choice=prompt('選擇影片來源\n'+choices);
+      if(choice===null)return;
+      selected=selectManifest(candidates,choice);
+      if(!selected)return alert('無效的清單編號');
+    }
+    if(page!==location.href||!standaloneEligible()||!standaloneCandidates().some(x=>x.url===selected.url))return alert('影片來源已變更');
     const controller=new AbortController(),job={controller,page,progress:'…'};
     standaloneJob=job;
     const valid=()=>standaloneJob===job&&!controller.signal.aborted&&location.href===page&&standaloneEligible();
@@ -1658,24 +1671,22 @@
       }
       if(!valid())hlsFail('下載已取消');
       await saveMedia(result,title,snapshot,exportSettings(),valid,()=>progress('…'));
-      alert(result.ext==='mp4'?'MP4 已交付瀏覽器儲存':'原始 TS 已交付瀏覽器儲存');
     }catch(e){if(!controller.signal.aborted)alert(e instanceof HLSError?e.message:'獨立 HLS 下載失敗');}
     finally{if(standaloneJob===job)standaloneJob=null;scheduleLayout();}
   }
   function removeFallback(){fallbackHost?.remove();fallbackHost=null;fallbackButton=null;}
-  function updateFallback(){
-    if(!fallbackButton||!fallbackHost)return;
-    const candidates=standaloneCandidates(),job=standaloneJob;
-    const setup=!job&&!candidates.length&&playerSetupOrigins().length>0;
-    fallbackHost.dataset.pvdMode=job?'busy':candidates.length?'manifest':setup?'frame-setup':'diagnostic';
-    fallbackButton.textContent=job?job.progress:candidates.length?'↓':setup?'⚙':'i';
-    const title=job?'點擊取消獨立 HLS 下載':candidates.length?'選擇自有／公開授權 HLS 下載（'+candidates.length+'）':setup?'設定嵌入式播放器下載':'影片偵測診斷（未顯示下載按鈕）';
+  function updateFallback(count){
+    const job=standaloneJob;
+    fallbackHost.dataset.pvdMode=job?'busy':'manifest';
+    fallbackButton.textContent=job?job.progress:'↓';
+    const title=job?'點擊取消下載':count>1?'選擇影片來源':'下載影片';
     fallbackButton.title=title;fallbackButton.setAttribute('aria-label',title);
   }
   function syncFallback(fullscreen,shown){
     if(standaloneJob&&!standaloneEligible())standaloneJob.controller.abort();
-    if(!shouldShowFallback(enabled,fullscreen,shown)){removeFallback();return;}
-    if(fallbackHost?.isConnected){updateFallback();return;}
+    const count=shouldShowFallback(enabled,fullscreen,shown)?standaloneCandidates().length:0;
+    if(!count&&(!standaloneJob||standaloneJob.controller.signal.aborted||fullscreen)){removeFallback();return;}
+    if(fallbackHost?.isConnected){updateFallback(count);return;}
     const host=document.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',right:'12px',bottom:'12px',width:'36px',height:'36px',zIndex:'2147482999'});
     const shadow=host.attachShadow({mode:'closed'}),style=document.createElement('style'),button=document.createElement('button');
@@ -1685,14 +1696,9 @@
     button.addEventListener('click',event=>{
       event.preventDefault();event.stopPropagation();
       if(!enabled||!siteAllowed()||isFullscreen())return;
-      if(standaloneJob||standaloneCandidates().length)void downloadStandalone();
-      else{
-        const targets=playerSetupOrigins();
-        if(targets.length)configureFrameApproval(targets);
-        else alert(pageDiagnostic());
-      }
+      void downloadStandalone();
     });
-    shadow.append(style,button);document.documentElement.appendChild(host);fallbackHost=host;fallbackButton=button;updateFallback();
+    shadow.append(style,button);document.documentElement.appendChild(host);fallbackHost=host;fallbackButton=button;updateFallback(count);
   }
   function onFullscreenChange(){
     // Hide synchronously on entry, before the next animation frame.
@@ -1824,79 +1830,13 @@
     for(const v of entries.keys())remove(v);
   }
   // 09. Tampermonkey menu and local settings
-  // Store only exact, user-approved origin pairs, never player paths or tokens.
-  function declaredFrameOrigins(info,predicate=()=>true){
-    const origins=new Set();
-    for(const doc of info.docs)for(const element of doc.querySelectorAll('iframe[src]')){
-      if(!predicate(element))continue;
-      try{
-        const target=exactOrigin(new URL(element.getAttribute('src'),doc.baseURI).origin);
-        if(target&&target!==origin)origins.add(target);
-      }catch(_){}
-      if(origins.size===20)return [...origins];
-    }
-    return [...origins];
-  }
-  function playerSetupOrigins(){
-    if(!topDocument)return [];
-    const approved=approvedFrames(GM_getValue(FRAME_KEY,[]));
-    const observed=approvedFrames(GM_getValue(OWNED_KEY,[]));
-    const includesTarget=(pairs,target)=>pairs.some(([top,player])=>top===origin&&player===target);
-    return declaredFrameOrigins(discoverDocuments(document,origin),element=>{
-      if(element.hasAttribute('sandbox')&&(!element.sandbox.contains('allow-scripts')||!element.sandbox.contains('allow-same-origin')))return false;
-      const rect=element.getBoundingClientRect();
-      return rect.width>=80&&rect.height>=60&&element.checkVisibility?.()!==false;
-    }).filter(target=>!includesTarget(approved,target)||!includesTarget(observed,target));
-  }
-  function configureFrameApproval(visibleTargets=null){
-    if(!siteAllowed())return alert('請先啟用目前網站');
-    const pairs=approvedFrames(GM_getValue(FRAME_KEY,[]));
-    const approved=pairs.filter(x=>x[0]===origin).map(x=>x[1]);
-    const declared=visibleTargets||declaredFrameOrigins(discoverDocuments(document,origin));
-    const hint=visibleTargets?'選擇頁面中的播放器來源。設定也會啟用該播放器的 HLS 內容偵測。':'已授權來源再次輸入可撤銷。';
-    const raw=prompt('僅授權你自行管理或有下載權限的播放器來源。\n'+hint+'\n輸入完整 HTTP(S) origin（不可含路徑）。\n目前已授權：'+(approved.join('\n')||'無')+'\n頁面宣告的 iframe 來源：\n'+(declared.join('\n')||'無'),visibleTargets?.length===1?visibleTargets[0]:'');
-    if(raw===null)return;
-    const target=exactOrigin(raw.trim());
-    if(!target||target===origin)return alert('請輸入不同於目前網站的完整 origin，例如 https://player.example.invalid');
-    if(visibleTargets&&!visibleTargets.includes(target))return alert('請選擇畫面列出的播放器來源');
-    const revoke=!visibleTargets&&approved.includes(target);
-    const detection=visibleTargets?'\n允許辨識此播放器已讀取的 HLS 回應內容。':'';
-    if(!confirm((revoke?'撤銷':'授權')+'此播放器來源？\n'+target+(revoke?'':'\n請確認你有權存取及下載此來源的影音。'+detection)))return;
-    const next=pairs.filter(x=>!(x[0]===origin&&x[1]===target));
-    if(!revoke)next.push([origin,target]);
-    if(visibleTargets){
-      // Apply the HLS preference before enabling the frame so its first
-      // reconciliation can install observation and discovery together.
-      const owned=approvedFrames(GM_getValue(OWNED_KEY,[])).filter(([top,player])=>top!==origin||player!==target);
-      GM_setValue(OWNED_KEY,[...owned,[origin,target]]);
-    }
-    GM_setValue(FRAME_KEY,next);
-    alert((revoke?'已撤銷':'已授權')+'。請重新整理頁面使播放器重新初始化。');
-  }
-  function configureOwnedDiscovery(){
-    if(!siteAllowed())return alert('請先啟用目前網站');
-    const candidates=[origin,...approvedFrames(GM_getValue(FRAME_KEY,[])).filter(x=>x[0]===origin).map(x=>x[1])];
-    const raw=prompt('自有／公開授權 HLS 內容偵測：選擇你自行管理或明確授權的播放器來源。再次設定可停用。\n'+candidates.join('\n'),origin);
-    if(raw===null)return;
-    const target=exactOrigin(raw.trim());
-    if(!target||!candidates.includes(target))return alert('請選擇已授權的完整 origin');
-    const pairs=approvedFrames(GM_getValue(OWNED_KEY,[])),exists=pairs.some(x=>x[0]===origin&&x[1]===target);
-    if(!confirm((exists?'停用':'啟用')+'內容偵測：'+target+(exists?'':'\n僅用於你有權下載的未加密影音，並允許檢查播放器已讀取的 HLS 文字。')))return;
-    const next=pairs.filter(x=>!(x[0]===origin&&x[1]===target));
-    if(!exists)next.push([origin,target]);
-    GM_setValue(OWNED_KEY,next);
-    reconcile();
-    alert('已'+(exists?'停用':'啟用')+'；請重新整理頁面。');
-  }
   function current(){return chooseVideo(allVideos(),innerWidth,innerHeight);}
   if(topDocument){
   GM_registerMenuCommand('啟用／停用目前網站',()=>{
-    const set=new Set(enabledOrigins());
-    if(set.has(origin)){set.delete(origin);GM_setValue(KEY,[...set]);stop();}
-    else{set.add(origin);GM_setValue(KEY,[...set]);reconcile();}
+    const set=new Set(disabledOrigins());
+    if(set.has(origin))set.delete(origin);else set.add(origin);
+    GM_setValue(KEY,[...set]);reconcile();
   });
-  GM_registerMenuCommand('管理已授權的獨立播放器來源',()=>configureFrameApproval());
-  GM_registerMenuCommand('管理自有／公開授權 HLS 內容偵測',configureOwnedDiscovery);
   GM_registerMenuCommand('切換額外來源 JSON（預設關閉）',()=>{
     const next=!exportSettings().json;GM_setValue(INFO_KEY,next);
     alert('額外來源 JSON：'+(next?'開啟':'關閉')+'。無法內嵌來源時仍會產生 JSON。');
@@ -2006,8 +1946,6 @@
     document.addEventListener('DOMContentLoaded',reconcile,{once:true});
     if(typeof GM_addValueChangeListener==='function'){
       GM_addValueChangeListener(KEY,reconcile);
-      GM_addValueChangeListener(FRAME_KEY,reconcile);
-      GM_addValueChangeListener(OWNED_KEY,reconcile);
     }
     window.addEventListener('pagehide',()=>{if(enabled)stop();else{stopOwnedObserver();stopDiscovery(document);}});
     window.addEventListener('pageshow',reconcile);

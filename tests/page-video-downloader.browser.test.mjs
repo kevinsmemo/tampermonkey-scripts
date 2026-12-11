@@ -22,21 +22,27 @@ async function listen(handler){
   return {server,origin:'http://127.0.0.1:'+server.address().port};
 }
 const html=(res,body)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(body);};
-function apiStub(top,approved,owned=[]){
-  return '<script>let approvals='+JSON.stringify(approved)+';const listeners=new Map();'+
-    'let owned='+JSON.stringify(owned)+';window.unsafeWindow=window;window.GM_getValue=(k,d)=>k==="pvd-enabled-origins-v1"?'+JSON.stringify([top])+':k==="pvd-approved-frames-v1"?approvals:k==="pvd-owned-discovery-v1"?owned:d;'+
-    'window.GM_setValue=()=>{};window.GM_registerMenuCommand=()=>{};window.GM_download=()=>{throw Error("Unexpected download")};'+
+function apiStub(top){
+  return '<script>const values=new Map(),listeners=new Map(),key="pvd-disabled-origins-v1";'+
+    'window.unsafeWindow=window;window.GM_getValue=(k,d)=>values.has(k)?values.get(k):d;'+
+    'window.GM_setValue=(k,v)=>{const old=values.get(k);values.set(k,v);listeners.get(k)?.(k,old,v,true)};'+
+    'window.GM_registerMenuCommand=()=>{};window.GM_download=()=>{throw Error("Unexpected GM download")};'+
     'window.GM_addValueChangeListener=(k,f)=>{listeners.set(k,f);return listeners.size};'+
-    'window.revokeOwnedForTest=()=>{owned=[];listeners.get("pvd-owned-discovery-v1")?.()};window.revokeForTest=()=>{approvals=[];listeners.get("pvd-approved-frames-v1")?.()};</script>';
+    'window.disableSiteForTest=()=>window.GM_setValue(key,['+JSON.stringify(top)+']);'+
+    'window.originalText=Response.prototype.text;window.downloads=[];window.prompts=[];window.confirmations=[];window.alerts=[];'+
+    'window.alert=msg=>window.alerts.push(String(msg));window.prompt=msg=>{window.prompts.push(String(msg));return "1"};'+
+    'window.confirm=msg=>{window.confirmations.push(String(msg));return false};'+
+    'const clickAnchor=HTMLAnchorElement.prototype.click;HTMLAnchorElement.prototype.click=function(){'+
+    'if(this.download&&this.href.startsWith("blob:"))window.downloads.push(this.download);else clickAnchor.call(this)};</script>';
 }
 const probe='<script>function controls(){return [...document.querySelectorAll("[data-pvd-control]")].filter(x=>!x.hidden&&x.style.transform.startsWith("translate3d(")).length}'+
-  'window.addEventListener("message",e=>{if(e.source!==parent)return;if(e.data==="revoke")window.revokeForTest();if(e.data==="inspect"||e.data==="revoke")parent.postMessage({testFixture:true,controls:controls()}, "*")});</script>';
-function child(res,top,approved,playlist){
+  'window.addEventListener("message",e=>{if(e.source!==parent)return;if(e.data==="disable")window.disableSiteForTest();if(e.data==="inspect"||e.data==="disable")'+
+  'parent.postMessage({testFixture:true,controls:controls(),restored:Response.prototype.text===originalText,downloads,prompts,confirmations,alerts},"*")});</script>';
+function child(res,top,playlist){
   const cors=playlist?
-    '<script>window.prompt=message=>{parent.postMessage({fixturePrompt:message},"*");return null};'+
-    'document.querySelector("video").src=URL.createObjectURL(new MediaSource());'+
+    '<script>document.querySelector("video").src=URL.createObjectURL(new MediaSource());'+
     'fetch('+JSON.stringify(playlist)+').then(response=>response.text()).then(text=>parent.postMessage({fixtureBody:text},"*"));</script>':'';
-  html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top,approved,playlist?approved:[])+
+  html(res,'<!doctype html><meta charset="utf-8"><title>Embedded fixture</title>'+apiStub(top)+
     '<script src="/pvd.js"></script><style>body{margin:0}video{display:block;width:280px;height:160px;background:#555}</style><body><video></video>'+probe+cors);
 }
 function sendJS(res){
@@ -60,54 +66,51 @@ function findNode(node,predicate){
     if(match)return match;
   }
 }
-test('Chromium: frame authorization, revocation and missing download button reproduction', {timeout:90000,skip:!chrome&&process.env.PVD_REQUIRE_BROWSER!=='1'}, async()=>{
+test('Chromium: automatic frame and HLS discovery, download and site opt-out', {timeout:90000,skip:!chrome&&process.env.PVD_REQUIRE_BROWSER!=='1'}, async()=>{
   assert.ok(chrome,'Chromium/Chrome is required');
-  let top,player,denied,proc,socket;
+  let top,player,proc,socket,send;
+  const requests=new Map();
   const profile=mkdtempSync(join(tmpdir(),'pvd-chromium-'));
   try{
     player=await listen((req,res)=>{
       if(req.url==='/pvd.js')return sendJS(res);
-      return child(res,top.origin,[[top.origin,player.origin]],req.url==='/cors-child'?top.origin+'/cross-manifest?format=hls-fixture':null);
+      return child(res,top.origin,req.url==='/cors-child'?top.origin+'/cross-manifest?format=hls-fixture':null);
     });
-    denied=await listen((req,res)=>req.url==='/pvd.js'?sendJS(res):child(res,top.origin,[[top.origin,player.origin]]));
     top=await listen((req,res)=>{
+      requests.set(req.url,(requests.get(req.url)||0)+1);
       if(req.url==='/pvd.js')return sendJS(res);
-      if(req.url==='/same')return child(res,top.origin,[[top.origin,player.origin]]);
-      if(req.url==='/setup'){
-        return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin,[])+
-          '<script>window.setupWrites={};window.GM_setValue=(key,value)=>{window.setupWrites[key]=value};'+
-          'window.alert=()=>{};window.confirm=()=>window.acceptSetup===true;'+
-          'window.prompt=(message,initial)=>{window.lastPrompt={message,initial};return initial};</script>'+
-          '<script src="/pvd.js"></script><body>'+
-          '<iframe src="'+denied.origin+'/child" width="320" height="180"></iframe>');
-      }
+      if(req.url==='/same')return child(res,top.origin);
       if(req.url==='/cors'){
-        return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin,[[top.origin,player.origin]])+
+        return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin)+
           '<script>window.addEventListener("message",event=>{if(event.origin!=='+JSON.stringify(player.origin)+')return;'+
-          'if(event.data?.fixturePrompt)window.corsPrompt=event.data.fixturePrompt;if(event.data?.fixtureBody)window.corsBody=event.data.fixtureBody});</script>'+
-          '<script src="/pvd.js"></script><body><iframe src="'+player.origin+'/cors-child" width="320" height="180"></iframe>');
+          'if(event.data?.testFixture)window.playerReport=event.data;if(event.data?.fixtureBody)window.corsBody=event.data.fixtureBody});</script>'+
+          '<script src="/pvd.js"></script><body><iframe id="player" src="'+player.origin+'/cors-child" width="320" height="180"></iframe>');
       }
-      if(req.url==='/repro'||req.url==='/fixed'){
-        // No video element: a real successful page fetch without a player.
-        return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin,[],req.url==='/fixed'?[[top.origin,top.origin]]:[])+
-          '<script>window.alert=msg=>{window.lastDiagnostic=String(msg)};window.prompt=msg=>{window.lastPrompt=String(msg);return null};window.originalText=Response.prototype.text;</script>'+
-          '<script src="/pvd.js"></script><body><main>Owned fixture without HTML5 video</main>'+
-          (req.url==='/fixed'?'<iframe title="Unrelated frame" src="about:blank"></iframe>':'')+
-          '<script>window.fixtureReady=(async()=>{const names=["/fixture.m3u8","/opaque-manifest"];window.fetchedBodies=await Promise.all(names.map(async name=>{const r=await fetch(name);if(!r.ok)throw Error("fixture");return r.text()}));return true})();</script>');
+      if(req.url==='/single'||req.url==='/multiple'){
+        const names=req.url==='/single'?['/opaque-manifest']:['/fixture.m3u8','/opaque-manifest'];
+        return html(res,'<!doctype html><meta charset="utf-8"><title>Standalone fixture</title>'+apiStub(top.origin)+
+          '<script src="/pvd.js"></script><body><iframe title="Unrelated frame" src="about:blank"></iframe>'+
+          '<script>Promise.all('+JSON.stringify(names)+'.map(async name=>{const r=await fetch(name);if(!r.ok)throw Error("fixture");return r.text()})).then(bodies=>window.fetchedBodies=bodies);</script>');
       }
       if(req.url==='/fixture.m3u8'||req.url==='/opaque-manifest'||req.url==='/cross-manifest?format=hls-fixture'){
         const headers={'content-type':req.url==='/fixture.m3u8'?'application/vnd.apple.mpegurl':'text/plain','cache-control':'no-store'};
         if(req.url.startsWith('/cross-manifest'))headers['access-control-allow-origin']=player.origin;
         res.writeHead(200,headers);
-        return res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nowned-segment.ts\n#EXT-X-ENDLIST\n');
+        return res.end('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\nfixture.m4s\n#EXT-X-ENDLIST\n');
       }
-      const approved=[[top.origin,player.origin]];
-      html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin,approved)+
+      if(req.url==='/init.mp4'||req.url==='/fixture.m4s'){
+        const types=req.url==='/init.mp4'?['ftyp','moov']:['moof','mdat'];
+        // Minimal unencrypted boxes for validating download and export wiring.
+        const boxes=Buffer.alloc(types.length*8);
+        types.forEach((type,index)=>{boxes.writeUInt32BE(8,index*8);boxes.write(type,index*8+4);});
+        res.writeHead(200,{'content-type':'video/mp4','cache-control':'no-store','access-control-allow-origin':player.origin});
+        return res.end(boxes);
+      }
+      html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin)+
         '<script src="/pvd.js"></script><style>iframe{display:block;width:320px;height:180px;border:0;margin:2px}</style><body>'+
-        '<iframe id="same" src="/same"></iframe><iframe id="allowed" src="'+player.origin+'/child"></iframe>'+
-        '<iframe id="denied" src="'+denied.origin+'/child"></iframe>'+
+        '<iframe id="same" src="/same"></iframe><iframe id="embedded" src="'+player.origin+'/child"></iframe>'+
         '<iframe id="opaque" sandbox="allow-scripts" src="'+player.origin+'/child"></iframe>'+
-        '<script>window.reports={};window.addEventListener("message",e=>{if(!e.data?.testFixture)return;for(const id of ["same","allowed","denied","opaque"]){const f=document.getElementById(id);if(e.source===f.contentWindow)reports[id]=e.data.controls}});'+
+        '<script>window.reports={};window.addEventListener("message",e=>{if(!e.data?.testFixture)return;for(const id of ["same","embedded","opaque"]){const f=document.getElementById(id);if(e.source===f.contentWindow)reports[id]=e.data}});'+
         'window.inspectFrames=()=>{for(const f of document.querySelectorAll("iframe"))f.contentWindow.postMessage("inspect","*");return reports};</script>');
     });
     proc=spawn(chrome,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--no-default-browser-check','--window-size=1000,1000','--remote-debugging-port=0','--user-data-dir='+profile,top.origin+'/'],{stdio:'ignore'});
@@ -116,7 +119,7 @@ test('Chromium: frame authorization, revocation and missing download button repr
     const target=await until(async()=>{const tabs=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();return tabs.find(t=>t.type==='page'&&t.url.startsWith(top.origin));},'fixture tab');
     socket=new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve,reject)=>{socket.addEventListener('open',resolve,{once:true});socket.addEventListener('error',reject,{once:true});});
-    const send=cdp(socket);
+    send=cdp(socket);
     const evaluate=async expression=>{const v=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(v.exceptionDetails)throw Error(v.exceptionDetails.text);return v.result.value;};
     async function clickAt({x,y}){
       await send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
@@ -129,68 +132,66 @@ test('Chromium: frame authorization, revocation and missing download button repr
       await clickAt({x:(quad[0]+quad[4])/2,y:(quad[1]+quad[5])/2});
     }
     const report=await until(async()=>{
-      const data=await evaluate('window.inspectFrames?.()');
-      return data&&data.same===1&&data.allowed===1&&data.denied===0&&data.opaque===0?data:false;
-    },'one control per allowed document and none in denied/opaque documents');
-    assert.deepEqual(report,{same:1,allowed:1,denied:0,opaque:0});
-    assert.equal(await evaluate('(()=>{try{return !!document.getElementById("allowed").contentDocument?.body}catch{return false}})()'),false,'parent cannot read cross-origin DOM');
-    await evaluate('delete reports.allowed;document.getElementById("allowed").contentWindow.postMessage("revoke","*")');
-    await until(async()=>{const data=await evaluate('window.inspectFrames()');return data.allowed===0&&data.same===1;},'revocation removes independent control without touching same-origin control');
+      const value=await evaluate('window.inspectFrames?.()');
+      return value?.same?.controls===1&&value.embedded?.controls===1&&value.opaque?.controls===0?value:false;
+    },'same-origin and ordinary embedded players each get a control by default');
+    assert.equal(report.embedded.restored,false,'ordinary frame observes HLS by default');
+    assert.equal(report.opaque.restored,true,'opaque frame keeps the native API');
+    assert.equal(await evaluate('document.getElementById("embedded").contentDocument'),null,'parent cannot read cross-origin DOM');
+    assert.equal(await evaluate('Response.prototype.text===window.originalText'),false,'site observes HLS by default');
 
-    // Reproduce the missing download button independently of iframe approval.
-    await send('Page.navigate',{url:top.origin+'/repro'});
-    await until(async()=>await evaluate('location.pathname==="/repro"&&window.fetchedBodies?.length===2'),'both owned playlists fetched');
-    const resources=await until(async()=>{
-      const items=await evaluate('performance.getEntriesByType("resource").filter(x=>/fixture\\.m3u8$|opaque-manifest$/.test(x.name)).map(x=>({path:new URL(x.name).pathname,mime:x.contentType||"",status:x.responseStatus}))');
-      return items?.length===2?items:false;
-    },'both resource timing entries present');
-    assert.ok((await evaluate('window.fetchedBodies')).every(x=>x.startsWith('#EXTM3U')));
-    const point=await until(async()=>await evaluate('(()=>{const controls=[...document.querySelectorAll("[data-pvd-control]")].filter(x=>!x.hidden);if(controls.length!==1)return null;const h=controls[0];if(h.style.transform.startsWith("translate3d("))return null;const r=h.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()'),'only fallback diagnostic button present');
-    assert.equal(await evaluate('document.querySelectorAll("video").length'),0);
-    await clickAt(point);
-    const diagnostic=await until(async()=>await evaluate('window.lastDiagnostic'),'click fallback and collect diagnostic');
-    assert.match(diagnostic,/可讀取影片：0；顯示按鈕：0/);
-    assert.match(diagnostic,/文件候選 HLS：1；DASH：0/);
-    console.log('REPRO: both playlist bodies start with #EXTM3U, yet only one is detected and no download control is shown.');
-    console.log('REPRO_RESOURCE_METADATA: '+JSON.stringify(resources));
-    console.log('REPRO_DIAGNOSTIC: '+diagnostic.replace(/\n/g,' | '));
-    assert.equal(await evaluate('Response.prototype.text===window.originalText'),true,'default does not patch the page');
-    await send('Page.navigate',{url:top.origin+'/fixed'});
-    await until(async()=>await evaluate('location.pathname==="/fixed"&&window.fetchedBodies?.length===2'),'authorized page fetches both manifests');
+    await evaluate('window.disableSiteForTest();window.reports={};for(const frame of document.querySelectorAll("iframe"))frame.contentWindow.postMessage("disable","*")');
+    await until(async()=>{
+      const value=await evaluate('window.inspectFrames()');
+      return value.same?.controls===0&&value.embedded?.controls===0&&value.embedded.restored===true;
+    },'site opt-out removes both player controls and restores the frame API');
+    assert.equal(await evaluate('Response.prototype.text===window.originalText'),true,'site opt-out restores the top document API');
+    assert.equal(await evaluate('document.querySelectorAll("[data-pvd-control]").length'),0,'site opt-out removes the fallback control');
+
+    const isManifestControl=node=>node.attributes?.includes('data-pvd-mode')&&node.attributes.includes('manifest');
+    await send('Page.navigate',{url:top.origin+'/single'});
+    await until(async()=>await evaluate('location.pathname==="/single"&&window.fetchedBodies?.[0].startsWith("#EXTM3U")'),'standalone page reads an extensionless playlist');
     assert.equal(await evaluate('document.querySelectorAll("iframe").length'),1);
-    const fixedPoint=await until(async()=>await evaluate('(()=>{const h=document.querySelector("[data-pvd-mode=manifest]");if(!h)return null;const r=h.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()'),'standalone HLS control appears despite unrelated iframe');
-    await clickAt(fixedPoint);
-    const choices=await until(async()=>await evaluate('window.lastPrompt'),'standalone selection opens');
-    assert.match(choices,/\/fixture\.m3u8/);
-    assert.match(choices,/\/opaque-manifest/);
-    assert.equal(await evaluate('Response.prototype.text===window.originalText'),false);
-    await evaluate('window.revokeOwnedForTest()');
-    await until(async()=>await evaluate('!!document.querySelector("[data-pvd-mode=diagnostic]")&&Response.prototype.text===window.originalText'),'opt-out restores diagnostic and original API');
-    console.log('FIX: both owned playlists recognized; independent download selection visible; opt-out restored native API.');
-    await send('Page.navigate',{url:top.origin+'/setup'});
-    await until(async()=>await evaluate('location.pathname==="/setup"&&document.querySelector("iframe")?.getBoundingClientRect().width>0'),'unapproved player is visible');
-    const setupPoint=await until(async()=>await evaluate('(()=>{const h=document.querySelector("[data-pvd-mode=frame-setup]");if(!h)return null;const r=h.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()'),'unapproved visible player offers setup');
-    await clickAt(setupPoint);
-    const setupPrompt=await until(async()=>await evaluate('window.lastPrompt'),'setup opens authorization prompt');
-    assert.ok(setupPrompt.message.includes(denied.origin));
-    assert.equal(setupPrompt.initial,denied.origin,'single visible origin is preselected');
-    assert.deepEqual(await evaluate('window.setupWrites'),{},'cancelled confirmation leaves preferences untouched');
-    await evaluate('window.acceptSetup=true');
-    await clickAt(setupPoint);
-    assert.deepEqual(await evaluate('window.setupWrites'),{
-      'pvd-owned-discovery-v1':[[top.origin,denied.origin]],
-      'pvd-approved-frames-v1':[[top.origin,denied.origin]],
-    });
+    assert.equal(await evaluate('document.querySelectorAll("video").length'),0);
+    await clickNode(isManifestControl,'standalone HLS control appears despite unrelated iframe');
+    await until(async()=>await evaluate('window.downloads?.some(name=>name.endsWith(".mp4"))'),'one click submits standalone MP4');
+    assert.deepEqual(await evaluate('({prompts,confirmations})'),{prompts:[],confirmations:[]});
+
+    await send('Page.navigate',{url:top.origin+'/multiple'});
+    await until(async()=>await evaluate('location.pathname==="/multiple"&&window.fetchedBodies?.length===2'),'standalone page reads two playlists');
+    await clickNode(isManifestControl,'download control for several standalone HLS candidates');
+    await until(async()=>await evaluate('window.downloads?.some(name=>name.endsWith(".mp4"))'),'choosing a manifest submits an MP4');
+    const selection=await evaluate('({prompts,confirmations})');
+    assert.equal(selection.prompts.length,1);
+    assert.match(selection.prompts[0],/\/fixture\.m3u8/);
+    assert.match(selection.prompts[0],/\/opaque-manifest/);
+    assert.deepEqual(selection.confirmations,[]);
+
     await send('Page.navigate',{url:top.origin+'/cors'});
-    await until(async()=>await evaluate('window.corsBody?.startsWith("#EXTM3U")'),'approved player reads cross-origin text playlist');
-    await clickNode(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger'),'video download control in the player');
-    await clickNode(node=>node.nodeName==='BUTTON'&&findNode(node,item=>item.nodeValue==='手動確認 HLS 來源'),'HLS candidate menu action');
-    const corsPrompt=await until(async()=>await evaluate('window.corsPrompt'),'CORS playlist appears among player candidates');
-    assert.ok(corsPrompt.includes(top.origin+'/cross-manifest'));
-    assert.doesNotMatch(corsPrompt,/\?format=|hls-fixture/);
+    await until(async()=>await evaluate('window.corsBody?.startsWith("#EXTM3U")'),'embedded player reads its cross-origin text playlist');
+    assert.equal(requests.get('/cross-manifest?format=hls-fixture'),1,'discovery does not probe the observed URL');
+    const before=requests.get('/fixture.m4s')||0;
+    await clickNode(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger'),'download control in ordinary embedded player');
+    const exported=await until(async()=>{
+      const value=await evaluate('document.getElementById("player").contentWindow.postMessage("inspect","*");window.playerReport');
+      return value?.downloads.some(name=>name.endsWith('.mp4'))?value:false;
+    },'one click submits the cross-origin MP4');
+    assert.equal(requests.get('/fixture.m4s'),before+1);
+    assert.deepEqual(exported.prompts,[]);
+    assert.deepEqual(exported.confirmations,[]);
   }finally{
-    socket?.close();if(proc){proc.kill('SIGTERM');await Promise.race([new Promise(resolve=>proc.once('exit',resolve)),sleep(1500)]);if(proc.exitCode===null)proc.kill('SIGKILL');}
-    for(const item of [top,player,denied])if(item)await new Promise(resolve=>item.server.close(resolve));
-    rmSync(profile,{recursive:true,force:true,maxRetries:3,retryDelay:200});
+    if(proc&&proc.exitCode===null&&proc.signalCode===null){
+      const exited=new Promise(resolve=>proc.once('exit',resolve));
+      // Graceful shutdown releases child-process profile locks on Windows.
+      if(send)void send('Browser.close').catch(()=>{});
+      await Promise.race([exited,sleep(1500)]);
+      if(proc.exitCode===null&&proc.signalCode===null){
+        proc.kill('SIGKILL');
+        await Promise.race([exited,sleep(1500)]);
+      }
+    }
+    socket?.close();
+    for(const item of [top,player])if(item)await new Promise(resolve=>item.server.close(resolve));
+    rmSync(profile,{recursive:true,force:true,maxRetries:6,retryDelay:200});
   }
 });
