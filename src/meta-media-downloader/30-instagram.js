@@ -30,8 +30,6 @@
       '.'+CLASS+'-media-overlay button,.'+CLASS+'-video-portal button{width:28px;height:28px;min-width:28px;padding:3px}',
       '.'+CLASS+'-media-overlay svg,.'+CLASS+'-video-portal svg{width:22px;height:22px}',
       '.'+CLASS+'-video-portal{background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none;gap:8px}',
-      '.'+CLASS+'-expanded-side{position:fixed!important;left:0;right:auto;top:0;z-index:2147483000;pointer-events:auto}',
-      '.'+CLASS+'.mmd-side-vertical{flex-direction:column!important}',
       '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',
       '.mmd-ig-grid-layer{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
       '.'+CLASS+'-grid-portal{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;pointer-events:auto;backdrop-filter:none;-webkit-backdrop-filter:none}',
@@ -1091,32 +1089,6 @@
         video?node.videoHeight:node.naturalHeight,st.objectFit,st.objectPosition);
       return intersection(painted,clip);
     }
-    function igInsetPosition(media,w,h,menu=null){
-      // The right corner remains the preferred location, even for video
-      // overlays. If the native menu occupies it, move below that menu.
-      const gx=Math.min(12,Math.max(0,(media.width-w)/2)),gy=Math.min(12,Math.max(0,(media.height-h)/2));
-      const left=media.right-w-gx;
-      let top=media.top+gy;
-      if(menu){
-        const hit=intersection({left:left-4,right:left+w+4,top:top-4,bottom:top+h+4},menu);
-        if(hit.width&&hit.height&&menu.bottom+8+h<=media.bottom)top=menu.bottom+8;
-      }
-      return {left,top};
-    }
-    function expandedIGLayout(node,media,path=location.pathname){
-      // Never apply the expanded-view styling to grid tiles, ordinary
-      // feed posts, or Stories. Reels pages and video dialogs only.
-      const dialog=node.closest('[role="dialog"],[aria-modal="true"]');
-      if(dialog&&node.tagName==='VIDEO')return dialog;
-      const reelPage=/^\/(?:[A-Za-z0-9._]+\/)?(?:reels|reel)(?:\/[A-Za-z0-9_-]+)?\/?$/.test(path);
-      if(!reelPage||media.height<Math.min(180,innerHeight*.35)||
-         media.top>innerHeight/2||media.bottom<innerHeight/2)return null;
-      return node.closest('article')||node.closest('main,[role="main"]')||node.parentElement;
-    }
-    function expandedIGPosition(group,node,media,w,h,menu,root,stack){
-      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      return outsideMediaPosition(media,viewport,w,h,[menu,...viewerObstacles(root,media,CLASS)],stack);
-    }
     function positionMediaOverlay(entry){
       const {scope,host,group}=entry;
       if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
@@ -1135,27 +1107,12 @@
       entry.anchorHidden=!mediaTopVisible(media,clip,viewport);
       if(entry.anchorHidden||media.width<80||media.height<45){group.hidden=true;return;}
       group.hidden=false;
-      const {w,h,stack}=viewerToolbarSizes(group);
+      const {w,h}=viewerToolbarSizes(group);
       if(media.width<w||media.height<h){group.hidden=true;return;}
       const menu=postMoreControl(scope,host)?.getBoundingClientRect();
-      const root=expandedIGLayout(selected.node,media);
-      const outside=root&&expandedIGPosition(group,selected.node,media,w,h,menu,root,stack);
-      group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
-      // Use the same toolbar and action handlers. Move it to body only
-      // while there is external space, so overflow/transform ancestors
-      // cannot clip it. Restore its existing host in ordinary views.
-      if(outside){
-        group.classList.add(CLASS+'-expanded-side');
-        if(group.parentElement!==document.body)document.body.appendChild(group);
-        const left=Math.round(outside.left)+'px',top=Math.round(outside.top)+'px';
-        if(group.style.right!=='auto')group.style.right='auto';
-        if(group.style.left!==left)group.style.left=left;
-        if(group.style.top!==top)group.style.top=top;
-        return;
-      }
-      group.classList.remove(CLASS+'-expanded-side');
-      if(group.parentElement!==host)host.appendChild(group);
-      const pos=igInsetPosition(media,w,h,menu);
+      const pos=mediaInsetPosition(media,clip,w,h,menu);
+      if(!pos){group.hidden=true;return;}
+      // Keep the ordinary Instagram media host; no reparenting on scroll.
       const parent=group.offsetParent||host,box=parent.getBoundingClientRect();
       // Absolute coordinates are relative to the actual containing block,
       // not the article header or the full media wrapper.
@@ -1173,13 +1130,11 @@
       const clip=intersection(intersection(media,clippedRect(video,document.body)),viewport);
       if(!mediaTopVisible(media,clip,viewport)||media.width<80||media.height<45){entry.group.hidden=true;return;}
       entry.group.hidden=false;
-      const {w,h,stack}=viewerToolbarSizes(entry.group);
+      const {w,h}=viewerToolbarSizes(entry.group);
       if(media.width<w||media.height<h){entry.group.hidden=true;return;}
       const menu=localVideoTarget(video).menu?.getBoundingClientRect();
-      const root=expandedIGLayout(video,media);
-      const outside=root&&expandedIGPosition(entry.group,video,media,w,h,menu,root,stack);
-      const pos=outside||igInsetPosition(media,w,h,menu);
-      entry.group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
+      const pos=mediaInsetPosition(media,clip,w,h,menu);
+      if(!pos){entry.group.hidden=true;return;}
       const hit=document.elementFromPoint(clip.left+clip.width/2,clip.top+clip.height/2);
       const dialog=hit?.closest('[role="dialog"],[aria-modal="true"]');
       if(dialog&&!dialog.contains(video)){entry.group.hidden=true;return;}
@@ -1554,6 +1509,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.9 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.10 Instagram loaded');
   }
 
