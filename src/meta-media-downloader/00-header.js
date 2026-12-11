@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.8
+// @version      7.0.9
 // @description  Download photos and videos from Threads and Instagram with isolated site adapters.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -67,7 +67,7 @@
   const MORE_GAP = 8;
   const VIEWER='tm-threads-media-viewer',THUMB='tm-threads-media-thumb';
   const thumbnailEntries=new Map();
-  const THUMB_ANCHOR='tm-threads-thumbnail-anchor';
+  const THUMB_LAYER='mmd-threads-thumb-layer';
   let scrollDiscovery=null;
   const watchedThreadAnchors=new Set(),pendingThreadAnchors=new Set();
   const threadCardCache=new WeakMap(),threadEntriesByCard=new WeakMap();
