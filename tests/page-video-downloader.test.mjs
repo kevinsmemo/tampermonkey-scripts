@@ -951,12 +951,25 @@ test('inline quality uses exact current variant rather than stale ordinal, and r
   assert.deepEqual(calls,[base]);
 });
 test('quality choices estimate size from the known duration and warn near the buffered limit',()=>{
-  const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1048576,RESOLUTION=1280x720\nlow.m3u8';
+  const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=24000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1048576,RESOLUTION=1280x720\nlow.m3u8';
   const plan=p.parseHLS(master,base,true),options=p.inlineChoices(plan,800);
-  assert.match(options[0].detail,/763 MiB，可能超過 512 MiB 上限/);
+  assert.match(options[0].detail,/2289 MiB，可能超過 2 GiB 上限/);
   assert.equal(options[0].disabled,false);
   assert.match(options[1].detail,/約 100 MiB$/);
   assert.ok(p.inlineChoices(plan).every(x=>!x.detail.includes('MiB')));
+});
+test('website HLS over 512 MiB completes as TS, skips the MP4 copy, and still stops at 2 GiB',async()=>{
+  // One shared buffer keeps the test small while every segment counts in full.
+  const size=Math.floor(60*1048576/188)*188,segment=new Uint8Array(size);
+  for(let i=0;i<size;i+=188)segment[i]=0x47;
+  const list=count=>'#EXTM3U\n'+Array.from({length:count},(_,i)=>'#EXTINF:2,\ns'+i+'.ts\n').join('')+'#EXT-X-ENDLIST';
+  const run=count=>p.hlsDownload(base,()=>true,()=>{},async url=>({url,bytes:url===base?enc.encode(list(count)):segment}),new AbortController(),async()=>{});
+  const result=await run(10);
+  assert.equal(result.parts.length,10);
+  let created=false;
+  await assert.rejects(p.remuxTS(result,()=>true,()=>{},{mp4:{Transmuxer:class{constructor(){created=true;}}}}),/size limit/);
+  assert.equal(created,false);
+  await assert.rejects(run(36),/2 GiB.*較低畫質/);
 });
 test('a menu choice reuses its master only for the same source and still validates it',async()=>{
   const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nlow.m3u8';

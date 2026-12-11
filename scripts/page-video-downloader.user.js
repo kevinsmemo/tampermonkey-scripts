@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      3.4.0
+// @version      3.4.1
 // @description  Detect playable video and download unencrypted HLS VOD with lossless MP4 remux.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-disabled-origins-v1', origin=location.origin;
   const topDocument=window.top===window.self;
-  const VERSION='3.4.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='3.4.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   function disabledOrigins(){
@@ -393,7 +393,9 @@
   // 03. HLS playlist parser and transport
   // HLS VOD: bounded, explicit-click, ordinary Fetch/CORS only.
   // No key retrieval, DRM handling, remote services, or playback interception.
-  const HLS_LIMIT=512*1024*1024, HLS_SEGMENTS=4000, HLS_LIST_LIMIT=2*1024*1024;
+  // HLS_LIMIT bounds single files and MP4 remuxing, which needs a second copy
+  // in memory. Website HLS is kept once, so long 1080p videos may use more.
+  const HLS_LIMIT=512*1024*1024, HLS_BUFFER_LIMIT=2*1024*1024*1024, HLS_SEGMENTS=4000, HLS_LIST_LIMIT=2*1024*1024;
   class HLSError extends Error {constructor(message,status=0){super(message);this.status=status;}}
   function hlsFail(message,status=0){throw new HLSError(message,status);}
   function hlsURL(raw,base){
@@ -757,7 +759,7 @@
   function choiceSize(variant,duration){
     if(!variant.bandwidth||!positiveNumber(duration))return '';
     const bytes=variant.bandwidth*duration/8;
-    return ' · 約 '+Math.round(bytes/1048576)+' MiB'+(bytes>HLS_LIMIT?'，可能超過 '+HLS_LIMIT/1048576+' MiB 上限':'');
+    return ' · 約 '+Math.round(bytes/1048576)+' MiB'+(bytes>HLS_BUFFER_LIMIT?'，可能超過 '+HLS_BUFFER_LIMIT/1073741824+' GiB 上限':'');
   }
   function preferredVariant(variants,duration){
     if(!positiveNumber(duration))return variants[0];
@@ -875,7 +877,7 @@
     }
     if(plan?.kind!=='media')hlsFail('HLS：播放清單層級過多');
     if(sink&&!plan.map)hlsFail('磁碟串流：僅支援 fMP4 HLS；TS 請使用一般下載');
-    const limit=sink?8*1024*1024*1024:HLS_LIMIT;
+    const limit=sink?8*1024*1024*1024:HLS_BUFFER_LIMIT;
     const parts=sink?[]:new Array(plan.segments.length+(plan.map?1:0)),missingSegments=[];let used=0,done=0;
     let existingXMP=false;
     if(sink)workers=1; // One validated segment at a time, bounded memory.
@@ -893,7 +895,7 @@
       const reader=reload?(...args)=>read(...args,false,false,true):read;
       const r=await readHLSStage(reader,url,Math.min(64*1024*1024,limit-used),active,stage,false,signal,backoff,pause);
       used+=r.bytes.byteLength;
-      if(used>limit)hlsFail('HLS：超過下載容量上限');
+      if(used>limit)hlsFail('HLS：超過下載容量上限（'+limit/1073741824+' GiB），請改選較低畫質');
       return r.bytes;
     }
     if(plan.map){
@@ -984,6 +986,8 @@
   // On unsupported segment boundaries or track changes, the caller keeps original TS.
   async function remuxTS(result,valid,progress,lib=getMux(),yieldNow=()=>delay(0)){
     if(result.ext!=='ts')return result;
+    // Decide before any work; the caller then saves the original TS.
+    if(result.parts.reduce((sum,part)=>sum+part.byteLength,0)>HLS_LIMIT)throw Error('MP4 size limit');
     const tx=new lib.mp4.Transmuxer({remux:true,keepOriginalTimestamps:false});
     let init=null,emitted=[],failure=null,total=0;
     const output=[];
