@@ -1334,18 +1334,6 @@
       gridLayer=document.createElement('div');gridLayer.className='mmd-ig-grid-layer';
       document.body.appendChild(gridLayer);return gridLayer;
     }
-    function readyGridNode(node){
-      if(!node?.isConnected)return false;
-      if(node.tagName==='IMG')return node.complete===true&&node.naturalWidth>0&&node.naturalHeight>0;
-      if(node.tagName==='VIDEO')return node.readyState>=1&&node.videoWidth>0&&node.videoHeight>0;
-      return false;
-    }
-    function gridCorner(rect,visible,w,h){
-      if(rect.width<w+8||rect.height<h+8)return null;
-      const x=rect.right-w-12,y=rect.top+12;
-      if(x<visible.left||y<visible.top||x+w>visible.right||y+h>visible.bottom)return null;
-      return {left:Math.round(x),top:Math.round(y)};
-    }
     function removeGridEntry(entry){
       entry.group.remove();gridEntries.delete(entry.scope);
       if(bound.get(entry.scope)?.group===entry.group)bound.delete(entry.scope);
@@ -1566,6 +1554,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.8 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.0.9 Instagram loaded');
   }
 
