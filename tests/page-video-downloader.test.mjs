@@ -9,9 +9,9 @@ import { runInNewContext } from 'node:vm';
 import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
-const anchor = '  if(enabledOrigins().includes(origin))start();';
+const anchor = "  if(typeof document!=='undefined')boot();";
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,inlineChoices,matchInlineQuality,panelGeometry,pageDiagnosticSummary,pageDiagnosticText,shouldShowFallback,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
+const names = 'enabledOrigins,exactOrigin,approvedFrames,framePolicy,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,inlineChoices,matchInlineQuality,panelGeometry,pageDiagnosticSummary,pageDiagnosticText,shouldShowFallback,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -854,4 +854,31 @@ test('diagnostics distinguish inaccessible or hidden overlays from visible ones'
   const summary=p.pageDiagnosticSummary(info,[a,b,c,d],()=>[],entries);
   assert.equal(summary.videos,4);assert.equal(summary.shown,1);
   assert.match(p.pageDiagnosticText({...summary,shown:0}),/尚未有符合定位及可見性條件/);
+});
+
+test('independent frame execution requires exact explicit approvals and preserves same-origin ownership',()=>{
+  const top='https://parent.example.invalid',player='https://player.example.invalid',nested='https://nested.example.invalid';
+  const check=(own,actual,isTop,ancestors,allowed,pairs)=>plain(p.framePolicy(own,actual,isTop,ancestors,allowed,pairs));
+  assert.deepEqual(check(top,top,true,[],[top],[]),{root:true,allowed:true,top});
+  assert.deepEqual(check(player,player,false,[top],[top],[]),{root:true,allowed:false,top});
+  assert.deepEqual(check(player,player,false,[top],[top],[[top,player]]),{root:true,allowed:true,top});
+  assert.equal(check(player,player,false,[top],[],[[top,player]]).allowed,false);
+  assert.equal(check(player,player,false,[player,top],[top],[[top,player]]).root,false);
+  assert.equal(check(nested,nested,false,[player,top],[top],[[top,nested]]).allowed,false);
+  assert.equal(check(nested,nested,false,[player,top],[top],[[top,nested],[top,player]]).allowed,true);
+  assert.equal(check(player,'null',false,[top],[top],[[top,player]]).root,false);
+  assert.equal(check(player,player,false,[],[top],[[top,player]]).root,false);
+  assert.equal(check(player,player,false,['null',top],[top],[[top,player]]).root,false);
+  assert.equal(check(player,player,false,[top],[top],[[nested,player]]).allowed,false);
+  assert.equal(p.exactOrigin('https://player.example.invalid/a'),null);
+  assert.equal(p.exactOrigin('https://user@player.example.invalid'),null);
+  assert.deepEqual(plain(p.approvedFrames([[top,player],[top,'*'],[top,player,'extra'],null])),[[top,player]]);
+});
+test('frame metadata enables early isolated execution without network privilege escalation',()=>{
+  const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
+  assert.match(metadata,/\/\/ @run-at\s+document-start/);
+  assert.doesNotMatch(metadata,/@noframes|@connect|@require|unsafeWindow|GM_xmlhttpRequest/);
+  assert.match(metadata,/@grant\s+GM_addValueChangeListener/);
+  assert.ok(source.includes("GM_addValueChangeListener(FRAME_KEY,reconcile)"));
+  assert.ok(source.includes("document.addEventListener('DOMContentLoaded',reconcile,{once:true})"));
 });

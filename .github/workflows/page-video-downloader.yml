@@ -5,6 +5,7 @@ on:
     paths:
       - scripts/page-video-downloader.user.js
       - tests/page-video-downloader.test.mjs
+      - tests/page-video-downloader.browser.test.mjs
       - PAGE-VIDEO-DOWNLOADER.md
       - .github/workflows/page-video-downloader.yml
   workflow_dispatch:
@@ -31,3 +32,9 @@ jobs:
       - run: node --test tests/page-video-downloader.test.mjs
         env:
           PVD_REQUIRE_FFMPEG: '1'
+      - name: Require Chromium browser
+        run: |
+          command -v google-chrome || command -v chromium || command -v chromium-browser
+      - run: node --test tests/page-video-downloader.browser.test.mjs
+        env:
+          PVD_REQUIRE_BROWSER: '1'
