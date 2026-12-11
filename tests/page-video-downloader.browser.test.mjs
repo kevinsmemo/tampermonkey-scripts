@@ -74,17 +74,26 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
   try{
     player=await listen((req,res)=>{
       if(req.url==='/pvd.js')return sendJS(res);
-      return child(res,top.origin,req.url==='/cors-child'?top.origin+'/cross-manifest?format=hls-fixture':null);
+      const playlist=req.url==='/gap-child'?'/gap.m3u8':req.url==='/cors-child'?'/cross-manifest?format=hls-fixture':null;
+      return child(res,top.origin,playlist?top.origin+playlist:null);
     });
     top=await listen((req,res)=>{
       requests.set(req.url,(requests.get(req.url)||0)+1);
       if(req.url==='/pvd.js')return sendJS(res);
       if(req.url==='/same')return child(res,top.origin);
-      if(req.url==='/cors'){
+      if(req.url==='/cors'||req.url==='/gaps'){
+        const childPath=req.url==='/gaps'?'/gap-child':'/cors-child';
         return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin)+
           '<script>window.addEventListener("message",event=>{if(event.origin!=='+JSON.stringify(player.origin)+')return;'+
           'if(event.data?.testFixture)window.playerReport=event.data;if(event.data?.fixtureBody)window.corsBody=event.data.fixtureBody});</script>'+
-          '<script src="/pvd.js"></script><body><iframe id="player" src="'+player.origin+'/cors-child" width="320" height="180"></iframe>');
+          '<script src="/pvd.js"></script><body><iframe id="player" src="'+player.origin+childPath+'" width="320" height="180"></iframe>');
+      }
+      if(req.url==='/gap.m3u8'||req.url==='/missing.png'||req.url==='/clear.ts'){
+        res.writeHead(200,{'content-type':req.url==='/gap.m3u8'?'application/vnd.apple.mpegurl':'application/octet-stream',
+          'cache-control':'no-store','access-control-allow-origin':player.origin});
+        if(req.url==='/gap.m3u8')return res.end('#EXTM3U\n#EXTINF:2,\nmissing.png\n#EXTINF:2,\nclear.ts\n#EXT-X-ENDLIST\n');
+        if(req.url==='/missing.png')return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64'));
+        const packets=Buffer.alloc(376);packets[0]=packets[188]=0x47;return res.end(packets);
       }
       if(req.url==='/single'||req.url==='/multiple'){
         const names=req.url==='/single'?['/opaque-manifest']:['/fixture.m3u8','/opaque-manifest'];
@@ -113,7 +122,7 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
         '<script>window.reports={};window.addEventListener("message",e=>{if(!e.data?.testFixture)return;for(const id of ["same","embedded","opaque"]){const f=document.getElementById(id);if(e.source===f.contentWindow)reports[id]=e.data}});'+
         'window.inspectFrames=()=>{for(const f of document.querySelectorAll("iframe"))f.contentWindow.postMessage("inspect","*");return reports};</script>');
     });
-    proc=spawn(chrome,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--no-default-browser-check','--window-size=1000,1000','--remote-debugging-port=0','--user-data-dir='+profile,top.origin+'/'],{stdio:'ignore'});
+    proc=spawn(chrome,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--disable-breakpad','--disable-crash-reporter','--no-first-run','--no-default-browser-check','--window-size=1000,1000','--remote-debugging-port=0','--user-data-dir='+profile,top.origin+'/'],{stdio:'ignore'});
     const portFile=join(profile,'DevToolsActivePort');
     const port=await until(()=>existsSync(portFile)&&readFileSync(portFile,'utf8').split('\n')[0],'DevTools port');
     const target=await until(async()=>{const tabs=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();return tabs.find(t=>t.type==='page'&&t.url.startsWith(top.origin));},'fixture tab');
@@ -179,6 +188,22 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
     assert.equal(requests.get('/fixture.m4s'),before+1);
     assert.deepEqual(exported.prompts,[]);
     assert.deepEqual(exported.confirmations,[]);
+
+    await send('Page.navigate',{url:top.origin+'/gaps'});
+    await until(async()=>await evaluate('location.pathname==="/gaps"&&window.corsBody?.startsWith("#EXTM3U")'),'embedded player with a missing TS segment loads');
+    await clickNode(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger'),'try full TS download first');
+    const salvage=node=>node.nodeName==='BUTTON'&&node.attributes?.includes('下載可讀片段（有缺片）');
+    await until(async()=>findNode((await send('DOM.getDocument',{depth:-1,pierce:true})).root,salvage),'partial download becomes available after a known missing segment');
+    const playerReport='document.getElementById("player").contentWindow.postMessage("inspect","*");window.playerReport';
+    const beforeSalvage=await until(async()=>await evaluate(playerReport),'initial failed attempt reports downloads');
+    assert.deepEqual(beforeSalvage.downloads,[]);
+    await clickNode(salvage,'download only the available TS segments');
+    const partial=await until(async()=>{
+      const value=await evaluate(playerReport);
+      return value?.downloads.some(name=>name.endsWith('（缺 1 段）.ts'))?value:false;
+    },'partial TS is submitted with an explicit missing-segment filename');
+    assert.deepEqual(partial.prompts,[]);
+    assert.deepEqual(partial.confirmations,[]);
   }finally{
     if(proc&&proc.exitCode===null&&proc.signalCode===null){
       const exited=new Promise(resolve=>proc.once('exit',resolve));
@@ -192,6 +217,6 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
     }
     socket?.close();
     for(const item of [top,player])if(item)await new Promise(resolve=>item.server.close(resolve));
-    rmSync(profile,{recursive:true,force:true,maxRetries:6,retryDelay:200});
+    await until(()=>{rmSync(profile,{recursive:true,force:true});return true;},'temporary Chrome profile removal',12000);
   }
 });

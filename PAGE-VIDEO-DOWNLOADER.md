@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.3.0 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click its download arrow. The script activates automatically in normal HTTP(S) pages and embedded players. A single source with a single quality starts downloading on the first click. Use the Tampermonkey site toggle to pause the script on a site.
+Version 3.3.1 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click its download arrow. The script activates automatically in normal HTTP(S) pages and embedded players. A single source with a single quality starts downloading on the first click. Use the Tampermonkey site toggle to pause the script on a site.
 
 ## Architecture / 維護指南
 
@@ -168,3 +168,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 
 - Ordinary embedded players start automatically. A site opt-out removes controls and restores the native response APIs in its frames. Opaque sandboxed frames remain excluded.
 - Playback reveals a download button. Source or quality choices appear when several options exist. The Chromium regression exercises an embedded CORS playlist and a standalone playlist through to browser download submission using generated local fixture data.
+
+## v3.3.1 PNG-wrapped transport streams
+
+- Accept a bounded PNG prefix followed by complete, clear MPEG-TS packets. Walk the PNG chunk lengths through IEND before validating the TS bytes.
+- If a segment contains only the PNG, the complete download stops and offers 「下載可讀片段」 on the video button. The resulting TS retains the available packets in playlist order and marks the number of missing segments in the filename. The JSON sidecar records their one-based indices. Invalid, scrambled or protected media still stops the download.

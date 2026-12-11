@@ -705,6 +705,55 @@ test('VOD rejects duplicate map attributes and media beyond end marker',()=>{
   assert.throws(()=>p.parseHLS(media+'\n#EXT-X-ENDLIST',base),p.HLSError);
   assert.equal(p.parseHLS(media+'\n# ordinary comment',base).segments.length,2);
 });
+// One complete 1 x 1 RGBA PNG ending at byte 70, including the IEND CRC.
+const pngPrefix=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64'));
+test('PNG-prefixed HLS media exports just the original clear TS packets in order',async()=>{
+  const wrapped=ts(1),plainTS=ts(2);
+  const read=async url=>({url,bytes:url===base?enc.encode(media):url.endsWith('a.ts')?concatBlobParts([pngPrefix,wrapped]):plainTS});
+  const result=await p.hlsDownload(base,()=>true,()=>{},read);
+  assert.equal(result.ext,'ts');
+  assert.deepEqual(Array.from(result.parts),[wrapped,plainTS]);
+});
+test('PNG-prefixed HLS rejects image-only responses, invalid PNG boundaries and scrambled TS',async()=>{
+  const clear=ts(1),scrambled=ts(2),wrongSignature=pngPrefix.slice();
+  scrambled[188+3]=0x80;
+  wrongSignature[0]=0;
+  const cases=[
+    ['image only',pngPrefix],
+    ['invalid signature',concatBlobParts([wrongSignature,clear])],
+    ['missing IDAT',concatBlobParts([pngPrefix.subarray(0,33),pngPrefix.subarray(-12),clear])],
+    ['truncated end chunk',concatBlobParts([pngPrefix.subarray(0,pngPrefix.length-1),clear])],
+    ['scrambled second packet',concatBlobParts([pngPrefix,scrambled])],
+  ];
+  const manifest=enc.encode(media);
+  for(const [description,bytes] of cases){
+    const read=async url=>({url,bytes:url===base?manifest:url.endsWith('a.ts')?bytes:clear});
+    await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read),p.HLSError,description);
+    if(description!=='image only'){
+      await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),undefined,null,null,true),p.HLSError,description);
+    }
+  }
+});
+test('PNG-only gaps require opt-in and surviving TS remains in playlist order',async()=>{
+  const manifest=enc.encode('#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXTINF:1,\nc.ts\n#EXT-X-ENDLIST');
+  const first=ts(1),last=ts(3);
+  const segments=new Map([
+    ['a.ts',concatBlobParts([pngPrefix,first])],
+    ['b.ts',pngPrefix],
+    ['c.ts',last],
+  ]);
+  const read=async url=>({url,bytes:url===base?manifest:segments.get(new URL(url).pathname.split('/').at(-1))});
+  await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read),p.HLSError);
+  const result=await p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),undefined,null,null,true);
+  assert.equal(result.ext,'ts');
+  assert.deepEqual(Array.from(result.parts),[first,last]);
+  assert.deepEqual(Array.from(result.missingSegments),[2]);
+});
+test('PNG-only playlist rejects partial export when all segments are missing',async()=>{
+  const manifest=enc.encode(media);
+  const read=async url=>({url,bytes:url===base?manifest:pngPrefix});
+  await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),undefined,null,null,true),p.HLSError);
+});
 test('both fMP4 output modes reject open-ended and protected fragments',async()=>{
   const manifest='#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\na.m4s\n#EXT-X-ENDLIST';
   const init=concatBlobParts([box('ftyp'),box('moov')]);
