@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.8
+# Meta Media Downloader 7.0.9
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -78,3 +78,7 @@ The generated script was verified to equal the concatenated source fragments, wi
 ## 7.0.8: Threads carousel thumbnail hit testing
 - Prefer the outermost already-positioned single-slide wrapper; preserve fixed 12 px local inset. A scoped hit-stack fallback handles transparent native media surfaces over a registered toolbar, only when the point is inside the actual visible toolbar and associated media. Explicit native controls and unrelated cards are excluded.
 - Download resolver, Instagram, expanded layout and permissions unchanged. 98 synthetic checks passed. Live carousel hit testing and download acceptance remain outstanding.
+
+## 7.0.9: unified thumbnail UI
+- Threads thumbnails use the Instagram grid's isolated body-level portal, shared loaded-media and original-corner checks, and direct per-button click handlers. No native thumbnail positioning class, no window capture click routing, no coordinate-based click redirection. Hit testing is limited to layout visibility. Hide during scroll and reveal after a fresh layout; preserve one button per visible thumbnail and original 12 px inset. Expanded viewer retains two buttons and existing exterior top alignment. Instagram behavior and media resolution/permissions unchanged.
+- 91 synthetic regression checks passed. Real Threads carousel rendering and download acceptance remain outstanding.
