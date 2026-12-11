@@ -164,12 +164,13 @@ test('bundled mux.js loads without a network dependency', () => {
 
 const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
 test('download button stays inside the top-right corner even when outside space is available',()=>{
-  assert.deepEqual(plain(p.corner(rect(100,50,320,180),1280,720)),{left:276,top:62,width:132,height:54});
-  assert.deepEqual(plain(p.corner(rect(100,50,120,90),1280,720)),{left:112,top:62,width:96,height:54});
-  assert.deepEqual(plain(p.corner(rect(100,50,80,60),1280,720)),{left:108,top:58,width:64,height:40});
+  assert.deepEqual(plain(p.corner(rect(100,50,320,180),1280,720)),{left:316,top:58,width:96,height:40});
+  assert.deepEqual(plain(p.corner(rect(100,50,120,90),1280,720)),{left:116,top:58,width:96,height:40});
+  assert.deepEqual(plain(p.corner(rect(100,50,80,60),1280,720)),{left:106,top:56,width:68,height:32});
   assert.equal(p.corner(rect(100,50,79,60),1280,720),null);
-  assert.deepEqual(plain(p.corner(rect(1100,50,320,180),1280,720)),{left:1136,top:62,width:132,height:54});
-  assert.deepEqual(plain(p.corner(rect(100,-30,320,180),1280,720)),{left:276,top:12,width:132,height:54});
+  assert.deepEqual(plain(p.corner(rect(100,50,100,80),1280,720)),{left:106,top:56,width:88,height:32});
+  assert.deepEqual(plain(p.corner(rect(1100,50,320,180),1280,720)),{left:1176,top:58,width:96,height:40});
+  assert.deepEqual(plain(p.corner(rect(100,-30,320,180),1280,720)),{left:316,top:8,width:96,height:40});
 });
 test('fullscreen hides all controls immediately and exit restores their original anchors',()=>{
   const makeVideo=(left)=>({isConnected:true, getBoundingClientRect:()=>rect(left,50,320,180)});
@@ -182,7 +183,7 @@ test('fullscreen hides all controls immediately and exit restores their original
   try{
     p.layout();
     assert.equal(e.host.hidden,false);assert.equal(f.host.hidden,false);
-    assert.equal(e.host.style.transform,'translate3d(276px,62px,0)');
+    assert.equal(e.host.style.transform,'translate3d(316px,58px,0)');
     for(const key of ['fullscreenElement','webkitFullscreenElement']){
       doc[key]=v;p.onFullscreenChange();
       assert.equal(e.host.hidden,true);assert.equal(f.host.hidden,true);
