@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.9
+# Meta Media Downloader 7.0.10
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -82,3 +82,7 @@ The generated script was verified to equal the concatenated source fragments, wi
 ## 7.0.9: unified thumbnail UI
 - Threads thumbnails use the Instagram grid's isolated body-level portal, shared loaded-media and original-corner checks, and direct per-button click handlers. No native thumbnail positioning class, no window capture click routing, no coordinate-based click redirection. Hit testing is limited to layout visibility. Hide during scroll and reveal after a fresh layout; preserve one button per visible thumbnail and original 12 px inset. Expanded viewer retains two buttons and existing exterior top alignment. Instagram behavior and media resolution/permissions unchanged.
 - 91 synthetic regression checks passed. Real Threads carousel rendering and download acceptance remain outstanding.
+
+## 7.0.10: unified upper-right media placement
+- Both platform expanded media viewers now use the shared right-inset geometry (12 px on normal-sized media), horizontal buttons, and original painted bounds. Remove external-side layout, left-side fallback, vertical stacking, and IG toolbar reparenting. If necessary, move slightly below a native close/menu at the same right edge; hide if the complete toolbar cannot fit or the original corner is clipped. Ordinary IG media shares this helper. Grid thumbnails keep their existing isolated portals and single button. Stories retain their upper-right header clearance and both actions.
+- Media selection, downloads, metadata, settings, and permissions unchanged. 94 synthetic regression checks passed; live browser acceptance pending. Development branch only.
