@@ -695,6 +695,29 @@ test('generated multi-segment clear HLS: ordered download, remux and complete de
     assert.ok(Math.abs(Number(info.format.duration)-6)<0.4);
     ff(['-xerror','-i','multi.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
 
+    // Force the large-output path with a tiny limit in a separate copy.
+    const small={...sandbox,window:{}};small.window.top=small.window.self=small.window;
+    const limit='HLS_LIMIT=512*1024*1024';assert.equal(source.split(limit).length,2);
+    runInNewContext(source.replace(limit,'HLS_LIMIT=1024').replace(anchor,'globalThis.largeTest={remuxTS,prepareExport};'+anchor),small);
+    const large=await small.largeTest.remuxTS(result,()=>true,()=>{});
+    const largeExport=small.largeTest.prepareExport(large,snapshot);
+    assert.ok(large.parts.every(part=>part instanceof Blob));
+    assert.equal(largeExport.embedded,true);
+    assert.equal(largeExport.info.file_size_bytes,prepared.info.file_size_bytes);
+    assert.deepEqual(Buffer.from(await new Blob(large.parts).arrayBuffer()),Buffer.concat(mp4.parts.map(x=>Buffer.from(x))),'Blob output is byte-identical');
+
+    // A missing segment keeps its place on the timeline instead of shortening it.
+    const gap=await p.remuxTS({...result,parts:[result.parts[0],result.parts[2]],missingSegments:[2]},()=>true,()=>{});
+    assert.equal(gap.ext,'mp4');
+    writeFileSync(join(dir,'gap.mp4'),Buffer.concat(gap.parts.map(x=>Buffer.from(x))));
+    ff(['-xerror','-i','gap.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
+    for(const track of ['v:0','a:0']){
+      const times=execFileSync('ffprobe',['-v','error','-select_streams',track,'-show_entries','packet=dts_time','-of','csv=p=0','gap.mp4'],{cwd:dir,encoding:'utf8',timeout:10000}).trim().split(/\r?\n/).map(parseFloat);
+      const steps=times.slice(1).map((time,index)=>time-times[index]);
+      assert.ok(steps.every(step=>step>0));
+      assert.ok(Math.abs(Math.max(...steps)-2)<0.1,'2-second gap remains in '+track);
+    }
+
     assert.match(raw,/^#EXT-X-PLAYLIST-TYPE:VOD$/m);
     const primary=new URL('primary/variant.m3u8',base).href;
     const alternate=new URL('alternate/variant.m3u8',base).href;
@@ -958,7 +981,7 @@ test('quality choices estimate size from the known duration and warn near the bu
   assert.match(options[1].detail,/約 100 MiB$/);
   assert.ok(p.inlineChoices(plan).every(x=>!x.detail.includes('MiB')));
 });
-test('website HLS over 512 MiB completes as TS, skips the MP4 copy, and still stops at 2 GiB',async()=>{
+test('website HLS over 512 MiB completes and still stops at 2 GiB',async()=>{
   // One shared buffer keeps the test small while every segment counts in full.
   const size=Math.floor(60*1048576/188)*188,segment=new Uint8Array(size);
   for(let i=0;i<size;i+=188)segment[i]=0x47;
@@ -966,9 +989,6 @@ test('website HLS over 512 MiB completes as TS, skips the MP4 copy, and still st
   const run=count=>p.hlsDownload(base,()=>true,()=>{},async url=>({url,bytes:url===base?enc.encode(list(count)):segment}),new AbortController(),async()=>{});
   const result=await run(10);
   assert.equal(result.parts.length,10);
-  let created=false;
-  await assert.rejects(p.remuxTS(result,()=>true,()=>{},{mp4:{Transmuxer:class{constructor(){created=true;}}}}),/size limit/);
-  assert.equal(created,false);
   await assert.rejects(run(36),/2 GiB.*較低畫質/);
 });
 test('a menu choice reuses its master only for the same source and still validates it',async()=>{

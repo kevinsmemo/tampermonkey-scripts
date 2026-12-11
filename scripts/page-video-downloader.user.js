@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      3.4.1
+// @version      3.5.0
 // @description  Detect playable video and download unencrypted HLS VOD with lossless MP4 remux.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-disabled-origins-v1', origin=location.origin;
   const topDocument=window.top===window.self;
-  const VERSION='3.4.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='3.5.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   function disabledOrigins(){
@@ -393,8 +393,8 @@
   // 03. HLS playlist parser and transport
   // HLS VOD: bounded, explicit-click, ordinary Fetch/CORS only.
   // No key retrieval, DRM handling, remote services, or playback interception.
-  // HLS_LIMIT bounds single files and MP4 remuxing, which needs a second copy
-  // in memory. Website HLS is kept once, so long 1080p videos may use more.
+  // HLS_LIMIT bounds single files and in-memory MP4 output. Website HLS may use
+  // more, because a larger remux hands its output to browser-managed Blobs.
   const HLS_LIMIT=512*1024*1024, HLS_BUFFER_LIMIT=2*1024*1024*1024, HLS_SEGMENTS=4000, HLS_LIST_LIMIT=2*1024*1024;
   class HLSError extends Error {constructor(message,status=0){super(message);this.status=status;}}
   function hlsFail(message,status=0){throw new HLSError(message,status);}
@@ -986,8 +986,9 @@
   // On unsupported segment boundaries or track changes, the caller keeps original TS.
   async function remuxTS(result,valid,progress,lib=getMux(),yieldNow=()=>delay(0)){
     if(result.ext!=='ts')return result;
-    // Decide before any work; the caller then saves the original TS.
-    if(result.parts.reduce((sum,part)=>sum+part.byteLength,0)>HLS_LIMIT)throw Error('MP4 size limit');
+    // Above HLS_LIMIT, move each finished fragment into a Blob so the browser can
+    // page it out. The source stays available as the TS fallback.
+    const large=result.parts.reduce((sum,part)=>sum+part.byteLength,0)>HLS_LIMIT;
     const tx=new lib.mp4.Transmuxer({remux:true,keepOriginalTimestamps:false});
     let init=null,emitted=[],failure=null,total=0;
     const output=[];
@@ -1010,15 +1011,17 @@
           init=item.initSegment;
           if(!boxTypes(init).includes('moov')||!hasBoxType(init,'avc1')||
              (info.audio?.length&&!hasBoxType(init,'mp4a')))throw Error('Unsupported codec');
-          output.push(init);total+=init.byteLength;
+          output.push(large?new Blob([init]):init);total+=init.byteLength;
         }else if(!equalBytes(init,item.initSegment))throw Error('Track configuration changed');
         total+=item.data.byteLength;
-        if(total>HLS_LIMIT)throw Error('MP4 size limit');
-        output.push(item.data);progress(i+1,result.parts.length);
+        if(total>HLS_BUFFER_LIMIT)throw Error('MP4 size limit');
+        // Blob parts cannot be inspected at export time; check the boxes now.
+        if(large&&inspectAppendableMP4([init,item.data])!=='ok')throw Error('Invalid fragment');
+        output.push(large?new Blob([item.data]):item.data);progress(i+1,result.parts.length);
         if(i%4===3)await yieldNow();
       }
       if(!init||!valid())hlsFail('HLS：下載已取消或影片已變更');
-      return {...result,parts:output,ext:'mp4',mime:'video/mp4',remuxed:true};
+      return {...result,parts:output,ext:'mp4',mime:'video/mp4',remuxed:true,...(large?{container:'ok'}:{})};
     }finally{tx.dispose?.();}
   }
   // 05. Local provenance and export
@@ -1172,10 +1175,10 @@
     // Append a new top-level box only when all original MP4 boxes are bounded.
     // The original bytes are retained unchanged; TS and unsupported containers
     // get a JSON fallback instead of a fake or incorrectly labeled MP4.
-    const reason=result.ext==='mp4'?inspectAppendableMP4(result.parts):'unsupported_container';
+    const reason=result.ext==='mp4'?result.container||inspectAppendableMP4(result.parts):'unsupported_container';
     const info=buildInfo(snapshot,result,reason==='ok'?'xmp_embedded':reason);
     const parts=reason==='ok'?[...result.parts,makeXMP(info)]:result.parts;
-    const bytes=parts.reduce((sum,p)=>sum+p.byteLength,0);
+    const bytes=parts.reduce((sum,p)=>sum+(p.byteLength??p.size),0);
     return {parts,info:{...info,file_size_bytes:bytes},embedded:reason==='ok'};
   }
   async function addDigest(info,blob,enabled,cryptoImpl=globalThis.crypto){
@@ -1609,7 +1612,7 @@
         const duration=positiveNumber(video.duration)||candidates.find(x=>x.playlist?.duration)?.playlist.duration;
         let result=await hlsDownload(media.url,valid,progress,hlsRead,controller,delay,null,inlineChoice||(selectQuality?(message,defaultValue)=>prompt(message,defaultValue):null),true,duration);
         const suffix=tsResultSuffix(result);
-        if(suffix){
+        if(result.repairedSegments?.length){
           // Mixed SPS/sample descriptions cannot share the MP4 initialization
           // segment. Keep the independently decodable TS packets instead.
           await saveMedia(result,title+suffix,snapshot,settings,valid);
@@ -1626,8 +1629,8 @@
           }
         }
         if(!valid())hlsFail('HLS：下載已取消或影片已變更');
-        const embedded=await saveMedia(result,title,snapshot,settings,valid,label=>updateProgress(entry,label,'本機處理',1));
-        finish(result.ext==='mp4'?(embedded?'MP4 已交付儲存（XMP）':'MP4 已交付儲存（來源 JSON）'):'原始 TS 已交付儲存（來源 JSON）');return;
+        const embedded=await saveMedia(result,title+suffix,snapshot,settings,valid,label=>updateProgress(entry,label,'本機處理',1));
+        finish((result.ext==='mp4'?(embedded?'MP4 已交付儲存（XMP）':'MP4 已交付儲存（來源 JSON）'):'原始 TS 已交付儲存（來源 JSON）')+suffix);return;
       }
       // For direct MP4, try a normal bounded fetch so metadata can be attached.
       // Preserve the established GM_download path when this is unsupported.
@@ -1879,7 +1882,7 @@
       const duration=candidates.find(x=>x.playlist?.duration)?.playlist.duration;
       let result=await hlsDownload(selected.url,valid,(i,n,state)=>progress(state.repairing?'…':Math.round(i/n*100)+'%'),read,controller,delay,null,null,true,duration);
       const suffix=tsResultSuffix(result);
-      if(result.ext==='ts'&&!suffix){
+      if(result.ext==='ts'&&!result.repairedSegments?.length){
         const original=result;
         try{result=await remuxTS(original,valid,()=>progress('MP4'));}
         catch(_){if(!valid())hlsFail('下載已取消');result=original;}

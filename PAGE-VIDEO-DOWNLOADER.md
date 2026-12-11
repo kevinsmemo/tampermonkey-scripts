@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.4.1 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video, click the download arrow next to its duration and pick a quality. A video with a single quality starts at once. The downloader can fill PNG-only gaps from time-aligned renditions in the same HLS master. The TS filename identifies repaired segments and any remaining gaps. Alt-click opens the advanced source and quality menu.
+Version 3.5.0 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video, click the download arrow next to its duration and pick a quality. A video with a single quality starts at once. The downloader can fill PNG-only gaps from time-aligned renditions in the same HLS master. The TS filename identifies repaired segments and any remaining gaps. Alt-click opens the advanced source and quality menu.
 
 ## Architecture / 維護指南
 
@@ -192,3 +192,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 ## v3.4.1 larger website downloads
 
 - Raise the buffered website HLS limit from 512 MiB to 2 GiB so long 1080p videos can finish. Results above 512 MiB are saved as the original TS, because an MP4 remux would hold a second copy in memory. Direct files, Blob files and the local AES import keep the 512 MiB limit.
+
+## v3.5.0 MP4 by default
+
+- Remux website HLS above 512 MiB, and downloads with unrecovered gaps, to MP4 without re-encoding. Large outputs move each finished fragment into a browser-managed Blob. Gaps keep their position on the timeline and the filename still counts them.
+- Results that combine several renditions stay in TS because one MP4 initialization segment cannot describe them. A failed remux also falls back to the original TS.
