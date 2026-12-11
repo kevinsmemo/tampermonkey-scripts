@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.3.2 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click the download arrow next to its duration. The button chooses the HLS rendition and starts the download immediately. When the server sends image-only gaps, the download continues and the TS filename reports the missing segment count. Alt-click still opens the advanced source and quality menu.
+Version 3.3.3 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click the download arrow next to its duration. The downloader can fill PNG-only gaps from time-aligned renditions in the same HLS master. The TS filename identifies repaired segments and any remaining gaps. Alt-click opens the advanced source and quality menu.
 
 ## Architecture / 維護指南
 
@@ -178,3 +178,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 
 - Show the duration beside one download button per visible video. Prefer the master playlist when several renditions are detected for a single Blob player. Use the advertised bitrate and duration to find a compatible rendition within the buffered download budget.
 - The download skips confirmed PNG-only gaps in the same job. Partial output is labeled in the TS filename, and a JSON sidecar with gap indices is available through the existing JSON option. Malformed, scrambled and protected payloads still fail.
+
+## v3.3.3 repair from alternate renditions
+
+- Retry the original rendition once with a fresh fetch when a segment contains only PNG. If it is still unavailable, only sibling clear AVC/AAC MPEG-TS VOD renditions from the same master qualify. Repair requires matching segment boundaries, program PIDs and audio/video timestamps near the original neighbors, and an IDR at the replacement boundary.
+- Preserve the original media bytes and DTS/PTS, adjust MPEG-TS continuity counters at segment joins, and keep the result in TS when multiple renditions contribute. The JSON sidecar can list repaired and unrecoverable segment indices.

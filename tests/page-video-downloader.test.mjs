@@ -694,6 +694,64 @@ test('generated multi-segment clear HLS: ordered download, remux and complete de
     assert.ok(info.streams.some(x=>x.codec_name==='aac'));
     assert.ok(Math.abs(Number(info.format.duration)-6)<0.4);
     ff(['-xerror','-i','multi.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
+
+    assert.match(raw,/^#EXT-X-PLAYLIST-TYPE:VOD$/m);
+    const primary=new URL('primary/variant.m3u8',base).href;
+    const alternate=new URL('alternate/variant.m3u8',base).href;
+    const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=160x90,CODECS="avc1.42c01f,mp4a.40.2"\n'+
+      'primary/variant.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=160x90,CODECS="avc1.42c01f,mp4a.40.2"\nalternate/variant.m3u8';
+    const files=new Map(plan.segments.map((url,index)=>[new URL(url).pathname.split('/').pop(),index]));
+    const alternateMiddle=Uint8Array.from(original[1]);
+    // A donor rendition can increment its packet counters independently.
+    for(let offset=3;offset<alternateMiddle.length;offset+=188){
+      const header=alternateMiddle[offset];
+      alternateMiddle[offset]=(header&0xf0)|((header+3)&0x0f);
+    }
+    async function recover(alternatePlaylist,requests=[]){
+      const read=async url=>{
+        requests.push(url);
+        if(url===base)return {url,bytes:enc.encode(master)};
+        if(url===primary)return {url,bytes:enc.encode(raw)};
+        if(url===alternate)return {url,bytes:enc.encode(alternatePlaylist)};
+        const path=new URL(url).pathname;
+        const index=files.get(path.split('/').pop());
+        assert.notEqual(index,undefined);
+        const bytes=index!==1?Uint8Array.from(original[index]):path.includes('/alternate/')?alternateMiddle:pngPrefix;
+        return {url,bytes};
+      };
+      return p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),undefined,null,null,true);
+    }
+    await ctx.test('recovers a PNG-only gap from an aligned same-master rendition',async()=>{
+      const repaired=await recover(raw);
+      assert.equal(repaired.ext,'ts');
+      assert.deepEqual(Array.from(repaired.repairedSegments||[]),[2]);
+      assert.deepEqual(Array.from(repaired.missingSegments||[]),[]);
+      const withoutCounters=bytes=>Buffer.from(bytes).map((value,index)=>index%188===3?value&0xf0:value);
+      assert.deepEqual(Array.from(repaired.parts,withoutCounters),original.map(withoutCounters));
+      const continuity=new Map();
+      for(const part of repaired.parts)for(let offset=0;offset<part.length;offset+=188){
+        const pid=((part[offset+1]&0x1f)<<8)|part[offset+2],header=part[offset+3];
+        if(pid===0x1fff)continue;
+        const previous=continuity.get(pid),current=header&0x0f;
+        if(previous!==undefined)assert.equal(current,(previous+Number(!!(header&0x10)))&0x0f,'continuous packet counter for PID '+pid);
+        continuity.set(pid,current);
+      }
+      writeFileSync(join(dir,'repaired.ts'),Buffer.concat(repaired.parts));
+      ff(['-xerror','-i','repaired.ts','-map','0:v:0','-map','0:a:0','-f','null','-']);
+    });
+    await ctx.test('does not use a shifted or protected alternate rendition',async()=>{
+      const cases=[
+        raw.replace(/^#EXTINF:[^,\r\n]+,/m,'#EXTINF:3,'),
+        raw.replace('#EXT-X-PLAYLIST-TYPE:VOD','#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-KEY:METHOD=AES-128,URI="blocked.key"'),
+      ];
+      for(const blocked of cases){
+        const requests=[];
+        const incomplete=await recover(blocked,requests);
+        assert.deepEqual(Array.from(incomplete.repairedSegments||[]),[]);
+        assert.deepEqual(Array.from(incomplete.missingSegments||[]),[2]);
+        assert.ok(!requests.some(url=>url.includes('/alternate/')&&url.endsWith('.ts')),'does not request segments from an incompatible playlist');
+      }
+    });
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -764,6 +822,19 @@ test('PNG-only gaps require opt-in and surviving TS remains in playlist order',a
   assert.equal(result.ext,'ts');
   assert.deepEqual(Array.from(result.parts),[first,last]);
   assert.deepEqual(Array.from(result.missingSegments),[2]);
+});
+test('re-fetch the same rendition before repairing a PNG-only gap',async()=>{
+  const packets=ts(42),attempts=[];
+  const read=async(url,_limit,_valid,_playlist,_signal,_blob,_public,reload)=>{
+    if(url===base)return {url,bytes:enc.encode('#EXTM3U\n#EXTINF:2,\na.ts\n#EXT-X-ENDLIST')};
+    attempts.push([url,!!reload]);
+    return {url,bytes:reload?packets:pngPrefix};
+  };
+  const result=await p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),undefined,null,null,true);
+  assert.deepEqual(attempts,[['https://example.invalid/hls/a.ts',false],['https://example.invalid/hls/a.ts',true]]);
+  assert.deepEqual(result.parts[0],packets);
+  assert.equal(result.repairedSegments,undefined);
+  assert.equal(result.missingSegments,undefined);
 });
 test('PNG-only playlist rejects partial export when all segments are missing',async()=>{
   const manifest=enc.encode(media);

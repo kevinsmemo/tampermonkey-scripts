@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      3.3.2
+// @version      3.3.3
 // @description  Detect playable video and download unencrypted HLS VOD with lossless MP4 remux.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-disabled-origins-v1', origin=location.origin;
   const topDocument=window.top===window.self;
-  const VERSION='3.3.2', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='3.3.3', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   function disabledOrigins(){
@@ -509,7 +509,7 @@
     if(end<0)hlsFail('HLS：直播或尚未完整的點播清單，不支援');
     if(lines.slice(end+1).some(l=>!l.startsWith('#')||l.startsWith('#EXT')))
       hlsFail('HLS：點播結尾後仍有影音資料');
-    let map=null,pending=false,seenSegment=false,duration=0;const segments=[];
+    let map=null,pending=0,seenSegment=false,duration=0;const segments=[],segmentDurations=[];
     for(const l of lines.slice(1)){
       if(l.startsWith('#EXT-X-MAP:')){
         const a=attributes(l.slice(11));
@@ -520,15 +520,15 @@
       }else if(l.startsWith('#EXTINF:')){
         if(pending)hlsFail('HLS：缺少媒體片段');
         const d=Number(l.slice(8).split(',')[0]);if(!Number.isFinite(d)||d<=0)hlsFail('HLS：媒體片段長度異常');duration+=d;
-        pending=true;
+        pending=d;
       }else if(!l.startsWith('#')){
         if(!pending)hlsFail('HLS：播放清單結構不完整');
-        segments.push(hlsURL(l,base));pending=false;seenSegment=true;
+        segments.push(hlsURL(l,base));segmentDurations.push(pending);pending=0;seenSegment=true;
         if(segments.length>HLS_SEGMENTS)hlsFail('HLS：片段數超過上限');
       }
     }
     if(!segments.length||pending)hlsFail('HLS：找不到完整媒體片段');
-    return {kind:'media',map,segments,duration};
+    return {kind:'media',map,segments,duration,segmentDurations,vod:lines.includes('#EXT-X-PLAYLIST-TYPE:VOD')};
   }
   // Validate unencrypted TS packet framing before accepting a downloaded segment.
   function validTS(bytes){
@@ -625,7 +625,7 @@
   }
   // Bounded streaming read with per-request timeout and job cancellation.
   // The same reader is reused for optional direct-MP4 metadata embedding.
-  async function hlsRead(url,limit,valid,playlist=false,signal=null,localBlob=false,ownedPublic=false){
+  async function hlsRead(url,limit,valid,playlist=false,signal=null,localBlob=false,ownedPublic=false,reload=false){
     if(ownedPublic&&!ownedManifestURL(url,location.href))hlsFail('HLS：獨立模式僅允許同源無簽名網址');
     if(!valid())hlsFail('HLS：影片已變更或網站已停用');
     if(localBlob&&!localBlobURL(url,location.href))hlsFail('Blob：必須是目前網站的 Blob 網址');
@@ -634,6 +634,7 @@
     try{
       const options=hlsRequestOptions(playlist,controller.signal);
       if(ownedPublic)Object.assign(options,{credentials:'omit',mode:'same-origin',redirect:'error',referrerPolicy:'no-referrer'});
+      if(reload)options.cache='reload';
       const r=await fetch(url,options);
       if(!r.ok)hlsFail('HLS：伺服器回應 HTTP '+r.status,r.status);
       if(localBlob){
@@ -758,8 +759,89 @@
     return compatible.find(variant=>variant.bandwidth*duration/8<=HLS_LIMIT*.9)||
       compatible.reduce((lowest,variant)=>variant.bandwidth<lowest.bandwidth?variant:lowest,compatible[0])||variants[0];
   }
+  function tsRepairInfo(bytes,mux){
+    const info=mux.mp2t.tools.inspect(bytes);
+    if(!info?.video?.length||!info.audio?.length||info.firstKeyFrame?.dts!==info.video[0].dts)return null;
+    // The bundled parser identifies the AVC and AAC PIDs from PAT/PMT.
+    const probe=new mux.mp2t.TransportParseStream();
+    for(let i=0;i<Math.min(bytes.length,188*256);i+=188){
+      probe.push(bytes.subarray(i,i+188));
+      const map=probe.programMapTable;
+      if(map?.video!=null&&map.audio!=null){
+        return {info,program:[probe.pmtPid,map.video,map.audio,...Object.keys(map['timed-metadata']).sort()].join('/')};
+      }
+    }
+    return null;
+  }
+  function tsClockDelta(a,b){
+    const difference=a-b,period=2**33;
+    return difference-Math.round(difference/period)*period;
+  }
+  function alignedTS(candidate,anchors,start,duration){
+    if(!candidate||!anchors.length)return false;
+    const {info}=candidate,first=info.video[0];
+    const span=tsClockDelta(info.video.at(-1).dts,first.dts)/90000;
+    if(Math.abs(span-duration)>.2)return false;
+    // Equal EXTINF boundaries are only a shortlist. Confirm audio and video
+    // clocks against surviving original segments before replacing a gap.
+    return anchors.every(anchor=>anchor.data?.program===candidate.program&&['video','audio'].every(track=>{
+      const begin=info[track][0],reference=anchor.data.info[track][0];
+      const expected=(start-anchor.start)*90000;
+      return ['dts','pts'].every(key=>Math.abs(tsClockDelta(begin[key],reference[key])-expected)<=10800);
+    }));
+  }
+  async function repairTSGaps(plan,parts,missing,alternates,readPlan,readPart,active){
+    if(!plan.vod||!alternates.length)return [];
+    const mux=getMux(),original=parts.slice(),timings=new Map(),repaired=[];
+    let start=0;
+    const starts=plan.segmentDurations.map(duration=>{const offset=start;start+=duration;return offset;});
+    function anchor(index){
+      if(!timings.has(index))timings.set(index,tsRepairInfo(original[index],mux));
+      return {start:starts[index],data:timings.get(index)};
+    }
+    const unresolved=new Set(missing);
+    for(const variant of alternates){
+      if(!unresolved.size||!active())break;
+      let alternate;
+      try{alternate=await readPlan(variant.url);}catch(_){continue;}
+      if(alternate.kind!=='media'||alternate.map||!alternate.vod||alternate.segments.length!==parts.length||
+         !alternate.segmentDurations.every((duration,index)=>duration===plan.segmentDurations[index]))continue;
+      for(const number of unresolved){
+        if(!active())break;
+        const i=number-1,neighbors=[];
+        for(const direction of [-1,1]){
+          let index=i+direction;
+          while(index>=0&&index<original.length&&!original[index])index+=direction;
+          if(original[index])neighbors.push(index);
+        }
+        if(!neighbors.length)continue;
+        try{
+          const payload=tsSegmentPayload(await readPart(alternate.segments[i],number),number);
+          if(!alignedTS(tsRepairInfo(payload,mux),neighbors.map(anchor),starts[i],plan.segmentDurations[i]))continue;
+          parts[i]=payload;repaired.push(number);unresolved.delete(number);
+        }catch(_){/* An unavailable alternate must not replace an original segment. */}
+      }
+    }
+    return repaired.sort((a,b)=>a-b);
+  }
+  function joinTSContinuity(parts){
+    const previous=new Int8Array(8192).fill(-1),shift=new Int8Array(8192);
+    for(const bytes of parts){
+      shift.fill(-1);
+      for(let i=0;i<bytes.length;i+=188){
+        const pid=((bytes[i+1]&31)<<8)|bytes[i+2];
+        if(pid===8191)continue;
+        const header=bytes[i+3],counter=header&15;
+        // Keep relative counters within each segment. Shift the first counter
+        // to match the preceding segment even when the encoder has changed.
+        if(shift[pid]<0)shift[pid]=previous[pid]<0?0:(previous[pid]+Number(!!(header&16))-counter)&15;
+        const next=(counter+shift[pid])&15;
+        bytes[i+3]=(header&240)|next;previous[pid]=next;
+      }
+    }
+  }
   async function hlsDownload(url,valid,progress,read=hlsRead,controller=new AbortController(),pause=delay,sink=null,pickQuality=null,allowMissingTS=false,durationHint=null){
-    let plan=null,quality=null;const visited=new Set(),signal=controller.signal;
+    let plan=null,quality=null,alternates=[];const visited=new Set(),signal=controller.signal;
     const inline=pickQuality&&typeof pickQuality==='object'?pickQuality:null;
     const active=()=>valid()&&!signal.aborted;
     let workers=6;const backoff=e=>{if(e.status===429||e.status===503)workers=Math.max(1,Math.floor(workers/2));};
@@ -777,6 +859,8 @@
         quality=matchInlineQuality(plan.variants,inline.variant);
       }else quality=typeof pickQuality==='function'?chooseHLSQuality(plan.variants,pickQuality):preferredVariant(plan.variants,durationHint);
       if(quality.externalAudio)hlsFail('HLS：所選畫質使用分離音軌，暫不支援');
+      alternates=depth===0?plan.variants.filter(v=>v.url!==quality.url&&!v.externalAudio)
+        .sort((a,b)=>Math.abs(a.height-quality.height)-Math.abs(b.height-quality.height)).slice(0,8):[];
       if(!active())hlsFail('HLS：下載已取消或影片已變更');
       url=quality.url;
     }
@@ -795,9 +879,10 @@
       await sink.write(bytes);
     }
     const ext=plan.map?'mp4':'ts',started=Date.now();
-    async function take(url,stage){
+    async function take(url,stage,reload=false){
       if(!active())hlsFail('HLS：下載已取消或影片已變更');
-      const r=await readHLSStage(read,url,Math.min(64*1024*1024,limit-used),active,stage,false,signal,backoff,pause);
+      const reader=reload?(...args)=>read(...args,false,false,true):read;
+      const r=await readHLSStage(reader,url,Math.min(64*1024*1024,limit-used),active,stage,false,signal,backoff,pause);
       used+=r.bytes.byteLength;
       if(used>limit)hlsFail('HLS：超過下載容量上限');
       return r.bytes;
@@ -820,7 +905,17 @@
           try{payload=tsSegmentPayload(bytes,i+1);}
           catch(error){
             if(!allowMissingTS||!(error instanceof MissingTSSegment))throw error;
-            missingSegments.push(error.index);payload=null;
+            // A PNG-only response can be a stale CDN cache entry. Re-fetch
+            // the exact rendition once before considering its siblings.
+            let fresh=null;
+            try{fresh=await take(plan.segments[i],'重讀影片片段 '+(i+1),true);}
+            catch(error){if(!active())throw error;}
+            payload=null;
+            if(fresh){
+              try{payload=tsSegmentPayload(fresh,i+1);}
+              catch(error){if(!(error instanceof MissingTSSegment))throw error;}
+            }
+            if(!payload)missingSegments.push(i+1);
           }
         }
         if(ext==='mp4'){
@@ -836,8 +931,21 @@
     }
     if(!active())hlsFail('HLS：下載已取消或影片已變更');
     if(missingSegments.length){
+      missingSegments.sort((a,b)=>a-b);
       if(missingSegments.length===plan.segments.length)hlsFail('HLS：所有片段都缺少影片資料');
-      return {parts:parts.filter(Boolean),ext,mime:'video/mp2t',quality,missingSegments:missingSegments.sort((a,b)=>a-b)};
+      const readPlan=async address=>{
+        const r=await readHLSStage(read,address,HLS_LIST_LIMIT,active,'備用畫質播放清單',true,signal,backoff,pause);
+        return parseHLS(new TextDecoder().decode(r.bytes),r.url);
+      };
+      if(plan.vod&&alternates.length)progress(done,plan.segments.length,{quality,repairing:true});
+      const repaired=await repairTSGaps(plan,parts,missingSegments,alternates,readPlan,
+        (address,index)=>take(address,'備用畫質片段 '+index),active);
+      if(!active())hlsFail('HLS：下載已取消或影片已變更');
+      const remaining=missingSegments.filter(number=>!parts[number-1]),available=parts.filter(Boolean);
+      if(repaired.length)joinTSContinuity(available);
+      return {parts:available,ext,mime:'video/mp2t',quality,
+        ...(remaining.length?{missingSegments:remaining}:{duration:plan.duration}),
+        ...(repaired.length?{repairedSegments:repaired}:{})};
     }
     return {parts,ext,mime:ext==='ts'?'video/mp2t':'video/mp4',duration:plan.duration,quality,...(sink?{streamed:true,bytes:used,existingXMP}:{})};
   }
@@ -950,6 +1058,7 @@
     return {...snapshot,downloaded_at:new Date().toISOString(),container:result.ext,
       resolution,playlist_duration_seconds:positiveNumber(result.duration),
       ...(result.missingSegments?.length?{missing_segments:result.missingSegments}:{}),
+      ...(result.repairedSegments?.length?{repaired_segments:result.repairedSegments,mixed_renditions:true}:{}),
       reencoded:false,remuxed:!!result.remuxed,metadata:metadataStatus};
   }
   function makeXMP(info){
@@ -1088,10 +1197,15 @@
     const info=await addDigest(prepared.info,blob,settings.hash);
     if(!valid())hlsFail('下載已取消或影片已變更');
     saveBlob(blob,title+'.'+result.ext);
-    if((!result.missingSegments?.length||settings.json||settings.hash)&&shouldSaveInfo(settings,prepared.embedded)){
+    if((!(result.missingSegments?.length||result.repairedSegments?.length)||settings.json||settings.hash)&&shouldSaveInfo(settings,prepared.embedded)){
       try{saveInfo(info,title);}catch(_){alert('影片已交付瀏覽器；來源 JSON 建立失敗。');}
     }
     return prepared.embedded;
+  }
+  function tsResultSuffix(result){
+    const missing=result.missingSegments?.length,repaired=result.repairedSegments?.length;
+    if(!missing&&!repaired)return '';
+    return '（'+[missing?'缺 '+missing+' 段':'',repaired?'補 '+repaired+' 段・混合畫質':''].filter(Boolean).join('，')+'）';
   }
 
   // 05b. Offline import for owner-supplied local files and keys.
@@ -1467,6 +1581,7 @@
         if(entry){entry.button.disabled=false;entry.button.title='點擊取消下載';}
         const valid=()=>!controller.signal.aborted&&enabled&&siteAllowed()&&activeVideo(video)&&location.href===page&&sourceFor(video,location.href,manual).url===initial.url&&!video.mediaKeys&&!encrypted.has(video);
         const progress=(i,n,p)=>{
+          if(p.repairing){updateProgress(entry,'補齊片段','正在核對備用畫質',1);return;}
           const speed=p.bytes/p.seconds,eta=Math.max(0,Math.round(p.seconds*(n-i)/i));
           const quality=p.quality?.height?p.quality.height+'p · ':'';
           updateProgress(entry,Math.round(i/n*100)+'%',quality+(speed/1048576).toFixed(1)+' MiB/s · '+formatETA(eta),i/n);
@@ -1480,12 +1595,12 @@
         }
         const duration=positiveNumber(video.duration)||candidates.find(x=>x.playlist?.duration)?.playlist.duration;
         let result=await hlsDownload(media.url,valid,progress,hlsRead,controller,delay,null,inlineChoice||(selectQuality?(message,defaultValue)=>prompt(message,defaultValue):null),true,duration);
-        if(result.missingSegments?.length){
-          // Export the available transport packets without relabeling a
-          // discontinuous timeline as a complete, remuxed MP4.
-          const count=result.missingSegments.length;
-          await saveMedia(result,title+'（缺 '+count+' 段）',snapshot,settings,valid);
-          finish('可讀片段已交付儲存（缺 '+count+' 段）');return;
+        const suffix=tsResultSuffix(result);
+        if(suffix){
+          // Mixed SPS/sample descriptions cannot share the MP4 initialization
+          // segment. Keep the independently decodable TS packets instead.
+          await saveMedia(result,title+suffix,snapshot,settings,valid);
+          finish('TS 已交付儲存'+suffix);return;
         }
         if(result.ext==='ts'){
           const original=result;
@@ -1739,21 +1854,21 @@
     standaloneJob=job;
     const valid=()=>standaloneJob===job&&!controller.signal.aborted&&location.href===page&&standaloneEligible();
     const progress=(label)=>{job.progress=label;scheduleLayout();};
-    const read=(url,limit,check,playlist,signal)=>hlsRead(url,limit,check,playlist,signal,false,true);
+    const read=(url,limit,check,playlist,signal,_blob,_owned,reload)=>hlsRead(url,limit,check,playlist,signal,false,true,reload);
     const snapshot={schema_version:1,title:cleanText(document.title||'video',500),description:'Authorized standalone HLS',webpage_url:safePageURL(page),downloaded_at:new Date().toISOString(),source_type:'owned-public-hls',playback_resolution:null,playback_duration_seconds:null,downloader:{name:'Page Video Downloader',version:VERSION}};
     const title=(document.title||'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().slice(0,100)||'video';
     scheduleLayout();
     try{
       const duration=candidates.find(x=>x.playlist?.duration)?.playlist.duration;
-      let result=await hlsDownload(selected.url,valid,(i,n)=>progress(Math.round(i/n*100)+'%'),read,controller,delay,null,null,true,duration);
-      if(result.ext==='ts'&&!result.missingSegments?.length){
+      let result=await hlsDownload(selected.url,valid,(i,n,state)=>progress(state.repairing?'…':Math.round(i/n*100)+'%'),read,controller,delay,null,null,true,duration);
+      const suffix=tsResultSuffix(result);
+      if(result.ext==='ts'&&!suffix){
         const original=result;
         try{result=await remuxTS(original,valid,()=>progress('MP4'));}
         catch(_){if(!valid())hlsFail('下載已取消');result=original;}
       }
       if(!valid())hlsFail('下載已取消');
-      const filename=result.missingSegments?.length?title+'（缺 '+result.missingSegments.length+' 段）':title;
-      await saveMedia(result,filename,snapshot,exportSettings(),valid,()=>progress('…'));
+      await saveMedia(result,title+suffix,snapshot,exportSettings(),valid,()=>progress('…'));
     }catch(e){if(!controller.signal.aborted||e instanceof HLSError&&!/下載已取消|影片已變更/.test(e.message))alert(e instanceof HLSError?e.message:'獨立 HLS 下載失敗');}
     finally{if(standaloneJob===job)standaloneJob=null;scheduleLayout();}
   }
