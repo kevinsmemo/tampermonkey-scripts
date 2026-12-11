@@ -14,9 +14,9 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,viewerToolbarPosition,bindThumbAction,readyGridNode,gridCorner};')
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
     .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
-    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,outsideMediaPosition,mediaTopVisible,initThreads,initInstagram};');
+    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
   const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
@@ -48,30 +48,29 @@ async function runSuite(source) {
   const j=api.xmpEmbed(jpeg,packet);check(j?.ext==='.jpg'&&api.xmpEmbed(j.bytes,packet)===null,'JPEG and existing XMP');
   const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
   check(th.readyGridNode===ig.readyGridNode&&th.gridCorner===ig.gridCorner,'shared IG and Threads thumbnail geometry');
-  const p=th.viewerToolbarPosition(rect(375,0,900,896),rect(0,0,1650,896),76,36);
-  check(p.left===1187&&p.top===12,'viewer inset fallback unchanged');
   const viewport=rect(0,0,1650,896),portrait=rect(375,0,900,896);
-  const side=api.outsideMediaPosition(portrait,viewport,76,36);
-  check(side?.side==='right'&&side.left===1287&&side.top===0,'expanded toolbar right and exactly top aligned');
-  const rightOccupied=rect(1280,0,100,60);
-  const shifted=api.outsideMediaPosition(portrait,viewport,76,36,[rightOccupied]);
-  check(shifted?.side==='left'&&shifted.top===0,'native action control avoided without drifting vertically');
-  check(api.outsideMediaPosition(rect(800,0,850,896),viewport,76,36)?.side==='left','left margin fallback');
-  check(api.outsideMediaPosition(rect(0,0,1650,650),viewport,76,36)===null,'no side margin: retain local fallback rather than move down');
-  check(api.outsideMediaPosition(viewport,viewport,76,36)===null,'no free margin leaves existing inset fallback');
-  check(api.outsideMediaPosition(rect(20,20,100,100),rect(0,0,60,60),76,36)===null,'small viewport safely rejected');
-  const tall=rect(400,40,780,1000);
-  const moved=rect(400,10,780,1000);
-  check(api.outsideMediaPosition(tall,viewport,76,36)?.top===40,'true top before scroll');
-  check(api.outsideMediaPosition(moved,viewport,76,36)?.top===10,'scroll follows real media top');
-  check(api.outsideMediaPosition(rect(400,-100,780,1000),viewport,76,36)===null,'scrolled-off top never pins toolbar to viewport');
-  check(!api.mediaTopVisible(tall,rect(400,80,780,800),viewport),'ancestor-clipped top rejected');
-  const narrow=rect(20,30,900,800),narrowVP=rect(0,0,990,900);
-  const stacked=api.outsideMediaPosition(narrow,narrowVP,76,36,[],{width:40,height:72});
-  check(stacked?.side==='right'&&stacked.vertical&&stacked.top===30,'narrow right margin stacks at original top');
+  const inset=api.mediaInsetPosition(portrait,portrait,76,36);
+  check(inset?.left===1187&&inset.top===12,'expanded toolbar at original right inset');
+  const menu=rect(1180,0,90,60);
+  const shifted=api.mediaInsetPosition(portrait,portrait,76,36,menu);
+  check(shifted?.left===1187&&shifted.top===68,'native close avoided along same right edge');
+  check(api.mediaInsetPosition(portrait,portrait,76,36,rect(1180,0,90,890))===null,'hide rather than cover native close or move left');
+  check(api.mediaInsetPosition(viewport,viewport,76,36)?.left===1562,'full viewport media uses inner corner');
+  check(api.mediaInsetPosition(rect(0,0,60,60),rect(0,0,60,60),76,36)===null,'small media safely rejected');
+  const tall=rect(400,40,780,1000),moved=rect(400,10,780,1000);
+  check(api.mediaInsetPosition(tall,rect(400,40,780,856),76,36)?.top===52,'original top before scroll');
+  check(api.mediaInsetPosition(moved,rect(400,10,780,886),76,36)?.top===22,'scroll follows original media top');
+  check(api.mediaInsetPosition(rect(400,-100,780,1000),rect(400,0,780,896),76,36)===null,'scrolled-off top never sticks');
+  check(api.mediaInsetPosition(tall,rect(400,80,780,800),76,36)===null,'ancestor-clipped top rejected');
+  check(!api.mediaTopVisible(tall,rect(400,80,780,800),viewport),'anchor visibility preserved');
+  check(api.mediaInsetPosition(tall,rect(400,40,730,800),76,36)===null,'clipped right edge never shifts left');
+  check(api.mediaInsetPosition(rect(400,850,780,1000),rect(400,850,780,46),76,36)===null,'bottom-clipped toolbar hidden');
+  check(api.mediaInsetPosition(portrait,portrait,NaN,36)===null,'invalid size rejected');
+  check(!source.includes('outsideMediaPosition')&&!source.includes('mmd-side-vertical')&&!source.includes('expandedIGLayout'),'obsolete external positioning removed');
+  check(source.includes('mediaInsetPosition(media,clip,w,h,close)')&&source.includes('mediaInsetPosition(media,clip,w,h,menu)'),'both platform viewers share inset geometry');
   check(source.includes('ensureThumbLayer().appendChild(group)'),'Threads thumbnails isolated from native carousel');
   check(source.includes("const pos=gridCorner(rect,clip,w,h)"),'IG grid positioning unchanged');
-  check(source.includes("group.classList.remove(CLASS+'-expanded-side')"),'IG local toolbar restored');
+  check(!source.includes("CLASS+'-expanded-side'"),'IG expanded toolbar no longer reparented');
   const first=rect(0,0,250,300),nextTile=rect(260,0,250,300);
   check(th.gridCorner(first,first,40,36)?.left===198,'first thumbnail has own corner');
   check(th.gridCorner(nextTile,nextTile,40,36)?.left===458,'second thumbnail has own corner');
