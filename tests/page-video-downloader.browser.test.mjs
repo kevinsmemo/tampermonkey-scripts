@@ -48,7 +48,7 @@ function cdp(socket){
     const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
   });
 }
-test('Chromium: independent approved iframe, same-origin ownership, denial and revocation', {timeout:60000,skip:!chrome&&process.env.PVD_REQUIRE_BROWSER!=='1'}, async()=>{
+test('Chromium: frame authorization, revocation and missing download button reproduction', {timeout:90000,skip:!chrome&&process.env.PVD_REQUIRE_BROWSER!=='1'}, async()=>{
   assert.ok(chrome,'Chromium/Chrome is required');
   let top,player,denied,proc,socket;
   const profile=mkdtempSync(join(tmpdir(),'pvd-chromium-'));
@@ -58,6 +58,17 @@ test('Chromium: independent approved iframe, same-origin ownership, denial and r
     top=await listen((req,res)=>{
       if(req.url==='/pvd.js')return sendJS(res);
       if(req.url==='/same')return child(res,top.origin,[[top.origin,player.origin]]);
+      if(req.url==='/repro'){
+        // No video element: a real successful page fetch without a player.
+        return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin,[])+
+          '<script>window.alert=msg=>{window.lastDiagnostic=String(msg)};</script>'+
+          '<script src="/pvd.js"></script><body><main>Owned fixture without HTML5 video</main>'+
+          '<script>window.fixtureReady=(async()=>{const names=["/fixture.m3u8","/opaque-manifest"];window.fetchedBodies=await Promise.all(names.map(async name=>{const r=await fetch(name);if(!r.ok)throw Error("fixture");return r.text()}));return true})();</script>');
+      }
+      if(req.url==='/fixture.m3u8'||req.url==='/opaque-manifest'){
+        res.writeHead(200,{'content-type':req.url==='/fixture.m3u8'?'application/vnd.apple.mpegurl':'text/plain','cache-control':'no-store'});
+        return res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nowned-segment.ts\n#EXT-X-ENDLIST\n');
+      }
       const approved=[[top.origin,player.origin]];
       html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin,approved)+
         '<script src="/pvd.js"></script><style>iframe{display:block;width:320px;height:180px;border:0;margin:2px}</style><body>'+
@@ -83,6 +94,25 @@ test('Chromium: independent approved iframe, same-origin ownership, denial and r
     assert.equal(await evaluate('(()=>{try{return !!document.getElementById("allowed").contentDocument?.body}catch{return false}})()'),false,'parent cannot read cross-origin DOM');
     await evaluate('delete reports.allowed;document.getElementById("allowed").contentWindow.postMessage("revoke","*")');
     await until(async()=>{const data=await evaluate('window.inspectFrames()');return data.allowed===0&&data.same===1;},'revocation removes independent control without touching same-origin control');
+
+    // Reproduce the missing download button independently of iframe approval.
+    await send('Page.navigate',{url:top.origin+'/repro'});
+    await until(async()=>await evaluate('location.pathname==="/repro"&&window.fetchedBodies?.length===2'),'both owned playlists fetched');
+    const resources=await until(async()=>{
+      const items=await evaluate('performance.getEntriesByType("resource").filter(x=>/fixture\\.m3u8$|opaque-manifest$/.test(x.name)).map(x=>({path:new URL(x.name).pathname,mime:x.contentType||"",status:x.responseStatus}))');
+      return items?.length===2?items:false;
+    },'both resource timing entries present');
+    assert.ok((await evaluate('window.fetchedBodies')).every(x=>x.startsWith('#EXTM3U')));
+    const point=await until(async()=>await evaluate('(()=>{const controls=[...document.querySelectorAll("[data-pvd-control]")].filter(x=>!x.hidden);if(controls.length!==1)return null;const h=controls[0];if(h.style.transform.startsWith("translate3d("))return null;const r=h.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()'),'only fallback diagnostic button present');
+    assert.equal(await evaluate('document.querySelectorAll("video").length'),0);
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',x:point.x,y:point.y,button:'left',clickCount:1});
+    await send('Input.dispatchMouseEvent',{type:'mouseReleased',x:point.x,y:point.y,button:'left',clickCount:1});
+    const diagnostic=await until(async()=>await evaluate('window.lastDiagnostic'),'click fallback and collect diagnostic');
+    assert.match(diagnostic,/可讀取影片：0；顯示按鈕：0/);
+    assert.match(diagnostic,/文件候選 HLS：1；DASH：0/);
+    console.log('REPRO: both playlist bodies start with #EXTM3U, yet only one is detected and no download control is shown.');
+    console.log('REPRO_RESOURCE_METADATA: '+JSON.stringify(resources));
+    console.log('REPRO_DIAGNOSTIC: '+diagnostic.replace(/\n/g,' | '));
   }finally{
     socket?.close();if(proc){proc.kill('SIGTERM');await Promise.race([new Promise(resolve=>proc.once('exit',resolve)),sleep(1500)]);if(proc.exitCode===null)proc.kill('SIGKILL');}
     for(const item of [top,player,denied])if(item)await new Promise(resolve=>item.server.close(resolve));
