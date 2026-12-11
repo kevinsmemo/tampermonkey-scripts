@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 2.1.0 (development per-video quality menu, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 2.1.1 (development diagnostic fallback, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -138,3 +138,9 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 - Keep the 36 px per-video circle (30 px for thumbnails). An explicit click on a known HLS source reads only its bounded manifest using the normal Fetch/CORS transport and shows up to 50 declared quality options in descending order. Unknown resolution and unavailable separate-audio options are labeled; no guessed file size or child-playlist duration. The selected variant is revalidated against the freshly fetched master before the existing download engine reads media. Changed or nested master choices fail closed rather than silently choosing another quality.
 - Direct files retain one-click download. Blob videos offer a local-file attempt or existing explicit candidate confirmation; do not automatically assign unrelated Resource Timing entries. No keys, credentials, or protected content are acquired. No new grants, external services, or runtime dependencies. Shift-click remains available for fMP4 disk mode.
 - At most one quality panel open. Close on outside pointer, Escape, fullscreen, invalidated source, disable or removal; abort pending manifest inspection and detach listeners. Constrain panel to the current document viewport. Browser keyboard/iframe/layout acceptance remains pending.
+
+## v2.1.1 independent page diagnostics
+
+- Enabled sites without visible per-video controls now have a 36 px circular diagnostic-only i button in the lower-right viewport corner. Hide it while a video control is visible, on fullscreen entry, and when the site is disabled. The existing Tampermonkey diagnostic command provides the same page-level report.
+- Count accessible videos, visible overlays, accessible/inaccessible/limited iframes, and HLS/DASH Resource Timing candidates per accessible document independently of player detection. Include reasons for hidden overlays; report no resource URLs or credentials. Counts are per-document, not proof of attribution or downloadability. An inaccessible iframe does not establish encryption or DRM.
+- No new network requests, hooks, host permissions, polling, cross-origin iframe access, or download paths. Actual site-specific cause and browser acceptance remain unverified. Tests cover diagnostic visibility conditions, counts without videos, and privacy.

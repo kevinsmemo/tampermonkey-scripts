@@ -11,7 +11,7 @@ import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:c
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,inlineChoices,matchInlineQuality,panelGeometry,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,inlineChoices,matchInlineQuality,panelGeometry,pageDiagnosticSummary,pageDiagnosticText,shouldShowFallback,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -825,4 +825,33 @@ test('quality panel geometry fits narrow viewports and flips above near bottom',
   assert.equal(up.up,true);assert.ok(up.maxHeight>200);
   const p3={left:10,top:10,width:30,height:30},n=p.panelGeometry(p3,{width:140,height:160});
   assert.equal(n.width,124);assert.equal(p3.left+n.left,8);
+});
+
+test('diagnostic fallback only appears on enabled non-fullscreen pages without visible controls',()=>{
+  assert.equal(p.shouldShowFallback(true,false,0),true);
+  assert.equal(p.shouldShowFallback(false,false,0),false);
+  assert.equal(p.shouldShowFallback(true,true,0),false);
+  assert.equal(p.shouldShowFallback(true,false,1),false);
+});
+test('page diagnostics count resource candidates even with no accessible videos and omit private URLs',()=>{
+  const top={},child={};
+  const info={docs:[top,child],frames:3,blocked:2,limited:0};
+  const resources=new Map([[top,[{kind:'hls',url:'https://example.invalid/synthetic?token=private'}]],[child,[{kind:'hls'},{kind:'dash'}]]]);
+  let calls=0;
+  const summary=p.pageDiagnosticSummary(info,[],doc=>{calls++;return resources.get(doc);},new Map());
+  assert.equal(calls,2);
+  assert.deepEqual(plain(summary),{videos:0,shown:0,frames:3,readable:1,blocked:2,limited:0,hls:2,dash:1});
+  const msg=p.pageDiagnosticText(summary);
+  assert.match(msg,/文件候選 HLS：2；DASH：1/);
+  assert.match(msg,/未確認歸屬/);
+  assert.match(msg,/未讀取到 HTML5 Video/);
+  assert.ok(!msg.includes('https://'));
+  assert.ok(!msg.includes('private'));
+});
+test('diagnostics distinguish inaccessible or hidden overlays from visible ones',()=>{
+  const a={},b={},c={},d={},info={docs:[{}],frames:0,blocked:0,limited:0};
+  const entries=new Map([[a,{host:{isConnected:true,hidden:true}}],[b,{host:{isConnected:false,hidden:false}}],[c,{host:{isConnected:true,hidden:false}}]]);
+  const summary=p.pageDiagnosticSummary(info,[a,b,c,d],()=>[],entries);
+  assert.equal(summary.videos,4);assert.equal(summary.shown,1);
+  assert.match(p.pageDiagnosticText({...summary,shown:0}),/尚未有符合定位及可見性條件/);
 });

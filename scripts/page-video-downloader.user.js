@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      2.1.0
+// @version      2.1.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='2.1.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='2.1.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -201,8 +201,8 @@
     if(!ctx)return;
     ctx.observer?.disconnect();ctx.cache.clear();discoveryContexts.delete(doc);
   }
-  function playerManifests(video,page){
-    const doc=video.ownerDocument,perf=doc?.defaultView?.performance||window.performance;
+  function documentManifests(doc,page){
+    const perf=doc?.defaultView?.performance||window.performance;
     const base=doc?.URL||page,ctx=discoveryContexts.get(doc);
     try{
       if(!ctx)return manifestCandidates(perf?.getEntriesByType('resource')||[],base);
@@ -213,6 +213,7 @@
       return ctx.cache.list(base);
     }catch(_){return [];}
   }
+  function playerManifests(video,page){return documentManifests(video.ownerDocument,page);}
   function selectManifest(candidates,raw){
     if(typeof raw!=='string'||!/^\d+$/.test(raw.trim()))return null;
     const i=Number(raw.trim());
@@ -1106,6 +1107,48 @@
   // One job per video. Jobs contain abort controllers, never credentials or histories.
   const entries=new Map(),busy=new WeakSet(),jobs=new Map(),observed=new Set(),frameContexts=new Map();
   let observer=null,resize=null,timer=null,frame=null,scrollTimer=null,enabled=false;
+  // Diagnostics must not depend on an eligible visible player. Count browser-
+  // exposed entries only, without issuing requests or printing resource URLs.
+  function pageDiagnosticSummary(info,videos,manifestReader,entryMap){
+    let hls=0,dash=0,shown=0;
+    for(const doc of info.docs){
+      for(const item of manifestReader(doc)){
+        if(item.kind==='hls')hls++;
+        else if(item.kind==='dash')dash++;
+      }
+    }
+    for(const video of videos){
+      const entry=entryMap.get(video);
+      if(entry?.host?.isConnected&&!entry.host.hidden)shown++;
+    }
+    return {videos:videos.length,shown,frames:info.frames,readable:Math.max(0,info.docs.length-1),
+      blocked:info.blocked,limited:info.limited,hls,dash};
+  }
+  function pageDiagnosticText(summary){
+    const {videos,shown,frames,readable,blocked,limited,hls,dash}=summary;
+    const lines=['Page Video Downloader '+VERSION,'網站已啟用',
+      '可讀取影片：'+videos+'；顯示按鈕：'+shown,
+      'iframe：'+frames+'；可讀取：'+readable+'；不可讀取或未載入：'+blocked,
+      '文件候選 HLS：'+hls+'；DASH：'+dash+'（未確認歸屬，不代表可下載）'];
+    if(limited)lines.push('超過 iframe 掃描上限：'+limited);
+    if(blocked)lines.push('跨來源或沙箱 iframe 不可讀取，未嘗試跨越瀏覽器限制。');
+    if(!videos)lines.push('目前未讀取到 HTML5 Video；候選資源偵測仍可獨立進行。');
+    if(videos&&!shown)lines.push('已找到影片，但尚未有符合定位及可見性條件的按鈕。');
+    return lines.join('\n');
+  }
+  function pageDiagnostic(){
+    const info=discoverDocuments(document,origin),videos=allVideos(info);
+    const summary=pageDiagnosticSummary(info,videos,doc=>documentManifests(doc,location.href),entries);
+    const details=videos.slice(0,20).map((v,i)=>{
+      const e=entries.get(v),r=videoRect(v,innerWidth,innerHeight);
+      const reason=isFullscreen()?'全螢幕':!activeVideo(v)||!videoVisible(v)?'影片不可見':
+        e?e.host.hidden?(e.reason||'等待畫面更新'):'已顯示':
+        r.width<80||r.height<60?'可見區域太小或在視窗外':'尚未建立';
+      return (i+1)+'. '+Math.round(r.width)+' × '+Math.round(r.height)+'：'+reason;
+    });
+    return pageDiagnosticText(summary)+(details.length?'\n'+details.join('\n'):'')+
+      (videos.length>20?'\n其餘略':'');
+  }
   function diagnostic(video){
     if(video){
       const media=sourceFor(video,location.href);
@@ -1120,10 +1163,7 @@
       if(entry?.button.dataset.state==='protected')details+='\n上次下載：'+entry.button.title;
       return details+'\n'+overlayDiagnostic([video]);
     }
-    const info=discoverDocuments(document,origin),all=allVideos(info);
-    if(!all.length)return labels[info.frames?'iframe':'none']+'\n可讀取 iframe：'+(info.docs.length-1)+'；不可讀取或尚未載入：'+info.blocked;
-    const candidates=visibleVideos(all,innerWidth,innerHeight);
-    return (candidates.length>1?labels.ambiguous:candidates.length===1?'已找到可見影片':labels.none)+'\n'+overlayDiagnostic(candidates.map(x=>x.video));
+    return pageDiagnostic();
   }
   function overlayDiagnostic(videos){
     const lines=videos.slice(0,20).map((v,i)=>{
@@ -1455,9 +1495,31 @@
     return [document,...frameContexts.keys()].some(doc=>!!(doc.fullscreenElement||doc.webkitFullscreenElement))||
       [...entries.keys()].some(v=>v.webkitDisplayingFullscreen===true);
   }
+  // A diagnostic-only fallback, never a download or source-selection action.
+  // It appears on enabled pages with no visible per-video controls, even if
+  // the player is inaccessible. No new request, polling or permissions.
+  let fallbackHost=null;
+  function shouldShowFallback(enabled,fullscreen,shown){return enabled&&!fullscreen&&shown===0;}
+  function removeFallback(){fallbackHost?.remove();fallbackHost=null;}
+  function syncFallback(fullscreen,shown){
+    if(!shouldShowFallback(enabled,fullscreen,shown)){removeFallback();return;}
+    if(fallbackHost?.isConnected)return;
+    const host=document.createElement('div');host.dataset.pvdControl='1';
+    Object.assign(host.style,{position:'fixed',right:'12px',bottom:'12px',width:'36px',height:'36px',zIndex:'2147482999'});
+    const shadow=host.attachShadow({mode:'closed'}),style=document.createElement('style'),button=document.createElement('button');
+    style.textContent=':host{color-scheme:dark}button{box-sizing:border-box;width:100%;height:100%;border:1px solid #ffffff36;border-radius:50%;background:#111e;color:white;cursor:pointer;font:600 18px system-ui,sans-serif;box-shadow:0 2px 8px #0005}button:hover,button:focus-visible{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}';
+    button.type='button';button.textContent='i';
+    button.title='影片偵測診斷（未顯示下載按鈕）';button.setAttribute('aria-label',button.title);
+    button.addEventListener('pointerdown',event=>event.stopPropagation());
+    button.addEventListener('click',event=>{
+      event.preventDefault();event.stopPropagation();
+      if(enabled&&enabledOrigins().includes(origin)&&!isFullscreen())alert(pageDiagnostic());
+    });
+    shadow.append(style,button);document.documentElement.appendChild(host);fallbackHost=host;
+  }
   function onFullscreenChange(){
     // Hide synchronously on entry, before the next animation frame.
-    if(isFullscreen()){closeQualityMenu();for(const e of entries.values())e.host.hidden=true;}
+    if(isFullscreen()){removeFallback();closeQualityMenu();for(const e of entries.values())e.host.hidden=true;}
     scheduleLayout();scheduleScan();
   }
   function layout(){
@@ -1488,6 +1550,7 @@
         if(openQualityEntry===e)placeQualityMenu(e,p,viewport(e.video));
       }
     }
+    syncFallback(fullscreen,plans.filter(([,p])=>!!p).length);
   }
   function scheduleLayout(){if(enabled&&frame===null)frame=requestAnimationFrame(layout);}
   function scan(){
@@ -1572,7 +1635,7 @@
     scan();
   }
   function stop(){
-    enabled=false;closeQualityMenu();for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
+    enabled=false;removeFallback();closeQualityMenu();for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
     clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrollTimer=null;observed.clear();
     if(frame!==null)cancelAnimationFrame(frame);frame=null;
     document.removeEventListener('load',frameLoad,true);
@@ -1599,7 +1662,7 @@
   });
   GM_registerMenuCommand('診斷目前影片',()=>{
     if(!enabled)return alert('請先啟用目前網站');
-    alert(diagnostic(current()));
+    alert(pageDiagnostic());
   });
   GM_registerMenuCommand('指定 Blob 網址下載',()=>{
     if(!enabled)return alert('請先啟用目前網站');
