@@ -173,9 +173,10 @@ test('download button stays inside the top-right corner even when outside space 
   assert.deepEqual(plain(p.corner(rect(100,-30,320,180),1280,720)),{left:376,top:8,width:36,height:36});
 });
 test('fullscreen hides all controls immediately and exit restores their original anchors',()=>{
-  const makeVideo=(left)=>({isConnected:true, getBoundingClientRect:()=>rect(left,50,320,180)});
+  const makeVideo=(left)=>({isConnected:true,duration:2784,getBoundingClientRect:()=>rect(left,50,320,180)});
   const v=makeVideo(100),w=makeVideo(500);
-  const e={video:v,host:{hidden:true,style:{},toggleAttribute(){}}},f={video:w,host:{hidden:true,style:{},toggleAttribute(){}}};
+  const state=video=>({video,duration:{textContent:''},host:{hidden:true,style:{},toggleAttribute(){}}});
+  const e=state(v),f=state(w);
   const doc={fullscreenElement:null,webkitFullscreenElement:null,elementsFromPoint:x=>[x<500?v:w]};
   v.nodeType=w.nodeType=1;v.closest=w.closest=()=>null;
   Object.assign(sandbox,{document:doc,innerWidth:1280,innerHeight:720});
@@ -184,6 +185,7 @@ test('fullscreen hides all controls immediately and exit restores their original
     p.layout();
     assert.equal(e.host.hidden,false);assert.equal(f.host.hidden,false);
     assert.equal(e.host.style.transform,'translate3d(376px,58px,0)');
+    assert.equal(e.duration.textContent,'46.4 分鐘');
     for(const key of ['fullscreenElement','webkitFullscreenElement']){
       doc[key]=v;p.onFullscreenChange();
       assert.equal(e.host.hidden,true);assert.equal(f.host.hidden,true);
@@ -454,6 +456,20 @@ test('explicit quality selection is bounded, validates input and omits source UR
   for(const invalid of ['0','4','1.5','1e0','99999999999999999999'])assert.throws(()=>p.chooseHLSQuality(variants,()=>invalid),/無效畫質/);
   assert.throws(()=>p.chooseHLSQuality(variants,()=>null),/取消/);
   assert.throws(()=>p.chooseHLSQuality(variants,()=> '3'),/分離音軌/);
+});
+test('one-click HLS selects a compatible rendition that fits the estimated download budget',async()=>{
+  const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2358308,RESOLUTION=1080x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=985845,RESOLUTION=720x720\nmedium.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=456504,RESOLUTION=480x480\nlow.m3u8';
+  const child='#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST',calls=[];
+  const read=async url=>{
+    calls.push(new URL(url).pathname);
+    if(url===base)return {url,bytes:enc.encode(master)};
+    if(url.endsWith('/medium.m3u8'))return {url,bytes:enc.encode(child)};
+    if(url.endsWith('/segment.ts'))return {url,bytes:ts(1)};
+    throw Error('unexpected read');
+  };
+  const result=await p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{},null,null,true,2779.2);
+  assert.equal(result.quality.height,720);
+  assert.deepEqual(calls,['/hls/index.m3u8','/hls/medium.m3u8','/hls/segment.ts']);
 });
 test('explicit HLS choice downloads only the selected clear variant and does not fall back when it is protected',async()=>{
   const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\nlow.m3u8';

@@ -40,7 +40,8 @@ const probe='<script>function controls(){return [...document.querySelectorAll("[
   'parent.postMessage({testFixture:true,controls:controls(),restored:Response.prototype.text===originalText,downloads,prompts,confirmations,alerts},"*")});</script>';
 function child(res,top,playlist){
   const cors=playlist?
-    '<script>document.querySelector("video").src=URL.createObjectURL(new MediaSource());'+
+    '<script>const video=document.querySelector("video");video.src=URL.createObjectURL(new MediaSource());'+
+    'Object.defineProperty(video,"duration",{value:2784});'+
     'fetch('+JSON.stringify(playlist)+').then(response=>response.text()).then(text=>parent.postMessage({fixtureBody:text},"*"));</script>':'';
   html(res,'<!doctype html><meta charset="utf-8"><title>Embedded fixture</title>'+apiStub(top)+
     '<script src="/pvd.js"></script><style>body{margin:0}video{display:block;width:280px;height:160px;background:#555}</style><body><video></video>'+probe+cors);
@@ -169,15 +170,28 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
     await send('Page.navigate',{url:top.origin+'/multiple'});
     await until(async()=>await evaluate('location.pathname==="/multiple"&&window.fetchedBodies?.length===2'),'standalone page reads two playlists');
     await clickNode(isManifestControl,'download control for several standalone HLS candidates');
-    await until(async()=>await evaluate('window.downloads?.some(name=>name.endsWith(".mp4"))'),'choosing a manifest submits an MP4');
-    const selection=await evaluate('({prompts,confirmations})');
-    assert.equal(selection.prompts.length,1);
-    assert.match(selection.prompts[0],/\/fixture\.m3u8/);
-    assert.match(selection.prompts[0],/\/opaque-manifest/);
+    await until(async()=>await evaluate('window.downloads?.some(name=>name.endsWith(".mp4"))'),'one click submits an MP4 when two candidates are available');
+    const selection=await evaluate('({downloads,prompts,confirmations,alerts})');
+    assert.equal(selection.downloads.length,1);
+    assert.deepEqual(selection.prompts,[]);
     assert.deepEqual(selection.confirmations,[]);
+    assert.deepEqual(selection.alerts,[]);
 
     await send('Page.navigate',{url:top.origin+'/cors'});
     await until(async()=>await evaluate('window.corsBody?.startsWith("#EXTM3U")'),'embedded player reads its cross-origin text playlist');
+    await until(async()=>{
+      const {root}=await send('DOM.getDocument',{depth:-1,pierce:true});
+      const matchingLabel=node=>node.children?.some(child=>child.nodeValue?.includes('46.4 分鐘'));
+      const control=findNode(root,node=>node.attributes?.includes('data-pvd-control')&&findNode(node,matchingLabel));
+      if(!control)return false;
+      const label=findNode(control,matchingLabel);
+      const {object}=await send('DOM.resolveNode',{nodeId:label.nodeId});
+      try{
+        const {result}=await send('Runtime.callFunctionOn',{objectId:object.objectId,
+          functionDeclaration:'function(){return this.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})}',returnByValue:true});
+        return result.value;
+      }finally{await send('Runtime.releaseObject',{objectId:object.objectId});}
+    },'embedded download control visibly shows 46.4 分鐘 before interaction');
     assert.equal(requests.get('/cross-manifest?format=hls-fixture'),1,'discovery does not probe the observed URL');
     const before=requests.get('/fixture.m4s')||0;
     await clickNode(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger'),'download control in ordinary embedded player');
@@ -191,19 +205,16 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
 
     await send('Page.navigate',{url:top.origin+'/gaps'});
     await until(async()=>await evaluate('location.pathname==="/gaps"&&window.corsBody?.startsWith("#EXTM3U")'),'embedded player with a missing TS segment loads');
-    await clickNode(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger'),'try full TS download first');
-    const salvage=node=>node.nodeName==='BUTTON'&&node.attributes?.includes('下載可讀片段（有缺片）');
-    await until(async()=>findNode((await send('DOM.getDocument',{depth:-1,pierce:true})).root,salvage),'partial download becomes available after a known missing segment');
+    await clickNode(node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger'),'download available TS from the initial control');
     const playerReport='document.getElementById("player").contentWindow.postMessage("inspect","*");window.playerReport';
-    const beforeSalvage=await until(async()=>await evaluate(playerReport),'initial failed attempt reports downloads');
-    assert.deepEqual(beforeSalvage.downloads,[]);
-    await clickNode(salvage,'download only the available TS segments');
     const partial=await until(async()=>{
       const value=await evaluate(playerReport);
       return value?.downloads.some(name=>name.endsWith('（缺 1 段）.ts'))?value:false;
-    },'partial TS is submitted with an explicit missing-segment filename');
+    },'first click submits partial TS with an explicit missing-segment filename');
+    assert.equal(partial.downloads.length,1,'default preferences submit a single file');
     assert.deepEqual(partial.prompts,[]);
     assert.deepEqual(partial.confirmations,[]);
+    assert.deepEqual(partial.alerts,[]);
   }finally{
     if(proc&&proc.exitCode===null&&proc.signalCode===null){
       const exited=new Promise(resolve=>proc.once('exit',resolve));

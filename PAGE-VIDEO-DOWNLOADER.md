@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.3.1 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click its download arrow. The script activates automatically in normal HTTP(S) pages and embedded players. A single source with a single quality starts downloading on the first click. Use the Tampermonkey site toggle to pause the script on a site.
+Version 3.3.2 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click the download arrow next to its duration. The button chooses the HLS rendition and starts the download immediately. When the server sends image-only gaps, the download continues and the TS filename reports the missing segment count. Alt-click still opens the advanced source and quality menu.
 
 ## Architecture / 維護指南
 
@@ -173,3 +173,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 
 - Accept a bounded PNG prefix followed by complete, clear MPEG-TS packets. Walk the PNG chunk lengths through IEND before validating the TS bytes.
 - If a segment contains only the PNG, the complete download stops and offers 「下載可讀片段」 on the video button. The resulting TS retains the available packets in playlist order and marks the number of missing segments in the filename. The JSON sidecar records their one-based indices. Invalid, scrambled or protected media still stops the download.
+
+## v3.3.2 one-click video download
+
+- Show the duration beside one download button per visible video. Prefer the master playlist when several renditions are detected for a single Blob player. Use the advertised bitrate and duration to find a compatible rendition within the buffered download budget.
+- The download skips confirmed PNG-only gaps in the same job. Partial output is labeled in the TS filename, and a JSON sidecar with gap indices is available through the existing JSON option. Malformed, scrambled and protected payloads still fail.
