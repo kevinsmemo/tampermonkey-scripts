@@ -14,7 +14,7 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition,guardThreadThumbEvent,thumbHitAction};')
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,viewerToolbarPosition,bindThumbAction,readyGridNode,gridCorner};')
     .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,outsideMediaPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
@@ -47,8 +47,7 @@ async function runSuite(source) {
   const jpeg=Uint8Array.from([255,216,255,224,0,4,0,0,255,218,0,2,1,2,255,217]);
   const j=api.xmpEmbed(jpeg,packet);check(j?.ext==='.jpg'&&api.xmpEmbed(j.bytes,packet)===null,'JPEG and existing XMP');
   const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
-  check(th.sameThumbBox(rect(0,0,300,400),rect(1,1,300,400)),'single slide anchor');
-  check(!th.sameThumbBox(rect(0,0,300,400),rect(0,0,600,400)),'not whole carousel');
+  check(th.readyGridNode===ig.readyGridNode&&th.gridCorner===ig.gridCorner,'shared IG and Threads thumbnail geometry');
   const p=th.viewerToolbarPosition(rect(375,0,900,896),rect(0,0,1650,896),76,36);
   check(p.left===1187&&p.top===12,'viewer inset fallback unchanged');
   const viewport=rect(0,0,1650,896),portrait=rect(375,0,900,896);
@@ -70,69 +69,34 @@ async function runSuite(source) {
   const narrow=rect(20,30,900,800),narrowVP=rect(0,0,990,900);
   const stacked=api.outsideMediaPosition(narrow,narrowVP,76,36,[],{width:40,height:72});
   check(stacked?.side==='right'&&stacked.vertical&&stacked.top===30,'narrow right margin stacks at original top');
-  check(source.includes("right:12px;left:auto;top:12px;z-index:100"),'Threads thumbnail corner unchanged');
+  check(source.includes('ensureThumbLayer().appendChild(group)'),'Threads thumbnails isolated from native carousel');
   check(source.includes("const pos=gridCorner(rect,clip,w,h)"),'IG grid positioning unchanged');
   check(source.includes("group.classList.remove(CLASS+'-expanded-side')"),'IG local toolbar restored');
-  const thumbGroup={isConnected:true},thumbButton={},thumbSVG={},nativeImage={};
-  const actions=new WeakMap();let activations=0;
-  actions.set(thumbGroup,()=>activations++);
-  const evt=(type,path,extra={})=>({type,button:0,key:'',stopped:false,prevented:false,
-    composedPath:()=>path,stopImmediatePropagation(){this.stopped=true;},
-    preventDefault(){this.prevented=true;},...extra});
-  let e=evt('pointerdown',[thumbSVG,thumbButton,thumbGroup]);
-  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&!e.prevented&&activations===0,'thumbnail pointer capture preserves native focus');
-  e=evt('pointerup',[thumbButton,thumbGroup]);
-  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&activations===0,'thumbnail pointer up cannot trigger native viewer');
-  e=evt('click',[thumbSVG,thumbButton,thumbGroup]);
-  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&e.prevented&&activations===1,'thumbnail icon click downloads once before ancestor handlers');
-  e=evt('click',[thumbGroup]);
-  check(th.guardThreadThumbEvent(e,actions)&&activations===2,'toolbar padding activates its single download');
-  e=evt('click',[nativeImage]);
-  check(!th.guardThreadThumbEvent(e,actions)&&!e.stopped&&!e.prevented&&activations===2,'native image click still opens viewer');
-  e=evt('keydown',[thumbButton,thumbGroup],{key:'Enter'});
-  check(th.guardThreadThumbEvent(e,actions)&&e.stopped&&!e.prevented&&activations===2,'keyboard keeps native button activation');
-  e=evt('keydown',[thumbButton,thumbGroup],{key:'Tab'});
-  check(!th.guardThreadThumbEvent(e,actions)&&!e.stopped,'tab navigation unaffected');
-  e=evt('dblclick',[thumbButton,thumbGroup]);
-  check(th.guardThreadThumbEvent(e,actions)&&e.prevented&&activations===2,'double click does not invoke another handler');
-  e=evt('auxclick',[thumbButton,thumbGroup],{button:1});
-  check(th.guardThreadThumbEvent(e,actions)&&e.prevented&&activations===2,'middle click cannot open native viewer');
-  actions.delete(thumbGroup);
-  e=evt('click',[thumbButton,thumbGroup]);
-  check(!th.guardThreadThumbEvent(e,actions)&&activations===2,'removed thumbnail action no longer captured');
-  check(source.includes('window.addEventListener(type,e=>guardThreadThumbEvent')&&source.includes('{capture:true,passive:'),'window capture installed');
-  check(source.includes("action.entry=entry;thumbnailActions.set(group,action)")&&!source.includes("button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node)"),'single activation route');
-  // A second-slide interaction layer can receive the native event even
-  // though the actual download button is present underneath in the hit stack.
-  const secondGroup={isConnected:true,hidden:false,getBoundingClientRect:()=>rect(260,20,40,36)};
-  const secondNode={isConnected:true,getBoundingClientRect:()=>rect(100,0,212,250)};
-  const surface={closest:()=>null},otherSurface={closest:()=>null};
-  const host={isConnected:true,contains:n=>n===secondNode||n===surface};
-  secondGroup.parentElement=host;
-  const card={contains:n=>n===surface};
-  const groupHit={closest:()=>secondGroup};
-  const secondAction=()=>activations++;
-  secondAction.entry={card,host,node:secondNode};
-  actions.set(secondGroup,secondAction);
-  const hits=()=>[surface,groupHit,secondNode];
-  e=evt('click',[surface],{target:surface,clientX:270,clientY:30,detail:1});
-  check(th.guardThreadThumbEvent(e,actions,hits)&&e.prevented&&activations===3,'second slide transparent layer activates only registered toolbar');
-  e=evt('click',[surface],{target:surface,clientX:200,clientY:30,detail:1});
-  check(!th.guardThreadThumbEvent(e,actions,hits)&&activations===3,'outside toolbar keeps native action');
-  e=evt('click',[otherSurface],{target:otherSurface,clientX:270,clientY:30,detail:1});
-  check(!th.guardThreadThumbEvent(e,actions,hits),'unrelated post rejected');
-  const nativePanorama={closest:q=>q.startsWith('button')?{matches:()=>false}:null};
-  card.contains=n=>n===surface||n===nativePanorama;
-  e=evt('click',[nativePanorama],{target:nativePanorama,clientX:270,clientY:30,detail:1});
-  check(!th.guardThreadThumbEvent(e,actions,hits),'native panorama control not hijacked');
-  e=evt('click',[surface],{target:surface,clientX:270,clientY:30,detail:1});
-  check(!th.guardThreadThumbEvent(e,actions,()=>[surface,secondNode]),'clipped or absent toolbar rejected');
-  secondGroup.hidden=true;
-  check(!th.guardThreadThumbEvent(e,actions,hits),'hidden toolbar rejected');
-  secondGroup.hidden=false;
-  e=evt('click',[surface],{target:surface,clientX:270,clientY:30,detail:0});
-  check(!th.guardThreadThumbEvent(e,actions,hits),'keyboard or synthetic native click not redirected by coordinates');
-  check(source.includes('return positioned||fallback;'),'prefer outer single-slide positioned wrapper');
+  const first=rect(0,0,250,300),nextTile=rect(260,0,250,300);
+  check(th.gridCorner(first,first,40,36)?.left===198,'first thumbnail has own corner');
+  check(th.gridCorner(nextTile,nextTile,40,36)?.left===458,'second thumbnail has own corner');
+  check(th.gridCorner(nextTile,rect(260,0,180,300),40,36)===null,'partially clipped second thumbnail hidden');
+  check(th.gridCorner(rect(260,-80,250,300),rect(260,0,250,220),40,36)===null,'no sticky thumbnail on scroll');
+  const callbacks=[];
+  function control(){return {hidden:false,isConnected:true,disabled:false,handlers:{},addEventListener(type,fn){this.handlers[type]=fn;}};}
+  const groups=[control(),control()],buttons=[control(),control()];
+  for(let i=0;i<2;i++)th.bindThumbAction(groups[i],buttons[i],()=>callbacks.push(i));
+  const click=()=>({preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;},stopImmediatePropagation(){this.immediate=true;}});
+  let evt=click();buttons[0].handlers.click(evt);
+  check(callbacks.join(',')==='0'&&evt.prevented&&evt.stopped&&evt.immediate,'first portal button direct action');
+  evt=click();buttons[1].handlers.click(evt);
+  check(callbacks.join(',')==='0,1','second portal button independent direct action');
+  buttons[1].disabled=true;buttons[1].handlers.click(click());
+  check(callbacks.length===2,'disabled download not repeated');
+  buttons[1].disabled=false;groups[1].hidden=true;buttons[1].handlers.click(click());
+  check(callbacks.length===2,'hidden toolbar cannot activate');
+  groups[1].hidden=false;groups[1].isConnected=false;buttons[1].handlers.click(click());
+  check(callbacks.length===2,'detached toolbar cannot activate');
+  check(!source.includes('guardThreadThumbEvent')&&!source.includes('thumbHitAction'),'no global click redirection');
+  check(source.includes('mmd-threads-scrolling{visibility:hidden}')&&source.includes('layoutThumbs();thumbLayer?.classList.remove'),'hide during scroll until geometry updated');
+  check(source.includes('clearThumbLayer();'),'copy capture removes portal');
+  check(source.includes('if(!readyGridNode')||source.includes('.filter(readyGridNode)'),'wait for loaded thumbnail');
+  check(!source.includes('tm-threads-thumbnail-anchor'),'no native thumbnail positioning class');
   const loaded={isConnected:true,tagName:'IMG',complete:true,naturalWidth:200,naturalHeight:300};
   check(ig.readyGridNode(loaded),'loaded grid image');
   check(!ig.readyGridNode({...loaded,complete:false}),'unloaded grid image rejected');
