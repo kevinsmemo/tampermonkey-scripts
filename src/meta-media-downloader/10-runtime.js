@@ -264,7 +264,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.8',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.9',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -485,3 +485,17 @@
     return out;
   }
 
+
+  // Shared Instagram/Threads thumbnail readiness and original-corner geometry.
+  function readyGridNode(node){
+    if(!node?.isConnected)return false;
+    if(node.tagName==='IMG')return node.complete===true&&node.naturalWidth>0&&node.naturalHeight>0;
+    if(node.tagName==='VIDEO')return node.readyState>=1&&node.videoWidth>0&&node.videoHeight>0;
+    return false;
+  }
+  function gridCorner(rect,visible,w,h){
+    if(rect.width<w+8||rect.height<h+8)return null;
+    const x=rect.right-w-12,y=rect.top+12;
+    if(x<visible.left||y<visible.top||x+w>visible.right||y+h>visible.bottom)return null;
+    return {left:Math.round(x),top:Math.round(y)};
+  }
