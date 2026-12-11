@@ -950,6 +950,28 @@ test('inline quality uses exact current variant rather than stale ordinal, and r
   await assert.rejects(p.hlsDownload(base,()=>true,()=>{},readWith(master),new AbortController(),async()=>{},null,{variant:null}),p.HLSError);
   assert.deepEqual(calls,[base]);
 });
+test('quality choices estimate size from the known duration and warn near the buffered limit',()=>{
+  const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1048576,RESOLUTION=1280x720\nlow.m3u8';
+  const plan=p.parseHLS(master,base,true),options=p.inlineChoices(plan,800);
+  assert.match(options[0].detail,/763 MiB，可能超過 512 MiB 上限/);
+  assert.equal(options[0].disabled,false);
+  assert.match(options[1].detail,/約 100 MiB$/);
+  assert.ok(p.inlineChoices(plan).every(x=>!x.detail.includes('MiB')));
+});
+test('a menu choice reuses its master only for the same source and still validates it',async()=>{
+  const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\nhigh.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nlow.m3u8';
+  const variant=p.parseHLS(master,base,true).variants[1],calls=[];
+  const read=async url=>{calls.push(url);return {url,bytes:url===base?enc.encode(master):url.endsWith('/low.m3u8')?enc.encode('#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST'):ts(1)};};
+  const run=inline=>p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{},null,inline);
+  const kept={url:base,source:base,bytes:enc.encode(master)};
+  assert.equal((await run({variant,master:kept})).quality.height,720);
+  assert.ok(!calls.includes(base));
+  calls.length=0;await run({variant,master:{...kept,source:base+'?other'}});
+  assert.equal(calls[0],base);
+  calls.length=0;
+  await assert.rejects(run({variant,master:{...kept,bytes:enc.encode(master.replace('#EXTM3U','#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=AES-128,URI="synthetic.key"'))}}),p.HLSError);
+  assert.deepEqual(calls,[]);
+});
 test('quality panel geometry fits narrow viewports and flips above near bottom',()=>{
   const p1={left:25,top:20,width:36,height:36};
   const g=p.panelGeometry(p1,{width:320,height:180});

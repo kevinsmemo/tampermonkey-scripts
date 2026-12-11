@@ -75,15 +75,15 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
   try{
     player=await listen((req,res)=>{
       if(req.url==='/pvd.js')return sendJS(res);
-      const playlist=req.url==='/gap-child'?'/gap.m3u8':req.url==='/cors-child'?'/cross-manifest?format=hls-fixture':null;
+      const playlist=req.url==='/quality-child'?'/quality-master.m3u8':req.url==='/gap-child'?'/gap.m3u8':req.url==='/cors-child'?'/cross-manifest?format=hls-fixture':null;
       return child(res,top.origin,playlist?top.origin+playlist:null);
     });
     top=await listen((req,res)=>{
       requests.set(req.url,(requests.get(req.url)||0)+1);
       if(req.url==='/pvd.js')return sendJS(res);
       if(req.url==='/same')return child(res,top.origin);
-      if(req.url==='/cors'||req.url==='/gaps'){
-        const childPath=req.url==='/gaps'?'/gap-child':'/cors-child';
+      if(req.url==='/cors'||req.url==='/gaps'||req.url==='/qualities'){
+        const childPath=req.url==='/qualities'?'/quality-child':req.url==='/gaps'?'/gap-child':'/cors-child';
         return html(res,'<!doctype html><meta charset="utf-8">'+apiStub(top.origin)+
           '<script>window.addEventListener("message",event=>{if(event.origin!=='+JSON.stringify(player.origin)+')return;'+
           'if(event.data?.testFixture)window.playerReport=event.data;if(event.data?.fixtureBody)window.corsBody=event.data.fixtureBody});</script>'+
@@ -107,6 +107,11 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
         if(req.url.startsWith('/cross-manifest'))headers['access-control-allow-origin']=player.origin;
         res.writeHead(200,headers);
         return res.end('#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\nfixture.m4s\n#EXT-X-ENDLIST\n');
+      }
+      if(/^\/quality-(?:master|high|low)\.m3u8$/.test(req.url)){
+        res.writeHead(200,{'content-type':'application/vnd.apple.mpegurl','cache-control':'no-store','access-control-allow-origin':player.origin});
+        if(req.url==='/quality-master.m3u8')return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1920x1080\nquality-high.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=1280x720\nquality-low.m3u8\n');
+        return res.end('#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:4,\nfixture.m4s\n#EXT-X-ENDLIST\n');
       }
       if(req.url==='/init.mp4'||req.url==='/fixture.m4s'){
         const types=req.url==='/init.mp4'?['ftyp','moov']:['moof','mdat'];
@@ -200,8 +205,26 @@ test('Chromium: automatic frame and HLS discovery, download and site opt-out', {
       return value?.downloads.some(name=>name.endsWith('.mp4'))?value:false;
     },'one click submits the cross-origin MP4');
     assert.equal(requests.get('/fixture.m4s'),before+1);
+    assert.equal(requests.get('/cross-manifest?format=hls-fixture'),2,'one click reads a single-quality playlist once');
     assert.deepEqual(exported.prompts,[]);
     assert.deepEqual(exported.confirmations,[]);
+
+    await send('Page.navigate',{url:top.origin+'/qualities'});
+    await until(async()=>await evaluate('location.pathname==="/qualities"&&window.corsBody?.startsWith("#EXTM3U")'),'embedded player with two qualities loads');
+    const masterReads=requests.get('/quality-master.m3u8'),isTrigger=node=>node.nodeName==='BUTTON'&&node.attributes?.includes('trigger');
+    const hasText=text=>node=>node.nodeName==='BUTTON'&&node.attributes?.includes('option')&&!!findNode(node,child=>child.nodeValue?.startsWith(text));
+    await clickNode(isTrigger,'download control opens the quality menu');
+    await until(async()=>{const {root}=await send('DOM.getDocument',{depth:-1,pierce:true});return findNode(root,hasText('1080p'))&&findNode(root,hasText('720p'));},'menu lists both qualities');
+    const inspectQuality='document.getElementById("player").contentWindow.postMessage("inspect","*");window.playerReport';
+    assert.deepEqual((await until(async()=>await evaluate(inspectQuality),'quality frame report')).downloads,[],'no download starts before a choice');
+    assert.equal(requests.get('/quality-low.m3u8'),undefined);
+    await clickNode(hasText('720p'),'720p option');
+    const chosen=await until(async()=>{const value=await evaluate(inspectQuality);return value?.downloads.length?value:false;},'one choice submits the file');
+    assert.equal(chosen.downloads.length,1);
+    assert.deepEqual([chosen.prompts,chosen.confirmations,chosen.alerts],[[],[],[]]);
+    assert.equal(requests.get('/quality-low.m3u8'),1);
+    assert.equal(requests.get('/quality-high.m3u8'),undefined,'the other quality is never read');
+    assert.equal(requests.get('/quality-master.m3u8'),masterReads+1,'the menu response is reused by the download');
 
     await send('Page.navigate',{url:top.origin+'/gaps'});
     await until(async()=>await evaluate('location.pathname==="/gaps"&&window.corsBody?.startsWith("#EXTM3U")'),'embedded player with a missing TS segment loads');

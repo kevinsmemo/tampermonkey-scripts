@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.3.3 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video and click the download arrow next to its duration. The downloader can fill PNG-only gaps from time-aligned renditions in the same HLS master. The TS filename identifies repaired segments and any remaining gaps. Alt-click opens the advanced source and quality menu.
+Version 3.4.0 (development). Import `scripts/page-video-downloader.user.js` into Tampermonkey, play the video, click the download arrow next to its duration and pick a quality. A video with a single quality starts at once. The downloader can fill PNG-only gaps from time-aligned renditions in the same HLS master. The TS filename identifies repaired segments and any remaining gaps. Alt-click opens the advanced source and quality menu.
 
 ## Architecture / 維護指南
 
@@ -183,3 +183,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 
 - Retry the original rendition once with a fresh fetch when a segment contains only PNG. If it is still unavailable, only sibling clear AVC/AAC MPEG-TS VOD renditions from the same master qualify. Repair requires matching segment boundaries, program PIDs and audio/video timestamps near the original neighbors, and an IDR at the replacement boundary.
 - Preserve the original media bytes and DTS/PTS, adjust MPEG-TS continuity counters at segment joins, and keep the result in TS when multiple renditions contribute. The JSON sidecar can list repaired and unrecoverable segment indices.
+
+## v3.4.0 quality menu on click
+
+- A normal click on the player control lists the qualities in the detected master playlist, with an upper size estimate, and one choice starts the download. A single quality starts immediately, as does a player too small for the panel. Alt-click keeps the source list and disk mode. The control for pages without a video element still selects automatically.
+- The menu retries transient playlist errors and offers a retry row. The chosen download reuses the master response that the menu read, then applies the same protection and variant checks.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      3.3.3
+// @version      3.4.0
 // @description  Detect playable video and download unencrypted HLS VOD with lossless MP4 remux.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-disabled-origins-v1', origin=location.origin;
   const topDocument=window.top===window.self;
-  const VERSION='3.3.3', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='3.4.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   function disabledOrigins(){
@@ -744,13 +744,20 @@
     if(!found||chosen.externalAudio)hlsFail('HLS：畫質清單已變更，請重新選擇');
     return found;
   }
-  function inlineChoices(plan){
+  function inlineChoices(plan,duration=null){
     if(plan.kind==='media')return [{label:'原始畫質',detail:'HLS · '+formatETA(Math.round(plan.duration)),variant:null,disabled:false}];
     return plan.variants.slice(0,50).map((v,i)=>({
       label:(v.height?v.height+'p':'解析度未宣告')+(i===0?' · 最高畫質':''),
-      detail:'HLS'+(v.bandwidth?' · '+(v.bandwidth/1000000).toFixed(2)+' Mbps':'')+(v.externalAudio?' · 分離音軌不支援':''),
+      detail:'HLS'+(v.bandwidth?' · '+(v.bandwidth/1000000).toFixed(2)+' Mbps':'')+choiceSize(v,duration)+(v.externalAudio?' · 分離音軌不支援':''),
       variant:v,disabled:v.externalAudio
     }));
+  }
+  // BANDWIDTH is usually a peak rate, so this is an upper estimate. Warn rather
+  // than disable: the real file can still fit the buffered download limit.
+  function choiceSize(variant,duration){
+    if(!variant.bandwidth||!positiveNumber(duration))return '';
+    const bytes=variant.bandwidth*duration/8;
+    return ' · 約 '+Math.round(bytes/1048576)+' MiB'+(bytes>HLS_LIMIT?'，可能超過 '+HLS_LIMIT/1048576+' MiB 上限':'');
   }
   function preferredVariant(variants,duration){
     if(!positiveNumber(duration))return variants[0];
@@ -848,7 +855,9 @@
     for(let depth=0;depth<4;depth++){
       if(visited.has(url))hlsFail('HLS：播放清單循環');
       visited.add(url);
-      const r=await readHLSStage(read,url,HLS_LIST_LIMIT,active,depth===0?'主播放清單':'子播放清單 '+depth,true,signal,backoff,pause);
+      // The quality menu has just read this master. Reuse that response: a slow
+      // origin can take a minute per read, and signed variant URLs may rotate.
+      const r=depth===0&&inline?.master?.source===url?inline.master:await readHLSStage(read,url,HLS_LIST_LIMIT,active,depth===0?'主播放清單':'子播放清單 '+depth,true,signal,backoff,pause);
       plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,typeof pickQuality==='function'||!!inline||!!positiveNumber(durationHint));
       if(plan.kind==='media'){
         if(inline&&depth===0&&inline.variant)hlsFail('HLS：畫質清單已變更，請重新選擇');
@@ -1668,7 +1677,8 @@
   const durationBadgeStyle='.duration{position:absolute;right:calc(100% + 5px);top:50%;transform:translateY(-50%);border-radius:4px;background:#111e;color:#fff;padding:3px 6px;font:11px system-ui,sans-serif;white-space:nowrap;pointer-events:none}.duration:empty,:host([data-compact]) .duration{display:none}';
   let openQualityEntry=null;
   // A single open panel keeps multiple players independent and limits listeners.
-  // A click opens the source or quality choices only when there is a choice.
+  // A normal click lists qualities and starts at once when there is only one.
+  // Alt-click (advanced) also lists sources and the disk mode.
   // Source labels omit query strings, and media URLs stay in memory.
   function closeQualityMenu(restoreFocus=false){
     const e=openQualityEntry;if(!e)return;
@@ -1714,7 +1724,7 @@
     const doc=e.video.ownerDocument||document,node=doc.createElement('div');
     node.className='notice';node.textContent=text;e.panel.replaceChildren(node);
   }
-  async function openQualityMenu(e,manual=null){
+  async function openQualityMenu(e,manual=null,advanced=false){
     if(openQualityEntry===e){closeQualityMenu();return;}
     closeQualityMenu();
     const video=e.video,page=location.href,doc=video.ownerDocument||document,docURL=doc.URL;
@@ -1722,7 +1732,7 @@
     let initial=sourceFor(video,page,manual);
     const blob=playerBlob(video,page),candidates=initial.kind==='blob'?playerManifests(video,page).filter(x=>x.kind==='hls'):[];
     if(!manual&&initial.kind==='blob'){
-      manual=candidates.length===1?automaticManifest(video,page,candidates):null;
+      manual=!advanced||candidates.length===1?automaticManifest(video,page,candidates):null;
       if(manual)initial=sourceFor(video,page,manual);
       else if(!candidates.length){download(video,e);return;}
     }
@@ -1742,33 +1752,37 @@
     const size=viewport(video),p=corner(video.getBoundingClientRect(),size.width,size.height);
     if(!p){closeQualityMenu();return;}
     placeQualityMenu(e,p,size);
+    // A tiny player has no room for choices; keep the click useful.
+    if(openQualityEntry!==e&&!advanced){download(video,e,manual);return;}
     if(!valid()){if(openQualityEntry===e)closeQualityMenu();return;}
     if(initial.kind==='blob'){
       qualityNotice(e,'選擇影片來源');
-      for(const candidate of candidates)qualityRow(e,candidate.display,'HLS',()=>openQualityMenu(e,manifestChoice(video,page,candidate)));
+      for(const candidate of candidates)qualityRow(e,candidate.display,'HLS',()=>openQualityMenu(e,manifestChoice(video,page,candidate),advanced));
       qualityRow(e,'下載本機 MP4','一般 Blob 檔案',()=>download(video,e));
       return;
     }
     qualityNotice(e,'正在讀取此影片的畫質…');
     const controller=new AbortController();e.menuController=controller;
     try{
-      const r=await hlsRead(initial.url,HLS_LIST_LIMIT,valid,true,controller.signal);
+      const r=await readHLSStage(hlsRead,initial.url,HLS_LIST_LIMIT,valid,'主播放清單',true,controller.signal,
+        ()=>{if(valid())qualityNotice(e,'伺服器回應較慢，正在重試…');});
       if(!valid()||controller.signal.aborted)return;
-      const plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,true);
-      if(plan.kind==='media'){download(video,e,manual);return;}
-      const options=inlineChoices(plan);
+      const plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,true),master={...r,source:initial.url};
+      if(plan.kind==='media'){download(video,e,manual,false,false,{variant:null,master});return;}
+      const duration=positiveNumber(video.duration)||candidates.find(x=>x.playlist?.duration)?.playlist.duration;
+      const options=inlineChoices(plan,duration);
       if(options.length===1&&!options[0].disabled){
-        download(video,e,manual,false,false,{variant:options[0].variant});return;
+        download(video,e,manual,false,false,{variant:options[0].variant,master});return;
       }
       qualityNotice(e,'選擇此影片的下載畫質');
       for(const option of options)
-        qualityRow(e,option.label,option.detail,()=>download(video,e,manual,false,false,{variant:option.variant}),option.disabled);
-      // No file size or duration estimate for a variant that has not been read.
-      qualityRow(e,'大型檔案模式','僅支援 fMP4 HLS',()=>download(video,e,manual,true));
+        qualityRow(e,option.label,option.detail,()=>download(video,e,manual,false,false,{variant:option.variant,master}),option.disabled);
+      if(advanced)qualityRow(e,'大型檔案模式','僅支援 fMP4 HLS',()=>download(video,e,manual,true));
     }catch(err){
       if(!valid()||controller.signal.aborted)return;
       qualityNotice(e,err instanceof HLSError?err.message:'無法讀取畫質清單');
       if(err instanceof HLSProtectionError)status(e,err.message,err.report);
+      else qualityRow(e,'重試','重新讀取畫質清單',()=>openQualityMenu(e,manual,advanced));
     }finally{if(e.menuController===controller)e.menuController=null;}
   }
   function create(video,parent){
@@ -1790,8 +1804,7 @@
       x.preventDefault();x.stopPropagation();
       const job=jobs.get(video);if(job){job.abort();return;}
       if(x.shiftKey===true)download(video,e,null,true);
-      else if(x.altKey===true)void openQualityMenu(e);
-      else void download(video,e);
+      else void openQualityMenu(e,null,x.altKey===true);
     });
     panel.addEventListener('pointerdown',x=>x.stopPropagation());panel.addEventListener('click',x=>x.stopPropagation());
     shadow.append(style,button,panel);host.hidden=true;doc.documentElement.appendChild(host);
