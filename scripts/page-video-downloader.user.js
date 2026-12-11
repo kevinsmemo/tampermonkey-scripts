@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      2.0.3
+// @version      2.1.0
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='2.0.3', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='2.1.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -570,17 +570,39 @@
     if(selected.externalAudio)hlsFail('HLS：所選畫質使用分離音軌，暫不支援');
     return selected;
   }
+  // An inline choice refers to a freshly read master variant, never its index.
+  // Revalidate the exact variant on the normal download path before any segment.
+  function matchInlineQuality(variants,chosen){
+    const found=variants.find(v=>v.url===chosen.url&&v.width===chosen.width&&v.height===chosen.height&&v.bandwidth===chosen.bandwidth&&!v.externalAudio);
+    if(!found||chosen.externalAudio)hlsFail('HLS：畫質清單已變更，請重新選擇');
+    return found;
+  }
+  function inlineChoices(plan){
+    if(plan.kind==='media')return [{label:'原始畫質',detail:'HLS · '+formatETA(Math.round(plan.duration)),variant:null,disabled:false}];
+    return plan.variants.slice(0,50).map((v,i)=>({
+      label:(v.height?v.height+'p':'解析度未宣告')+(i===0?' · 最高畫質':''),
+      detail:'HLS'+(v.bandwidth?' · '+(v.bandwidth/1000000).toFixed(2)+' Mbps':'')+(v.externalAudio?' · 分離音軌不支援':''),
+      variant:v,disabled:v.externalAudio
+    }));
+  }
   async function hlsDownload(url,valid,progress,read=hlsRead,controller=new AbortController(),pause=delay,sink=null,pickQuality=null){
     let plan=null,quality=null;const visited=new Set(),signal=controller.signal;
+    const inline=pickQuality&&typeof pickQuality==='object'?pickQuality:null;
     const active=()=>valid()&&!signal.aborted;
     let workers=6;const backoff=e=>{if(e.status===429||e.status===503)workers=Math.max(1,Math.floor(workers/2));};
     for(let depth=0;depth<4;depth++){
       if(visited.has(url))hlsFail('HLS：播放清單循環');
       visited.add(url);
       const r=await readHLSStage(read,url,HLS_LIST_LIMIT,active,depth===0?'主播放清單':'子播放清單 '+depth,true,signal,backoff,pause);
-      plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,typeof pickQuality==='function');
-      if(plan.kind==='media')break;
-      quality=typeof pickQuality==='function'?chooseHLSQuality(plan.variants,pickQuality):plan.variants[0];
+      plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,typeof pickQuality==='function'||!!inline);
+      if(plan.kind==='media'){
+        if(inline&&depth===0&&inline.variant)hlsFail('HLS：畫質清單已變更，請重新選擇');
+        break;
+      }
+      if(inline){
+        if(depth!==0||!inline.variant)hlsFail('HLS：畫質清單已變更或使用巢狀畫質，請重新選擇');
+        quality=matchInlineQuality(plan.variants,inline.variant);
+      }else quality=typeof pickQuality==='function'?chooseHLSQuality(plan.variants,pickQuality):plan.variants[0];
       if(!active())hlsFail('HLS：下載已取消或影片已變更');
       url=quality.url;
     }
@@ -1143,9 +1165,9 @@
   }
   // 07. Download orchestration: source -> transport -> optional remux -> metadata -> export.
   // Snapshot the page before async operations and stop if the associated video changes.
-  async function download(video,entry=null,manual=null,disk=false,selectQuality=false){
+  async function download(video,entry=null,manual=null,disk=false,selectQuality=false,inlineChoice=null){
     if(!enabled||!enabledOrigins().includes(origin)||!activeVideo(video)||busy.has(video))return;
-    busy.add(video);if(entry)entry.button.disabled=true;
+    closeQualityMenu();busy.add(video);if(entry)entry.button.disabled=true;
     status(entry,'正在辨識來源');
     const finish=(label,notify=false,protection=null)=>{
       busy.delete(video);jobs.delete(video);if(entry)entry.button.disabled=false;status(entry,label,protection);
@@ -1218,7 +1240,7 @@
           }
           finish(saved.embedded?'MP4 已交付儲存（XMP）':'MP4 已交付儲存（來源 JSON）');return;
         }
-        let result=await hlsDownload(media.url,valid,progress,hlsRead,controller,delay,null,selectQuality?(message,defaultValue)=>prompt(message,defaultValue):null);
+        let result=await hlsDownload(media.url,valid,progress,hlsRead,controller,delay,null,inlineChoice||(selectQuality?(message,defaultValue)=>prompt(message,defaultValue):null));
         if(result.ext==='ts'){
           const original=result;
           try{
@@ -1276,27 +1298,127 @@
   // 08. Overlay lifecycle: isolated shadow DOM, no changes to native player CSS.
   function remove(video){
     const e=entries.get(video);
-    if(e){jobs.get(video)?.abort();e.host.remove();entries.delete(video);}
+    if(e){if(openQualityEntry===e)closeQualityMenu();jobs.get(video)?.abort();e.host.remove();entries.delete(video);}
   }
   const BUTTON_W=36,BUTTON_H=36;
+  let openQualityEntry=null;
+  // A single open panel keeps multiple players independent and limits listeners.
+  // No URLs are rendered or persisted. Only an explicit click reads a known HLS
+  // manifest; unrelated document candidates still require manual confirmation.
+  function closeQualityMenu(restoreFocus=false){
+    const e=openQualityEntry;if(!e)return;
+    openQualityEntry=null;
+    e.menuController?.abort();e.menuController=null;
+    for(const doc of e.menuDocs||[]){
+      doc.removeEventListener('pointerdown',e.menuOutside,true);
+      doc.removeEventListener('keydown',e.menuEscape,true);
+    }
+    e.menuDocs=[];e.menuValid=null;
+    e.host.removeAttribute('data-panel-open');e.host.style.zIndex='2147483000';e.panel.hidden=true;e.panel.replaceChildren();e.button.setAttribute('aria-expanded','false');
+    if(restoreFocus&&!e.host.hidden&&e.host.isConnected)e.button.focus();
+  }
+  function panelGeometry(p,size){
+    const edge=8,gap=6;
+    const width=Math.max(0,Math.min(280,Math.floor(size.width)-2*edge));
+    const right=Math.min(Math.max(p.left+p.width,edge+width),size.width-edge);
+    const below=size.height-p.top-p.height-gap-edge,above=p.top-gap-edge;
+    const up=below<150&&above>below;
+    return {width,left:Math.round(right-width-p.left),up,maxHeight:Math.max(0,Math.floor(up?above:below))};
+  }
+  function placeQualityMenu(e,p,size){
+    const g=panelGeometry(p,size);
+    if(g.width<100||g.maxHeight<60){closeQualityMenu();return;}
+    Object.assign(e.panel.style,{width:g.width+'px',left:g.left+'px',maxHeight:g.maxHeight+'px',
+      top:g.up?'auto':p.height+6+'px',bottom:g.up?p.height+6+'px':'auto'});
+  }
+  function qualityRow(e,label,detail,action,disabled=false){
+    const doc=e.video.ownerDocument||document,row=doc.createElement('button');
+    row.type='button';row.className='option';row.disabled=!!disabled;
+    const title=doc.createElement('span'),sub=doc.createElement('span');
+    title.className='option-title';title.textContent=label;
+    sub.className='option-detail';sub.textContent=detail;
+    row.append(title,sub);
+    if(action)row.addEventListener('click',ev=>{
+      ev.preventDefault();ev.stopPropagation();
+      if(openQualityEntry!==e||!e.menuValid?.()){closeQualityMenu();return;}
+      closeQualityMenu(true);action();
+    });
+    e.panel.append(row);return row;
+  }
+  function qualityNotice(e,text){
+    const doc=e.video.ownerDocument||document,node=doc.createElement('div');
+    node.className='notice';node.textContent=text;e.panel.replaceChildren(node);
+  }
+  async function openQualityMenu(e,manual=null){
+    if(openQualityEntry===e){closeQualityMenu();return;}
+    closeQualityMenu();
+    const video=e.video,page=location.href,doc=video.ownerDocument||document,docURL=doc.URL;
+    if(!enabled||!enabledOrigins().includes(origin)||!activeVideo(video)||busy.has(video)||e.host.hidden)return;
+    const initial=sourceFor(video,page,manual),blob=playerBlob(video,page);
+    if(!['hls','blob'].includes(initial.kind)){download(video,e,manual);return;}
+    openQualityEntry=e;
+    const valid=()=>openQualityEntry===e&&enabled&&enabledOrigins().includes(origin)&&activeVideo(video)&&
+      location.href===page&&doc.URL===docURL&&!busy.has(video)&&!video.mediaKeys&&!encrypted.has(video)&&!video.srcObject&&
+      sourceFor(video,page,manual).kind===initial.kind&&sourceFor(video,page,manual).url===initial.url&&playerBlob(video,page)===blob;
+    e.menuValid=valid;e.host.setAttribute('data-panel-open','');e.host.style.zIndex='2147483001';e.panel.hidden=false;e.button.setAttribute('aria-expanded','true');
+    e.menuOutside=event=>{if(!event.composedPath().includes(e.host))closeQualityMenu();};
+    e.menuEscape=event=>{if(event.key==='Escape'){event.preventDefault();closeQualityMenu(true);}};
+    e.menuDocs=[...new Set([doc,document])];
+    for(const d of e.menuDocs){
+      d.addEventListener('pointerdown',e.menuOutside,true);
+      d.addEventListener('keydown',e.menuEscape,true);
+    }
+    const size=viewport(video),p=corner(video.getBoundingClientRect(),size.width,size.height);
+    if(!p){closeQualityMenu();return;}
+    placeQualityMenu(e,p,size);
+    if(!valid()){if(openQualityEntry===e)closeQualityMenu();return;}
+    if(initial.kind==='blob'){
+      qualityNotice(e,'目前影片的下載選項');
+      qualityRow(e,'嘗試下載本機 MP4','僅限一般 Blob 檔案',()=>download(video,e,manual));
+      qualityRow(e,'手動確認 HLS 來源','文件候選清單尚未確認屬於此影片',()=>{
+        const selected=askManifest(video,page);
+        if(selected)void openQualityMenu(e,selected);
+      });
+      return;
+    }
+    qualityNotice(e,'正在讀取此影片的畫質…');
+    const controller=new AbortController();e.menuController=controller;
+    try{
+      const r=await hlsRead(initial.url,HLS_LIST_LIMIT,valid,true,controller.signal);
+      if(!valid()||controller.signal.aborted)return;
+      const plan=parseHLS(new TextDecoder().decode(r.bytes),r.url,true);
+      qualityNotice(e,'選擇此影片的下載畫質');
+      for(const option of inlineChoices(plan))
+        qualityRow(e,option.label,option.detail,()=>download(video,e,manual,false,false,{variant:option.variant}),option.disabled);
+      // No file size or duration estimate for a variant that has not been read.
+      qualityRow(e,'大型檔案模式','僅支援 fMP4 HLS',()=>download(video,e,manual,true));
+    }catch(err){
+      if(!valid()||controller.signal.aborted)return;
+      qualityNotice(e,err instanceof HLSError?err.message:'無法讀取畫質清單');
+      if(err instanceof HLSProtectionError)status(e,err.message,err.report);
+    }finally{if(e.menuController===controller)e.menuController=null;}
+  }
   function create(video,parent){
     // Separate shadow-DOM overlay. Never alter native player layout.
     const doc=video.ownerDocument||document;
     const host=doc.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',top:'0',left:'0',zIndex:'2147483000',width:BUTTON_W+'px',height:BUTTON_H+'px',pointerEvents:'auto'});
     const shadow=host.attachShadow({mode:'closed'}),style=doc.createElement('style'),button=doc.createElement('button');
-    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:grid;place-items:center;width:100%;height:100%;border:1px solid #ffffff36;border-radius:50%;background:#111e;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:0;box-shadow:0 2px 8px #0005}button:hover,button:focus-visible{background:#20242b}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:18px;height:18px;pointer-events:none}.copy{display:none;position:absolute;right:calc(100% + 6px);top:50%;transform:translateY(-50%);max-width:200px;min-width:max-content;padding:6px 8px;border-radius:6px;background:#111f;color:#fff;box-shadow:0 2px 8px #0005;text-align:left;gap:2px;pointer-events:none}button:hover .copy,button:focus-visible .copy{display:grid}.label{font-size:12px;font-weight:600;white-space:nowrap}.detail{font-size:10px;color:#b6beca;white-space:nowrap}.detail:empty{display:none}.track{position:absolute;left:7px;right:7px;bottom:5px;height:2px;overflow:hidden;border-radius:2px;background:#ffffff18;pointer-events:none}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=idle] .track{display:none}button[data-state=done]{color:#81c995}button[data-state=done] .bar{background:#81c995}button[data-state=error],button[data-state=protected]{color:#f6a5a5}button[data-state=protected] .label,button[data-state=error] .label{color:#f6a5a5}button[data-state=busy]{color:#8ab4f8}button[data-state=busy][data-progress]:not([data-progress=""]) .icon{visibility:hidden}button[data-state=busy][data-progress]:not([data-progress=""])::after{content:attr(data-progress);position:absolute;inset:0;display:grid;place-items:center;font-size:10px;font-weight:600;pointer-events:none}:host([data-compact]) .icon{width:15px;height:15px}:host([data-compact]) .track{left:6px;right:6px;bottom:4px}';
-    button.type='button';
+    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}.trigger{box-sizing:border-box;position:relative;display:grid;place-items:center;width:100%;height:100%;border:1px solid #ffffff36;border-radius:50%;background:#111e;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:0;box-shadow:0 2px 8px #0005}.trigger:hover,.trigger:focus-visible{background:#20242b}.trigger:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}.trigger:disabled{opacity:.7;cursor:wait}.icon{width:18px;height:18px;pointer-events:none}.copy{display:none;position:absolute;right:calc(100% + 6px);top:50%;transform:translateY(-50%);max-width:200px;min-width:max-content;padding:6px 8px;border-radius:6px;background:#111f;color:#fff;box-shadow:0 2px 8px #0005;text-align:left;gap:2px;pointer-events:none}.trigger:hover .copy,.trigger:focus-visible .copy{display:grid}.label{font-size:12px;font-weight:600;white-space:nowrap}.detail{font-size:10px;color:#b6beca;white-space:nowrap}.detail:empty{display:none}.track{position:absolute;left:7px;right:7px;bottom:5px;height:2px;overflow:hidden;border-radius:2px;background:#ffffff18;pointer-events:none}.bar{height:100%;width:0;background:#8ab4f8}.trigger[data-state=idle] .track{display:none}.trigger[data-state=done]{color:#81c995}.trigger[data-state=done] .bar{background:#81c995}.trigger[data-state=error],.trigger[data-state=protected]{color:#f6a5a5}.trigger[data-state=protected] .label,.trigger[data-state=error] .label{color:#f6a5a5}.trigger[data-state=busy]{color:#8ab4f8}.trigger[data-state=busy][data-progress]:not([data-progress=""]) .icon{visibility:hidden}.trigger[data-state=busy][data-progress]:not([data-progress=""])::after{content:attr(data-progress);position:absolute;inset:0;display:grid;place-items:center;font-size:10px;font-weight:600;pointer-events:none}:host([data-compact]) .icon{width:15px;height:15px}:host([data-compact]) .track{left:6px;right:6px;bottom:4px}:host([data-panel-open]) .trigger .copy{display:none}.panel{box-sizing:border-box;position:absolute;overflow:auto;overscroll-behavior:contain;background:#111f;color:#fff;border:1px solid #ffffff33;border-radius:8px;padding:4px;box-shadow:0 4px 18px #0009;font:12px system-ui,sans-serif;text-align:left}.panel[hidden]{display:none!important}.notice{padding:7px 8px;overflow-wrap:anywhere;color:#cbd0d8;font-size:11px}.option{display:grid;gap:3px;box-sizing:border-box;width:100%;border:0;border-radius:5px;background:transparent;color:#fff;padding:7px 8px;text-align:left;cursor:pointer;font:inherit}.option:hover,.option:focus-visible{background:#303640}.option:focus-visible{outline:1px solid #8ab4f8;outline-offset:-1px}.option:disabled{color:#888;cursor:not-allowed}.option-title{font-weight:600}.option-detail{font-size:10px;color:#b6beca;overflow-wrap:anywhere}';
+    button.type='button';button.className='trigger';button.setAttribute('aria-expanded','false');
     button.innerHTML='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span class="copy"><span class="label"></span><span class="detail"></span></span><span class="track"><span class="bar" style="display:block"></span></span>';
-    const e={host,button,parent:null,video,label:button.querySelector('.label'),detail:button.querySelector('.detail'),bar:button.querySelector('.bar')};
-    status(e,'下載影片');button.title='下載影片｜Shift + 點擊：大型 HLS fMP4 磁碟模式';
+    const panel=doc.createElement('div');panel.className='panel';panel.hidden=true;panel.setAttribute('role','group');panel.setAttribute('aria-label','此影片的下載選項');
+    const e={host,button,panel,parent:null,video,label:button.querySelector('.label'),detail:button.querySelector('.detail'),bar:button.querySelector('.bar')};
+    status(e,'下載影片');button.title='下載／選擇畫質｜Shift + 點擊：大型 HLS fMP4 磁碟模式';
     button.addEventListener('pointerdown',x=>x.stopPropagation());
     button.addEventListener('click',x=>{
       x.preventDefault();x.stopPropagation();
       const job=jobs.get(video);if(job){job.abort();return;}
-      download(video,e,null,x.shiftKey===true);
+      if(x.shiftKey===true)download(video,e,null,true);
+      else void openQualityMenu(e);
     });
-    shadow.append(style,button);host.hidden=true;doc.documentElement.appendChild(host);
+    panel.addEventListener('pointerdown',x=>x.stopPropagation());panel.addEventListener('click',x=>x.stopPropagation());
+    shadow.append(style,button,panel);host.hidden=true;doc.documentElement.appendChild(host);
     entries.set(video,e);
   }
   // Anchor inside the visible part of the video, never outside its bounds.
@@ -1335,7 +1457,7 @@
   }
   function onFullscreenChange(){
     // Hide synchronously on entry, before the next animation frame.
-    if(isFullscreen())for(const e of entries.values())e.host.hidden=true;
+    if(isFullscreen()){closeQualityMenu();for(const e of entries.values())e.host.hidden=true;}
     scheduleLayout();scheduleScan();
   }
   function layout(){
@@ -1356,12 +1478,14 @@
     }
     for(const [e,p,reason] of plans){
       e.reason=reason;e.host.hidden=!p;
+      if(openQualityEntry===e&&(!p||!e.menuValid?.()))closeQualityMenu();
       if(p){
         const width=p.width+'px',height=p.height+'px',transform='translate3d('+p.left+'px,'+p.top+'px,0)';
         if(e.host.style.width!==width)e.host.style.width=width;
         if(e.host.style.height!==height)e.host.style.height=height;
         e.host.toggleAttribute('data-compact',p.width<BUTTON_W||p.height<BUTTON_H);
         if(e.host.style.transform!==transform)e.host.style.transform=transform;
+        if(openQualityEntry===e)placeQualityMenu(e,p,viewport(e.video));
       }
     }
   }
@@ -1448,7 +1572,7 @@
     scan();
   }
   function stop(){
-    enabled=false;for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
+    enabled=false;closeQualityMenu();for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
     clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrollTimer=null;observed.clear();
     if(frame!==null)cancelAnimationFrame(frame);frame=null;
     document.removeEventListener('load',frameLoad,true);
