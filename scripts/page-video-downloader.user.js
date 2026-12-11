@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      3.0.0
+// @version      3.1.0
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -11,6 +11,7 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_registerMenuCommand
 // @grant        GM_download
+// @grant        unsafeWindow
 // @updateURL    https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/page-video-downloader.user.js
 // @downloadURL  https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/page-video-downloader.user.js
 // ==/UserScript==
@@ -20,9 +21,9 @@
   // 01. Configuration / privacy boundary
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
-  const KEY='pvd-enabled-origins-v1', FRAME_KEY='pvd-approved-frames-v1', origin=location.origin;
+  const KEY='pvd-enabled-origins-v1', FRAME_KEY='pvd-approved-frames-v1', OWNED_KEY='pvd-owned-discovery-v1', origin=location.origin;
   const topDocument=window.top===window.self;
-  const VERSION='3.0.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='3.1.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -56,6 +57,10 @@
   const independentRoot=currentFramePolicy().root;
   if(!independentRoot)return;
   function siteAllowed(){return currentFramePolicy().allowed;}
+  function ownedDiscoveryAllowed(){
+    const policy=currentFramePolicy();
+    return policy.allowed&&approvedFrames(GM_getValue(OWNED_KEY,[])).some(pair=>pair[0]===policy.top&&pair[1]===origin);
+  }
   // 02. Source resolution: classify the actual player URL, never guess CDN paths.
   // The URL is used only for the current job, not for provenance records.
   function classify(raw,base,mime=''){
@@ -181,7 +186,78 @@
     }
     return [...found.values()];
   }
-  // Discovery uses browser-exposed metadata only, independently of transport.
+  // Opt-in observation of owned same-origin resources; no probing or body cloning.
+  function ownedManifestURL(raw,page){
+    try{
+      if(typeof raw!=='string'||raw.length>8192||!/^https?:\/\//i.test(raw))return null;
+      const u=new URL(raw),base=new URL(page);
+      return u.origin===base.origin&&!u.username&&!u.password&&!u.hash&&!u.search?u.href:null;
+    }catch(_){return null;}
+  }
+  function observedManifest(url,text,status,page){
+    const safe=ownedManifestURL(url,page);
+    if(!safe||status!==200||typeof text!=='string'||text.length>1048576||
+      !/^\uFEFF?#EXTM3U(?:\r?\n|$)/.test(text)||!/(?:^|\n)#EXT(?:INF:|-X-STREAM-INF:)/.test(text))return null;
+    return safe;
+  }
+  // Preserve native return values and errors, inspect only readable text
+  // consumed by the page, do not read or retain authentication data.
+  function installManifestObserver(realm,eligible,accept){
+    const undo=[],pending=new Set();let active=true;
+    const allowed=(url,status)=>{try{return active&&eligible(url,status);}catch(_){return false;}};
+    const notify=(url,text,status)=>{if(allowed(url,status))try{accept(url,text,status);}catch(_){}};
+    function patch(proto,name,make){
+      if(!proto)return;
+      try{
+        const old=Object.getOwnPropertyDescriptor(proto,name);
+        if(!old||typeof old.value!=='function'||!old.writable)return;
+        const replacement=make(old.value);
+        Object.defineProperty(proto,name,{...old,value:replacement});
+        undo.push(()=>{if(proto[name]===replacement)Object.defineProperty(proto,name,old);});
+      }catch(_){}
+    }
+    patch(realm?.Response?.prototype,'text',original=>function(...args){
+      const result=Reflect.apply(original,this,args),response=this;
+      try{
+        if(response.type!=='opaque'&&response.type!=='opaqueredirect'&&allowed(response.url,response.status))
+          result.then(text=>{try{notify(response.url,text,response.status);}catch(_){}},()=>{});
+      }catch(_){}
+      return result;
+    });
+    patch(realm?.XMLHttpRequest?.prototype,'send',original=>function(...args){
+      const xhr=this;
+      if(!active||pending.size>=64)return Reflect.apply(original,xhr,args);
+      const cleanup=()=>{pending.delete(cleanup);try{xhr.removeEventListener('loadend',done);}catch(_){}};
+      const done=()=>{
+        cleanup();
+        try{
+          if(allowed(xhr.responseURL,xhr.status)&&(xhr.responseType===''||xhr.responseType==='text'))
+            notify(xhr.responseURL,xhr.responseText,xhr.status);
+        }catch(_){}
+      };
+      try{xhr.addEventListener('loadend',done,{once:true});pending.add(cleanup);}catch(_){return Reflect.apply(original,xhr,args);}
+      try{return Reflect.apply(original,xhr,args);}catch(e){cleanup();throw e;}
+    });
+    return {count:undo.length,stop(){active=false;for(const cleanup of [...pending])cleanup();for(const restore of undo.reverse())try{restore();}catch(_){}}};
+  }
+  let ownedObserver=null;
+  function stopOwnedObserver(){
+    if(!ownedObserver)return;
+    ownedObserver.stop();ownedObserver=null;
+    discoveryContexts.get(document)?.cache.clear();
+  }
+  function reconcileOwnedObserver(){
+    if(!ownedDiscoveryAllowed()){stopOwnedObserver();return;}
+    if(ownedObserver||typeof unsafeWindow==='undefined')return;
+    ownedObserver=installManifestObserver(unsafeWindow,(url,status)=>status===200&&ownedDiscoveryAllowed()&&!!ownedManifestURL(url,location.href),(url,text,status)=>{
+      const safe=observedManifest(url,text,status,location.href),ctx=discoveryContexts.get(document);
+      if(!safe||!ctx)return;
+      refreshDiscovery(document,ctx);
+      ctx.cache.update([{name:safe,contentType:'application/vnd.apple.mpegurl',responseStatus:200}],ctx.page);
+      scheduleLayout();
+    });
+  }
+  // The default path uses browser-exposed metadata only.
   function createDiscovery(page){
     const found=new Map();
     return {
@@ -216,7 +292,9 @@
         ctx.observer=new win.PerformanceObserver(list=>{
           if(discoveryContexts.get(doc)!==ctx)return;
           refreshDiscovery(doc,ctx);
-          ctx.cache.update(list.getEntries().filter(item=>item.startTime>=ctx.cutoff),ctx.page);
+          const items=list.getEntries().filter(item=>item.startTime>=ctx.cutoff);
+          ctx.cache.update(items,ctx.page);
+          if(manifestCandidates(items,ctx.page).length)scheduleLayout();
         });
         ctx.observer.observe({type:'resource',buffered:true});
       }
@@ -492,20 +570,26 @@
   }
   // Bounded streaming read with per-request timeout and job cancellation.
   // The same reader is reused for optional direct-MP4 metadata embedding.
-  async function hlsRead(url,limit,valid,playlist=false,signal=null,localBlob=false){
+  async function hlsRead(url,limit,valid,playlist=false,signal=null,localBlob=false,ownedPublic=false){
+    if(ownedPublic&&!ownedManifestURL(url,location.href))hlsFail('HLS：獨立模式僅允許同源無簽名網址');
     if(!valid())hlsFail('HLS：影片已變更或網站已停用');
     if(localBlob&&!localBlobURL(url,location.href))hlsFail('Blob：必須是目前網站的 Blob 網址');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
     const abort=()=>controller.abort();if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
     try{
-      const r=await fetch(url,hlsRequestOptions(playlist,controller.signal));
+      const options=hlsRequestOptions(playlist,controller.signal);
+      if(ownedPublic)Object.assign(options,{credentials:'omit',mode:'same-origin',redirect:'error',referrerPolicy:'no-referrer'});
+      const r=await fetch(url,options);
       if(!r.ok)hlsFail('HLS：伺服器回應 HTTP '+r.status,r.status);
       if(localBlob){
         if(r.url&&r.url!==url)hlsFail('Blob：來源不符');
         if(r.status!==200)hlsFail('Blob：不是完整的檔案回應');
         if((r.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()!=='video/mp4')
           hlsFail('Blob：目前僅支援可直接讀取的 MP4 檔案');
-      }else if(r.url)hlsURL(r.url,url);
+      }else if(r.url){
+        hlsURL(r.url,url);
+        if(ownedPublic&&!ownedManifestURL(r.url,location.href))hlsFail('HLS：獨立模式來源不符');
+      }
       const length=Number(r.headers.get('content-length')||0);
       const encoding=r.headers.get('content-encoding')||'',range=r.headers.get('content-range');
       if(length>limit)hlsFail('HLS：超過單次下載容量上限');
@@ -1172,7 +1256,7 @@
         r.width<80||r.height<60?'可見區域太小或在視窗外':'尚未建立';
       return (i+1)+'. '+Math.round(r.width)+' × '+Math.round(r.height)+'：'+reason;
     });
-    return pageDiagnosticText(summary)+(topDocument?'\n執行位置：頂層文件；跨來源播放器須另外授權':'\n執行位置：已授權的獨立播放器文件')+(details.length?'\n'+details.join('\n'):'')+
+    return pageDiagnosticText(summary)+'\n自有來源內容偵測：'+(ownedDiscoveryAllowed()?(ownedObserver?.count||0)+' 項監聽':'未啟用')+(topDocument?'\n執行位置：頂層文件；跨來源播放器須另外授權':'\n執行位置：已授權的獨立播放器文件')+(details.length?'\n'+details.join('\n'):'')+
       (videos.length>20?'\n其餘略':'');
   }
   function diagnostic(video){
@@ -1524,24 +1608,74 @@
   // A diagnostic-only fallback, never a download or source-selection action.
   // It appears on enabled pages with no visible per-video controls, even if
   // the player is inaccessible. No new request, polling or permissions.
-  let fallbackHost=null;
+  let fallbackHost=null,fallbackButton=null,standaloneJob=null;
   function shouldShowFallback(enabled,fullscreen,shown){return enabled&&!fullscreen&&shown===0;}
-  function removeFallback(){fallbackHost?.remove();fallbackHost=null;}
+  // Do not infer attribution or bypass a hidden/protected player.
+  function standaloneEligible(){
+    return enabled&&ownedDiscoveryAllowed()&&!document.querySelector('video,iframe');
+  }
+  function standaloneCandidates(){
+    if(!standaloneEligible())return [];
+    const page=location.href;
+    return documentManifests(document,page).filter(item=>item.kind==='hls'&&ownedManifestURL(item.url,page));
+  }
+  async function downloadStandalone(){
+    if(standaloneJob){standaloneJob.controller.abort();return;}
+    const page=location.href,candidates=standaloneCandidates();
+    if(!candidates.length)return alert(pageDiagnostic());
+    const choices=candidates.map((item,i)=>(i+1)+'. '+item.display).join('\n');
+    const choice=prompt('自有／公開授權未加密 HLS（無關聯 Video 元素）。請選擇你有權下載的來源；不會使用登入憑證或跨來源存取。\n'+choices,candidates.length===1?'1':'');
+    if(choice===null)return;
+    const selected=selectManifest(candidates,choice);
+    if(!selected)return alert('無效的清單編號');
+    if(!confirm('確認此來源為你自行管理或明確授權、可公開讀取的未加密影音？'))return;
+    if(page!==location.href||!standaloneEligible()||!standaloneCandidates().some(x=>x.url===selected.url))return alert('來源或授權已變更');
+    const controller=new AbortController(),job={controller,page,progress:'…'};
+    standaloneJob=job;
+    const valid=()=>standaloneJob===job&&!controller.signal.aborted&&location.href===page&&standaloneEligible();
+    const progress=(label)=>{job.progress=label;scheduleLayout();};
+    const read=(url,limit,check,playlist,signal)=>hlsRead(url,limit,check,playlist,signal,false,true);
+    const snapshot={schema_version:1,title:cleanText(document.title||'video',500),description:'Authorized standalone HLS',webpage_url:safePageURL(page),downloaded_at:new Date().toISOString(),source_type:'owned-public-hls',playback_resolution:null,playback_duration_seconds:null,downloader:{name:'Page Video Downloader',version:VERSION}};
+    const title=(document.title||'video').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().slice(0,100)||'video';
+    scheduleLayout();
+    try{
+      let result=await hlsDownload(selected.url,valid,(i,n)=>progress(Math.round(i/n*100)+'%'),read,controller);
+      if(result.ext==='ts'){
+        const original=result;
+        try{result=await remuxTS(original,valid,()=>progress('MP4'));}
+        catch(_){if(!valid())hlsFail('下載已取消');result=original;}
+      }
+      if(!valid())hlsFail('下載已取消');
+      await saveMedia(result,title,snapshot,exportSettings(),valid,()=>progress('…'));
+      alert(result.ext==='mp4'?'MP4 已交付瀏覽器儲存':'原始 TS 已交付瀏覽器儲存');
+    }catch(e){if(!controller.signal.aborted)alert(e instanceof HLSError?e.message:'獨立 HLS 下載失敗');}
+    finally{if(standaloneJob===job)standaloneJob=null;scheduleLayout();}
+  }
+  function removeFallback(){fallbackHost?.remove();fallbackHost=null;fallbackButton=null;}
+  function updateFallback(){
+    if(!fallbackButton||!fallbackHost)return;
+    const candidates=standaloneCandidates(),job=standaloneJob;
+    fallbackHost.dataset.pvdMode=job?'busy':candidates.length?'manifest':'diagnostic';
+    fallbackButton.textContent=job?job.progress:candidates.length?'↓':'i';
+    const title=job?'點擊取消獨立 HLS 下載':candidates.length?'選擇自有／公開授權 HLS 下載（'+candidates.length+'）':'影片偵測診斷（未顯示下載按鈕）';
+    fallbackButton.title=title;fallbackButton.setAttribute('aria-label',title);
+  }
   function syncFallback(fullscreen,shown){
+    if(standaloneJob&&!standaloneEligible())standaloneJob.controller.abort();
     if(!shouldShowFallback(enabled,fullscreen,shown)){removeFallback();return;}
-    if(fallbackHost?.isConnected)return;
+    if(fallbackHost?.isConnected){updateFallback();return;}
     const host=document.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',right:'12px',bottom:'12px',width:'36px',height:'36px',zIndex:'2147482999'});
     const shadow=host.attachShadow({mode:'closed'}),style=document.createElement('style'),button=document.createElement('button');
     style.textContent=':host{color-scheme:dark}button{box-sizing:border-box;width:100%;height:100%;border:1px solid #ffffff36;border-radius:50%;background:#111e;color:white;cursor:pointer;font:600 18px system-ui,sans-serif;box-shadow:0 2px 8px #0005}button:hover,button:focus-visible{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}';
-    button.type='button';button.textContent='i';
-    button.title='影片偵測診斷（未顯示下載按鈕）';button.setAttribute('aria-label',button.title);
+    button.type='button';
     button.addEventListener('pointerdown',event=>event.stopPropagation());
     button.addEventListener('click',event=>{
       event.preventDefault();event.stopPropagation();
-      if(enabled&&siteAllowed()&&!isFullscreen())alert(pageDiagnostic());
+      if(!enabled||!siteAllowed()||isFullscreen())return;
+      if(standaloneJob||standaloneCandidates().length)void downloadStandalone();else alert(pageDiagnostic());
     });
-    shadow.append(style,button);document.documentElement.appendChild(host);fallbackHost=host;
+    shadow.append(style,button);document.documentElement.appendChild(host);fallbackHost=host;fallbackButton=button;updateFallback();
   }
   function onFullscreenChange(){
     // Hide synchronously on entry, before the next animation frame.
@@ -1662,7 +1796,7 @@
     scan();
   }
   function stop(){
-    enabled=false;removeFallback();closeQualityMenu();for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
+    enabled=false;stopOwnedObserver();standaloneJob?.controller.abort();removeFallback();closeQualityMenu();for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
     clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrollTimer=null;observed.clear();
     if(frame!==null)cancelAnimationFrame(frame);frame=null;
     document.removeEventListener('load',frameLoad,true);
@@ -1693,6 +1827,21 @@
     GM_setValue(FRAME_KEY,next);
     alert((exists?'已撤銷':'已授權')+'。請重新整理頁面使播放器重新初始化。');
   }
+  function configureOwnedDiscovery(){
+    if(!siteAllowed())return alert('請先啟用目前網站');
+    const candidates=[origin,...approvedFrames(GM_getValue(FRAME_KEY,[])).filter(x=>x[0]===origin).map(x=>x[1])];
+    const raw=prompt('自有／公開授權 HLS 內容偵測：選擇你自行管理或明確授權的同源來源。再次設定可停用。\n'+candidates.join('\n'),origin);
+    if(raw===null)return;
+    const target=exactOrigin(raw.trim());
+    if(!target||!candidates.includes(target))return alert('請選擇已授權的完整 origin');
+    const pairs=approvedFrames(GM_getValue(OWNED_KEY,[])),exists=pairs.some(x=>x[0]===origin&&x[1]===target);
+    if(!confirm((exists?'停用':'啟用')+'內容偵測：'+target+(exists?'':'\n僅用於你有權下載的同源未加密影音，並允許檢查頁面已讀取的 HLS 文字。')))return;
+    const next=pairs.filter(x=>!(x[0]===origin&&x[1]===target));
+    if(!exists)next.push([origin,target]);
+    GM_setValue(OWNED_KEY,next);
+    reconcile();
+    alert('已'+(exists?'停用':'啟用')+'；請重新整理頁面。');
+  }
   function current(){return chooseVideo(allVideos(),innerWidth,innerHeight);}
   if(topDocument){
   GM_registerMenuCommand('啟用／停用目前網站',()=>{
@@ -1701,6 +1850,7 @@
     else{set.add(origin);GM_setValue(KEY,[...set]);reconcile();}
   });
   GM_registerMenuCommand('管理已授權的獨立播放器來源',configureFrameApproval);
+  GM_registerMenuCommand('管理自有／公開授權 HLS 內容偵測',configureOwnedDiscovery);
   GM_registerMenuCommand('切換額外來源 JSON（預設關閉）',()=>{
     const next=!exportSettings().json;GM_setValue(INFO_KEY,next);
     alert('額外來源 JSON：'+(next?'開啟':'關閉')+'。無法內嵌來源時仍會產生 JSON。');
@@ -1774,7 +1924,7 @@
     download(video,entries.get(video),null,true);
   });
   if(localImportOrigin(location.href))GM_registerMenuCommand('匯入自有 AES-128 HLS 本機資料夾',()=>{void runLocalImport();});
-  GM_registerMenuCommand('取消所有進行中的下載',()=>{for(const controller of jobs.values())controller.abort();localImportController?.abort();});
+  GM_registerMenuCommand('取消所有進行中的下載',()=>{for(const controller of jobs.values())controller.abort();localImportController?.abort();standaloneJob?.controller.abort();});
   GM_registerMenuCommand('選擇影片下載',()=>{
     if(!enabled)return alert('請先啟用目前網站');
     const page=location.href, candidates=visibleVideos(allVideos(),innerWidth,innerHeight);
@@ -1798,19 +1948,22 @@
   function reconcile(){
     if(!siteAllowed()){
       if(enabled)stop();
-      else stopDiscovery(document);
+      else{stopOwnedObserver();stopDiscovery(document);}
       return;
     }
     startDiscovery(document);
+    reconcileOwnedObserver();
     if(document.body)start();
+    scheduleLayout();
   }
   function boot(){
     document.addEventListener('DOMContentLoaded',reconcile,{once:true});
     if(typeof GM_addValueChangeListener==='function'){
       GM_addValueChangeListener(KEY,reconcile);
       GM_addValueChangeListener(FRAME_KEY,reconcile);
+      GM_addValueChangeListener(OWNED_KEY,reconcile);
     }
-    window.addEventListener('pagehide',()=>{if(enabled)stop();else stopDiscovery(document);});
+    window.addEventListener('pagehide',()=>{if(enabled)stop();else{stopOwnedObserver();stopDiscovery(document);}});
     window.addEventListener('pageshow',reconcile);
     reconcile();
   }

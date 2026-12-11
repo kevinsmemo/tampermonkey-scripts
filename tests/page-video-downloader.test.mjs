@@ -11,7 +11,7 @@ import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:c
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = "  if(typeof document!=='undefined')boot();";
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,exactOrigin,approvedFrames,framePolicy,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,inlineChoices,matchInlineQuality,panelGeometry,pageDiagnosticSummary,pageDiagnosticText,shouldShowFallback,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
+const names = 'ownedManifestURL,observedManifest,installManifestObserver,enabledOrigins,exactOrigin,approvedFrames,framePolicy,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,inlineChoices,matchInlineQuality,panelGeometry,pageDiagnosticSummary,pageDiagnosticText,shouldShowFallback,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -877,8 +877,35 @@ test('independent frame execution requires exact explicit approvals and preserve
 test('frame metadata enables early isolated execution without network privilege escalation',()=>{
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
   assert.match(metadata,/\/\/ @run-at\s+document-start/);
-  assert.doesNotMatch(metadata,/@noframes|@connect|@require|unsafeWindow|GM_xmlhttpRequest/);
+  assert.doesNotMatch(metadata,/@noframes|@connect|@require|GM_xmlhttpRequest/);
   assert.match(metadata,/@grant\s+GM_addValueChangeListener/);
   assert.ok(source.includes("GM_addValueChangeListener(FRAME_KEY,reconcile)"));
   assert.ok(source.includes("document.addEventListener('DOMContentLoaded',reconcile,{once:true})"));
+});
+
+test('owned HLS content recognition requires successful unsigned same-origin manifest',()=>{
+  const url='https://example.invalid/playlist';
+  assert.equal(p.observedManifest(url,media,200,page),url);
+  for(const bad of ['https://other.invalid/playlist',url+'?token=x',url+'#x','https://user:pass@example.invalid/playlist','data:text/plain,x'])
+    assert.equal(p.observedManifest(bad,media,200,page),null);
+  assert.equal(p.observedManifest(url,media,403,page),null);
+  assert.equal(p.observedManifest(url,'hello',200,page),null);
+  assert.equal(p.observedManifest(url,media+'x'.repeat(1048576),200,page),null);
+});
+test('passive response observer preserves native results and restores originals',async()=>{
+  class R{constructor(url,text){this.url=url;this.body=text;this.status=200;this.type='basic';}text(){return Promise.resolve(this.body);}}
+  const original=R.prototype.text,found=[];
+  const observer=p.installManifestObserver({Response:R},(u,s)=>s===200&&!!p.ownedManifestURL(u,page),(u,t,s)=>{const v=p.observedManifest(u,t,s,page);if(v)found.push(v);});
+  assert.equal(observer.count,1);
+  assert.equal(await new R('https://example.invalid/playlist',media).text(),media);
+  await new R('https://other.invalid/playlist',media).text();
+  await new R('https://example.invalid/no','ordinary text').text();
+  assert.deepEqual(found,['https://example.invalid/playlist']);
+  observer.stop();assert.equal(R.prototype.text,original);
+  await new R('https://example.invalid/another',media).text();
+  assert.equal(found.length,1);
+});
+test('standalone transport rejects unrelated origins and signed URLs before fetch',async()=>{
+  for(const url of ['https://other.invalid/playlist','https://example.invalid/playlist?token=x'])
+    await assert.rejects(p.hlsRead(url,100,()=>true,true,null,false,true),/同源無簽名/);
 });
