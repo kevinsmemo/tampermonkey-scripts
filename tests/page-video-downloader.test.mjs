@@ -37,7 +37,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'2.0.0'}
+  downloader: {name:'Page Video Downloader',version:source.match(/^\/\/ @version\s+(\S+)$/m)?.[1]}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -202,9 +202,19 @@ test('fullscreen listeners have matching cleanup and hidden hosts enforce displa
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.addEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes("['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'])document.removeEventListener(event,onFullscreenChange,true)"));
   assert.ok(source.includes(':host([hidden]){display:none!important}'));
+});
+
+test('metadata, runtime and maintenance guide share the same valid release version',()=>{
   const metadata=source.slice(0,source.indexOf('// ==/UserScript=='));
-  assert.match(metadata,/^\/\/ @version\s+1\.9\.0$/m);
-  assert.match(source,/const VERSION='1\.9\.0'/);
+  const versions=[...metadata.matchAll(/^\/\/ @version\s+(\S+)$/gm)];
+  assert.equal(versions.length,1,'exactly one metadata version');
+  const version=versions[0][1];
+  assert.match(version,/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+  const runtime=[...source.matchAll(/\bconst VERSION='([^']+)'/g)];
+  assert.equal(runtime.length,1,'exactly one runtime version');
+  assert.equal(runtime[0][1],version);
+  const guide=readFileSync(new URL('../PAGE-VIDEO-DOWNLOADER.md',import.meta.url),'utf8');
+  assert.equal(guide.match(/^Version (\S+) \(/m)?.[1],version);
 });
 
 test('poster layer in a nearby single-video wrapper is accepted, unrelated and shared-feed layers are not',()=>{
