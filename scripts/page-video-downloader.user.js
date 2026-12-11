@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      2.0.0
+// @version      2.0.1
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='2.0.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='2.0.1', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -272,10 +272,19 @@
        (base.startsWith('https:')&&url.protocol!=='https:'))hlsFail('HLS：不安全的媒體網址');
     return url.href;
   }
+  // Parse complete attribute lists; never silently overwrite duplicates or
+  // skip malformed tokens. Quoted strings can contain commas (e.g. CODECS).
   function attributes(value){
-    const out={};const re=/(?:^|,)([A-Z0-9-]+)=("[^"]*"|[^,]*)/g;
-    let m;while((m=re.exec(value)))out[m[1]]=m[2].replace(/^"|"$/g,'');
-    return out;
+    const out=Object.create(null),re=/([A-Z0-9-]+)=("[^"\r\n]*"|[^,"\s]+)(,|$)/y;
+    let pos=0;
+    while(pos<value.length){
+      re.lastIndex=pos;
+      const m=re.exec(value);
+      if(!m||Object.prototype.hasOwnProperty.call(out,m[1]))return null;
+      out[m[1]]=m[2].replace(/^"|"$/g,'');pos=re.lastIndex;
+      if(m[3]===','&&pos===value.length)return null;
+    }
+    return pos?out:null;
   }
   // Protection diagnostics are intentionally read-only. Never return key
   // URIs, IVs, raw attributes, or arbitrary server-controlled strings.
@@ -285,18 +294,8 @@
     const source=tag[1]==='KEY'?'EXT-X-KEY':'EXT-X-SESSION-KEY';
     const malformed=()=>({kind:'malformed',method:'未知',format:'未知',source});
     if(line[tag[0].length-1]!==':')return malformed();
-    const rest=line.slice(tag[0].length);
-    const attr=Object.create(null),re=/([A-Z0-9-]+)=("[^"\r\n]*"|[^,"\s]+)(,|$)/y;
-    let pos=0;
-    while(pos<rest.length){
-      re.lastIndex=pos;
-      const m=re.exec(rest);
-      if(!m||Object.prototype.hasOwnProperty.call(attr,m[1]))return malformed();
-      attr[m[1]]=m[2].replace(/^"|"$/g,'');
-      pos=re.lastIndex;
-      if(m[3]===','&&pos===rest.length)return malformed();
-    }
-    if(!attr.METHOD)return malformed();
+    const attr=attributes(line.slice(tag[0].length));
+    if(!attr?.METHOD)return malformed();
     if(attr.METHOD==='NONE'){
       // NONE may not carry key attributes and is invalid for SESSION-KEY.
       return source==='EXT-X-KEY'&&Object.keys(attr).length===1?null:malformed();
@@ -343,13 +342,27 @@
       const variants=[],audio=new Map();
       for(const l of lines)if(l.startsWith('#EXT-X-MEDIA:')){
         const a=attributes(l.slice(13));
+        if(!a)hlsFail('HLS：影音軌道屬性格式異常');
         if(a.TYPE==='AUDIO'&&a['GROUP-ID']){
           audio.set(a['GROUP-ID'],(audio.get(a['GROUP-ID'])||false)||!!a.URI);
         }
       }
       for(let i=0;i<lines.length;i++)if(lines[i].startsWith('#EXT-X-STREAM-INF:')){
-        const a=attributes(lines[i].slice(18)),uri=lines[i+1];
-        if(!uri||uri.startsWith('#'))continue;
+        const a=attributes(lines[i].slice(18));
+        if(!a)hlsFail('HLS：畫質屬性格式異常');
+        // Ordinary comments may appear between a stream declaration and URI.
+        // Never skip another EXT tag or silently discard a malformed variant.
+        let j=i+1;
+        while(j<lines.length&&lines[j].startsWith('#')&&!lines[j].startsWith('#EXT'))j++;
+        const uri=lines[j];
+        if(!uri||uri.startsWith('#'))hlsFail('HLS：畫質清單缺少來源');
+        const bandwidth=Number(a.BANDWIDTH);
+        if(!/^\d+$/.test(a.BANDWIDTH||'')||!Number.isSafeInteger(bandwidth)||bandwidth<=0)
+          hlsFail('HLS：畫質頻寬格式異常');
+        if(a['AVERAGE-BANDWIDTH']!==undefined&&(!/^\d+$/.test(a['AVERAGE-BANDWIDTH'])||!Number.isSafeInteger(Number(a['AVERAGE-BANDWIDTH']))||Number(a['AVERAGE-BANDWIDTH'])<=0))
+          hlsFail('HLS：平均頻寬格式異常');
+        if(a.RESOLUTION!==undefined&&(!/^[1-9]\d*x[1-9]\d*$/i.test(a.RESOLUTION)||a.RESOLUTION.split(/x/i).some(x=>!Number.isSafeInteger(Number(x)))))
+          hlsFail('HLS：畫質解析度格式異常');
         // Avoid video-only downloads when an external audio rendition is required.
         const externalAudio=!!a.AUDIO&&(!audio.has(a.AUDIO)||audio.get(a.AUDIO));
         if(a.CODECS&&!/(?:avc[13]|hev1|hvc1|vp0[89]|av01|mp4v|dvhe|dvh1)/i.test(a.CODECS)&&!a.RESOLUTION)continue;
@@ -362,12 +375,15 @@
       if(!explicitQuality&&variants[0].externalAudio)hlsFail('HLS：最高畫質使用分離音軌，暫不支援；未自動降低畫質');
       return {kind:'master',variants};
     }
-    if(!lines.includes('#EXT-X-ENDLIST'))hlsFail('HLS：直播或尚未完整的點播清單，不支援');
+    const end=lines.indexOf('#EXT-X-ENDLIST');
+    if(end<0)hlsFail('HLS：直播或尚未完整的點播清單，不支援');
+    if(lines.slice(end+1).some(l=>!l.startsWith('#')||l.startsWith('#EXT')))
+      hlsFail('HLS：點播結尾後仍有影音資料');
     let map=null,pending=false,seenSegment=false,duration=0;const segments=[];
     for(const l of lines.slice(1)){
       if(l.startsWith('#EXT-X-MAP:')){
         const a=attributes(l.slice(11));
-        if(!a.URI||a.BYTERANGE||seenSegment)hlsFail('HLS：不支援此初始化片段格式');
+        if(!a?.URI||a.BYTERANGE||seenSegment)hlsFail('HLS：不支援此初始化片段格式');
         const u=hlsURL(a.URI,base);
         if(map&&map!==u)hlsFail('HLS：多個初始化片段，暫不支援');
         map=u;
@@ -578,7 +594,7 @@
       if(!active())hlsFail('HLS：下載已取消或影片已變更');
       if(!sink){parts[index]=bytes;return;}
       const boxes=strictStreamBoxes(bytes);
-      if(!boxes||protectedInit(bytes))hlsFail('磁碟串流：片段格式異常或含受保護標記');
+      if(!boxes)hlsFail('磁碟串流：片段格式異常');
       existingXMP=existingXMP||boxes.existingXMP;
       await sink.write(bytes);
     }
@@ -593,7 +609,7 @@
     if(plan.map){
       const bytes=await take(plan.map,'初始化片段'),types=boxTypes(bytes);
       if(protectedInit(bytes))hlsFail('HLS：偵測到受保護的初始化片段');
-      if(!types.includes('ftyp')||!types.includes('moov'))hlsFail('HLS：不支援的 MP4 初始化片段');
+      if(!strictStreamBoxes(bytes)||!types.includes('ftyp')||!types.includes('moov'))hlsFail('HLS：不支援的 MP4 初始化片段');
       await store(bytes,0);
     }
     // Bounded batches; concurrent completion order cannot change file order.
@@ -603,7 +619,8 @@
       const tasks=[];
       for(let i=offset;i<end;i++)tasks.push((async()=>{
         const bytes=await take(plan.segments[i],'影片片段 '+(i+1)+'/'+plan.segments.length);
-        if(ext==='ts'?!validTS(bytes):!boxTypes(bytes).includes('moof')||!boxTypes(bytes).includes('mdat'))hlsFail('HLS：媒體片段格式異常或受保護，未儲存不完整影片');
+        if(ext==='ts'?!validTS(bytes):!strictStreamBoxes(bytes)||!boxTypes(bytes).includes('moof')||!boxTypes(bytes).includes('mdat')||protectedInit(bytes))
+          hlsFail('HLS：媒體片段格式異常或受保護，未儲存不完整影片');
         await store(bytes,i+(plan.map?1:0));
         done++;progress(done,plan.segments.length,{bytes:used,seconds:Math.max(.001,(Date.now()-started)/1000),workers,quality});
       })());
@@ -886,7 +903,7 @@
         // Strict syntax with a local basename only; no URL, path, key rotation
         // or remote key format. Reuse the protection classifier for duplicates.
         const report=protectionDiagnostic(line),a=attributes(line.slice(11));
-        if(report?.kind!=='aes128'||Object.keys(a).some(k=>!['METHOD','URI','IV','KEYFORMAT','KEYFORMATVERSIONS'].includes(k))||
+        if(report?.kind!=='aes128'||!a||Object.keys(a).some(k=>!['METHOD','URI','IV','KEYFORMAT','KEYFORMATVERSIONS'].includes(k))||
            (a.KEYFORMATVERSIONS!==undefined&&a.KEYFORMATVERSIONS!=='1')||!localAssetName(a.URI)||!a.URI.endsWith('.key'))
           hlsFail('本機 HLS：需要合法持有的本機 .key 檔案與 identity AES-128');
         keyName=a.URI;
@@ -1235,6 +1252,7 @@
         if(fetched){
           // Do not save HTML/error payloads mislabeled as video.
           if(inspectAppendableMP4([fetched.bytes])==='invalid_mp4')hlsFail('MP4：伺服器未回傳有效的影片容器');
+          if(protectedInit(fetched.bytes))hlsFail('MP4：偵測到受保護的媒體標記，不支援');
           const result={parts:[fetched.bytes],ext:'mp4',mime:'video/mp4'};
           const embedded=await saveMedia(result,title,snapshot,settings,valid,label=>updateProgress(entry,label,'本機處理',1));
           finish(embedded?'MP4 已交付儲存（XMP）':'MP4 已交付儲存（來源 JSON）');return;

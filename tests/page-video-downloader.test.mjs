@@ -681,3 +681,71 @@ test('generated multi-segment clear HLS: ordered download, remux and complete de
     ff(['-xerror','-i','multi.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('master playlist accepts ordinary comments and quoted comma attributes without losing top quality',()=>{
+  const m='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=200,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"\n# ordinary comment\nhigh.m3u8';
+  assert.equal(p.parseHLS(m,base).variants[0].height,1080);
+  assert.equal(p.parseHLS(m,base).variants[0].url,new URL('high.m3u8',base).href);
+});
+test('malformed master attributes and missing variant URLs never silently select a lower quality',()=>{
+  const valid='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=640x360\nlow.m3u8\n';
+  for(const suffix of [
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,BANDWIDTH=1\nhigh.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,garbage,RESOLUTION=1920x1080\nhigh.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=0\nhigh.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,AVERAGE-BANDWIDTH=NaN\nhigh.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,RESOLUTION=1920x0\nhigh.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,CODECS="avc1.640028,mp4a.40.2\nhigh.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=200,\nhigh.m3u8'
+  ])assert.throws(()=>p.parseHLS(valid+suffix,base),p.HLSError);
+});
+test('VOD rejects duplicate map attributes and media beyond end marker',()=>{
+  assert.throws(()=>p.parseHLS(media.replace('#EXTINF:2,','#EXT-X-MAP:URI="init.mp4",URI="other.mp4"\n#EXTINF:2,'),base),p.HLSError);
+  assert.throws(()=>p.parseHLS(media+'\n#EXTINF:1,\nextra.ts',base),p.HLSError);
+  assert.throws(()=>p.parseHLS(media+'\n#EXT-X-ENDLIST',base),p.HLSError);
+  assert.equal(p.parseHLS(media+'\n# ordinary comment',base).segments.length,2);
+});
+test('both fMP4 output modes reject open-ended and protected fragments',async()=>{
+  const manifest='#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:2,\na.m4s\n#EXT-X-ENDLIST';
+  const init=concatBlobParts([box('ftyp'),box('moov')]);
+  const open=box('mdat',Uint8Array.of(1));
+  new DataView(open.buffer).setUint32(0,0);
+  const cases=[concatBlobParts([box('moof'),open]),concatBlobParts([box('moof'),box('pssh'),box('mdat',Uint8Array.of(1))])];
+  for(const bytes of cases)for(const disk of [false,true]){
+    const written=[];
+    const read=async url=>({url,bytes:url===base?enc.encode(manifest):url.endsWith('init.mp4')?init:bytes});
+    await assert.rejects(p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{},disk?{write:async part=>written.push(part)}:null),p.HLSError);
+    assert.equal(written.length,disk?1:0);
+  }
+});
+test('generated real fMP4 HLS: buffered and disk outputs agree and decode',{timeout:60000},async ctx=>{
+  if(['ffmpeg','ffprobe'].some(bin=>spawnSync(bin,['-version'],{stdio:'ignore',timeout:5000}).status!==0)){
+    if(process.env.PVD_REQUIRE_FFMPEG==='1')assert.fail('Required FFmpeg/ffprobe not installed');
+    ctx.skip('FFmpeg/ffprobe not installed');return;
+  }
+  const dir=mkdtempSync(join(tmpdir(),'pvd-fmp4-'));
+  const ff=args=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error',...args],{cwd:dir,timeout:20000,stdio:'pipe',maxBuffer:4*1024*1024});
+  try{
+    ff(['-f','lavfi','-i','testsrc2=size=160x90:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','6','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','25','-sc_threshold','0','-c:a','aac','-f','hls','-hls_time','2','-hls_playlist_type','vod','-hls_segment_type','fmp4','-hls_segment_filename','part-%02d.m4s','multi.m3u8']);
+    const raw=readFileSync(join(dir,'multi.m3u8'),'utf8'),plan=p.parseHLS(raw,base);
+    assert.equal(plan.segments.length,3);assert.ok(plan.map);
+    const read=async url=>({url,bytes:url===base?enc.encode(raw):Uint8Array.from(readFileSync(join(dir,new URL(url).pathname.split('/').pop())))});
+    const buffered=await p.hlsDownload(base,()=>true,()=>{},read);
+    const prepared=p.prepareExport(buffered,snapshot);
+    assert.equal(prepared.embedded,true);
+    const written=[];
+    const result=await p.streamExport({createWritable:async()=>({write:async bytes=>written.push(bytes),close:async()=>{},abort:async()=>{}})},sink=>p.hlsDownload(base,()=>true,()=>{},read,new AbortController(),async()=>{},sink),snapshot,{},()=>true);
+    assert.equal(result.embedded,true);
+    // Each export has its own completion time in XMP; compare original media
+    // bytes independently and verify both metadata packets.
+    assert.deepEqual(Array.from(prepared.parts.slice(0,-1),x=>Buffer.from(x)),written.slice(0,-1).map(x=>Buffer.from(x)));
+    for(const parts of [prepared.parts,written]){
+      assert.ok(Buffer.from(parts.at(-1)).includes(Buffer.from('dc:source')));
+      assert.ok(Buffer.from(parts.at(-1)).includes(Buffer.from('xmp:MetadataDate')));
+    }
+    writeFileSync(join(dir,'result.mp4'),Buffer.concat(prepared.parts.map(x=>Buffer.from(x))));
+    writeFileSync(join(dir,'disk.mp4'),Buffer.concat(written.map(x=>Buffer.from(x))));
+    for(const name of ['result.mp4','disk.mp4'])ff(['-xerror','-i',name,'-map','0:v:0','-map','0:a:0','-f','null','-']);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});

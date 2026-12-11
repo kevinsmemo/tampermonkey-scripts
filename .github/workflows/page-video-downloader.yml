@@ -5,6 +5,7 @@ on:
     paths:
       - scripts/page-video-downloader.user.js
       - tests/page-video-downloader.test.mjs
+      - PAGE-VIDEO-DOWNLOADER.md
       - .github/workflows/page-video-downloader.yml
   workflow_dispatch:
 permissions:

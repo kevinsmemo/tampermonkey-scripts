@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 2.0.0 (development core refactor, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 2.0.1 (development parser and integrity fixes, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -116,3 +116,9 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 - Separate bounded resource discovery from download transport. Enabled documents observe browser-exposed Resource Timing metadata (including MIME where available), with a maximum of 20 candidates per document; clear on observed URL change, disable or frame detach. No page API monkey patches, response interception, request probes, third-party services or new grants. A resource entry is not proof of association; explicit selection remains required. Browser availability of contentType varies; extensionless URLs without exposed MIME require an explicit authorized clear HLS URL, checked by the existing playlist parser. Protected manifests still stop before segment or key requests.
 - Existing local export, remux, allowlist, offline import and stable update URL remain unchanged. No code copied from the reference detector. The existing parser and mux.js remain; a mature replacement parser and DASH remain future evaluation work.
 - The scoped CI requires FFmpeg/ffprobe and adds a generated three-segment H.264/AAC clear HLS integration case. This checks ordered original segment bytes, remux and complete decoding, not exact A/V synchronization or real browser acceptance. No external fixture or private media.
+
+## v2.0.1 parser and integrity fixes
+
+- Share a strict attribute-list parser between HLS variant, rendition, initialization and protection declarations. Accept ordinary comments before a variant URI; reject duplicate/malformed attributes, missing variant URIs, invalid bandwidth/resolution, and media data after ENDLIST. This avoids silently choosing a lower quality when a variant is malformed. Existing protected-manifest refusal and owner-supplied offline import remain unchanged.
+- Require explicitly bounded fMP4 initialization and media boxes in buffered and disk paths, including protection-marker checks on fragments. Reject detected protected direct MP4 payloads. No new permissions, external services, or network access methods.
+- Add generated clear three-segment fMP4 fixture and negative parser/container tests. Compare disk and buffered export bytes and decode the actual output. Exact A/V synchronization and browser acceptance remain open.
