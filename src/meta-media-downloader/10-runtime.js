@@ -264,7 +264,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.9',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.10',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -438,25 +438,24 @@
       media.top>=viewport.top&&media.top<viewport.bottom&&
       clip.top<=media.top+1&&clip.right>=media.right-1;
   }
-  function outsideMediaPosition(media,viewport,w,h,obstacles=[],stack=null){
-    const gap=12,edge=8;
-    if(!mediaTopVisible(media,threadsIntersection(media,viewport),viewport))return null;
-    const sizes=[{w,h,vertical:false}];
-    if(stack)sizes.push({w:stack.width,h:stack.height,vertical:true});
-    // Keep the toolbar's top exactly aligned to the original painted
-    // media. Prefer stacking in a narrow right margin to drifting down.
-    for(const side of ['right','left'])for(const size of sizes){
-      const {w,h,vertical}=size;
-      const left=side==='right'?media.right+gap:media.left-gap-w,top=media.top;
-      if(w<=0||h<=0||left<viewport.left+edge||left+w>viewport.right-edge||
-         top<viewport.top||top+h>viewport.bottom-edge)continue;
-      const box={left:left-4,top:top-4,right:left+w+4,bottom:top+h+4};
-      if(obstacles.filter(Boolean).some(o=>{
-        const hit=threadsIntersection(box,o);return hit.width&&hit.height;
-      }))continue;
-      return {left,top,side,vertical};
+  // One shared top-right inset for both expanded viewers and regular
+  // Instagram media. Use the original painted edge, never a viewport edge.
+  // Only a native close/menu control may shift the toolbar down the same
+  // right edge. If the complete toolbar cannot fit, hide it.
+  function mediaInsetPosition(media,clip,w,h,menu=null){
+    if(!media||!clip||![media.left,media.top,media.right,media.bottom,clip.left,clip.top,clip.right,clip.bottom,w,h].every(Number.isFinite)||
+       w<=0||h<=0||media.width<w||media.height<h||clip.width<=0||clip.height<=0||
+       clip.top>media.top+1||clip.right<media.right-1)return null;
+    const gx=Math.min(12,(media.width-w)/2),gy=Math.min(12,(media.height-h)/2);
+    const left=Math.round(media.right-w-gx);
+    let top=Math.round(media.top+gy);
+    if(menu){
+      const hit=threadsIntersection({left:left-4,right:left+w+4,top:top-4,bottom:top+h+4},menu);
+      if(hit.width&&hit.height)top=Math.ceil(menu.bottom+8);
     }
-    return null;
+    if(left<Math.max(media.left,clip.left)||left+w>Math.min(media.right,clip.right)||
+       top<Math.max(media.top,clip.top)||top+h>Math.min(media.bottom,clip.bottom))return null;
+    return {left,top};
   }
   function viewerToolbarSizes(group){
     const st=getComputedStyle(group),px=v=>parseFloat(v)||0;
@@ -465,27 +464,8 @@
     const padX=px(st.paddingLeft)+px(st.paddingRight)+px(st.borderLeftWidth)+px(st.borderRightWidth);
     const padY=px(st.paddingTop)+px(st.paddingBottom)+px(st.borderTopWidth)+px(st.borderBottomWidth);
     const gap=px(st.gap)*Math.max(0,buttons.length-1);
-    return {w:widths.reduce((a,b)=>a+b,0)+gap+padX,h:Math.max(0,...heights)+padY,
-      stack:{width:Math.max(0,...widths)+padX,height:heights.reduce((a,b)=>a+b,0)+gap+padY}};
+    return {w:widths.reduce((a,b)=>a+b,0)+gap+padX,h:Math.max(0,...heights)+padY};
   }
-  // Keep native action buttons, playback controls and close controls
-  // clear of the external toolbar. Only inspect a bounded viewer scope.
-  function viewerObstacles(root,media,excludeClass){
-    if(!root?.querySelectorAll)return [];
-    const out=[];
-    for(const n of root.querySelectorAll('button,[role="button"],a[href]')){
-      if(n.closest('.'+excludeClass))continue;
-      const r=n.getBoundingClientRect();
-      if(r.width<12||r.height<12||r.width>240||r.height>180||
-         r.right<media.left-180||r.left>media.right+220||r.bottom<media.top-100||r.top>media.bottom+100||
-         getComputedStyle(n).visibility==='hidden'||getComputedStyle(n).display==='none')continue;
-      out.push(r);
-      if(out.length>=100)break;
-    }
-    return out;
-  }
-
-
   // Shared Instagram/Threads thumbnail readiness and original-corner geometry.
   function readyGridNode(node){
     if(!node?.isConnected)return false;
