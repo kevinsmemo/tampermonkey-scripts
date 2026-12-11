@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 1.9.0 (development build pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 2.0.0 (development core refactor, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -110,3 +110,9 @@ The test harness exposes internal helpers only in a VM copy, with network disabl
 ## Limits
 
 No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128 TS import only), live HLS, separate audio renditions, discontinuity/byte-range manifests, or MediaSource extraction. Ordinary complete MP4 Blob files are attempted on explicit download clicks or manual selection. HLS, local Blob and direct-MP4 buffered export cap 512 MiB (parallel in-flight buffers and remux can add memory overhead). Optional fMP4 HLS disk streaming has an 8 GiB total limit and 64 MiB per-part limit; no persistent partial downloads, TS disk remux, or incremental SHA-256. Current source may not expose the highest site-wide quality; selection is limited to the available authorized master playlist. No site-specific domain in the script.
+
+## v2.0.0 development refactor
+
+- Separate bounded resource discovery from download transport. Enabled documents observe browser-exposed Resource Timing metadata (including MIME where available), with a maximum of 20 candidates per document; clear on observed URL change, disable or frame detach. No page API monkey patches, response interception, request probes, third-party services or new grants. A resource entry is not proof of association; explicit selection remains required. Browser availability of contentType varies; extensionless URLs without exposed MIME require an explicit authorized clear HLS URL, checked by the existing playlist parser. Protected manifests still stop before segment or key requests.
+- Existing local export, remux, allowlist, offline import and stable update URL remain unchanged. No code copied from the reference detector. The existing parser and mux.js remain; a mature replacement parser and DASH remain future evaluation work.
+- The scoped CI requires FFmpeg/ffprobe and adds a generated three-segment H.264/AAC clear HLS integration case. This checks ordered original segment bytes, remux and complete decoding, not exact A/V synchronization or real browser acceptance. No external fixture or private media.

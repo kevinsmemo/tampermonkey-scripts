@@ -11,7 +11,7 @@ import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:c
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,shouldAlertFailure,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,shouldAlertFailure,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -37,7 +37,7 @@ const media = '#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:3,\nb.ts\n#EXT-X-ENDLIST';
 const snapshot = {
   title: 'A & B', webpage_url: page, description: 'x < y',
   downloaded_at: '2026-01-01T00:00:00.000Z',
-  downloader: {name:'Page Video Downloader',version:'1.9.0'}
+  downloader: {name:'Page Video Downloader',version:'2.0.0'}
 };
 
 test('sites disabled by default', () => assert.equal(p.enabledOrigins().length, 0));
@@ -511,6 +511,7 @@ test('generated real media: authorized offline AES fixture, clear HLS export and
   // No outside media or network. A disposable key exists only for our own
   // generated fixture; this does not add decryption or key retrieval to PVD.
   if(['ffmpeg','ffprobe'].some(bin=>spawnSync(bin,['-version'],{stdio:'ignore',timeout:5000}).status!==0)){
+    if(process.env.PVD_REQUIRE_FFMPEG==='1')assert.fail('Required FFmpeg/ffprobe not installed');
     ctx.skip('FFmpeg/ffprobe not installed');return;
   }
   const dir=mkdtempSync(join(tmpdir(),'pvd-fixture-'));
@@ -610,4 +611,63 @@ test('offline AES decrypts own synthetic segments with explicit or sequence IV, 
     await assert.rejects(p.importLocalAES(manifest,async()=>{throw Error('unexpected read');},()=>false),/取消/);
   }
   key.fill(0);
+});
+
+test('resource discovery recognizes exposed HLS MIME even without extension',()=>{
+  const candidates=p.manifestCandidates([
+    {name:'https://example.invalid/media?id=synthetic',contentType:'application/vnd.apple.mpegurl'},
+    {name:'https://example.invalid/denied',contentType:'application/vnd.apple.mpegurl',responseStatus:403},
+    {name:'https://user:secret@example.invalid/hidden',contentType:'application/vnd.apple.mpegurl'},
+    {name:'http://example.invalid/downgrade',contentType:'application/vnd.apple.mpegurl'},
+    {name:'https://example.invalid/ordinary',contentType:'application/json'}
+  ],page);
+  assert.equal(candidates.length,1);
+  assert.equal(candidates[0].kind,'hls');
+  assert.equal(candidates[0].display,'https://example.invalid/media');
+});
+test('discovery cache is bounded, deduplicated and cleared on navigation',()=>{
+  const cache=p.createDiscovery(page);
+  cache.update(Array.from({length:30},(_,i)=>({name:'https://example.invalid/'+i+'.m3u8'})),page);
+  assert.equal(cache.list(page).length,20);
+  cache.update([{name:'https://example.invalid/new.m3u8'},{name:'https://example.invalid/new.m3u8'}],page);
+  assert.match(cache.list(page)[0].url,/new\.m3u8$/);
+  assert.equal(cache.list(page).length,20);
+  const next='https://example.invalid/another';
+  assert.equal(cache.list(next).length,0);
+  cache.update([{name:'https://example.invalid/another.m3u8'}],next);
+  assert.equal(cache.list(next).length,1);
+  cache.clear();assert.equal(cache.list(next).length,0);
+});
+test('HLS rejects nonpositive or malformed segment duration',()=>{
+  for(const value of ['0','-1','Infinity','abc'])assert.throws(()=>p.parseHLS(media.replace('EXTINF:2','EXTINF:'+value),base),p.HLSError);
+});
+test('generated multi-segment clear HLS: ordered download, remux and complete decode',{timeout:60000},async ctx=>{
+  if(['ffmpeg','ffprobe'].some(bin=>spawnSync(bin,['-version'],{stdio:'ignore',timeout:5000}).status!==0)){
+    if(process.env.PVD_REQUIRE_FFMPEG==='1')assert.fail('Required FFmpeg/ffprobe not installed');
+    ctx.skip('FFmpeg/ffprobe not installed');return;
+  }
+  const dir=mkdtempSync(join(tmpdir(),'pvd-multi-'));
+  const ff=args=>execFileSync('ffmpeg',['-hide_banner','-loglevel','error',...args],{cwd:dir,timeout:20000,stdio:'pipe',maxBuffer:4*1024*1024});
+  try{
+    ff(['-f','lavfi','-i','testsrc2=size=160x90:rate=25','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','6','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','25','-sc_threshold','0','-c:a','aac','-f','hls','-hls_time','2','-hls_playlist_type','vod','-hls_segment_filename','part-%02d.ts','multi.m3u8']);
+    const raw=readFileSync(join(dir,'multi.m3u8'),'utf8');
+    const plan=p.parseHLS(raw,base);
+    assert.equal(plan.segments.length,3);
+    const original=Array.from(plan.segments,url=>readFileSync(join(dir,new URL(url).pathname.split('/').pop())));
+    const result=await p.hlsDownload(base,()=>true,()=>{},async url=>{
+      if(url===base)return {url,bytes:enc.encode(raw)};
+      const index=plan.segments.indexOf(url);assert.ok(index>=0);
+      return {url,bytes:Uint8Array.from(original[index])};
+    });
+    assert.deepEqual(Array.from(result.parts,x=>Buffer.from(x)),original);
+    const mp4=await p.remuxTS(result,()=>true,()=>{});
+    const prepared=p.prepareExport(mp4,snapshot);
+    assert.equal(prepared.embedded,true);
+    writeFileSync(join(dir,'multi.mp4'),Buffer.concat(prepared.parts.map(x=>Buffer.from(x))));
+    const info=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_type,codec_name,width,height:format=duration','-of','json','multi.mp4'],{cwd:dir,encoding:'utf8',timeout:10000}));
+    assert.ok(info.streams.some(x=>x.codec_name==='h264'&&x.width===160&&x.height===90));
+    assert.ok(info.streams.some(x=>x.codec_name==='aac'));
+    assert.ok(Math.abs(Number(info.format.duration)-6)<0.4);
+    ff(['-xerror','-i','multi.mp4','-map','0:v:0','-map','0:a:0','-f','null','-']);
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });

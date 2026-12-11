@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.9.0
+// @version      2.0.0
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='1.9.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='2.0.0', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -119,7 +119,7 @@
       if(manual&&manual.video===video&&manual.page===base&&manual.blob===blob){
         if(manual.localBlob===true&&manual.url===blob&&localBlobURL(blob,base))
           return {kind:'localblob',url:blob};
-        const selected=classify(manual.url,base);
+        const selected=classify(manual.url,base,manual.hls===true?'application/vnd.apple.mpegurl':'');
         if(selected.kind==='hls')return {...selected,via:'manual'};
       }
       const candidates=declaredHLS(video,resolveBase);
@@ -135,14 +135,14 @@
     if(sources.length===1)return classify(sources[0].src,resolveBase,sources[0].type||'');
     return {kind:'empty'};
   }
-  // Read only existing Resource Timing entries after an explicit user action.
+  // Read browser-exposed Resource Timing metadata on enabled documents.
   // No hooks, interception, network probes, persistence or URL guessing.
   // A resource entry does NOT prove that a manifest belongs to a player.
   function manifestCandidates(resources,base){
     const found=new Map();
     for(const item of Array.from(resources||[]).slice(-1000).reverse()){
       if(typeof item?.name!=='string'||item.name.length>8192||Number(item.responseStatus)>=400)continue;
-      const media=classify(item.name,base);
+      const media=classify(item.name,base,typeof item.contentType==='string'?item.contentType:'');
       if(media.kind!=='hls'&&media.kind!=='dash')continue;
       try{
         const u=new URL(item.name);
@@ -155,9 +155,63 @@
     }
     return [...found.values()];
   }
+  // Discovery uses browser-exposed metadata only, independently of transport.
+  function createDiscovery(page){
+    const found=new Map();
+    return {
+      update(items,nextPage){
+        if(nextPage!==page){found.clear();page=nextPage;}
+        for(const item of manifestCandidates(items,page).reverse()){
+          found.delete(item.url);found.set(item.url,item);
+          if(found.size>20)found.delete(found.keys().next().value);
+        }
+      },
+      list(nextPage){
+        if(nextPage!==page){found.clear();page=nextPage;}
+        return [...found.values()].reverse();
+      },
+      clear(){found.clear();}
+    };
+  }
+  const discoveryContexts=new Map();
+  function refreshDiscovery(doc,ctx){
+    if(ctx.page!==doc.URL){
+      ctx.page=doc.URL;ctx.cutoff=doc.defaultView.performance.now();ctx.cache.list(ctx.page);
+    }
+  }
+  function startDiscovery(doc){
+    if(discoveryContexts.has(doc)||!doc.defaultView)return;
+    const win=doc.defaultView;
+    const ctx={page:doc.URL,cutoff:0,cache:createDiscovery(doc.URL),observer:null};
+    discoveryContexts.set(doc,ctx);
+    try{
+      ctx.cache.update(win.performance.getEntriesByType('resource'),ctx.page);
+      if(typeof win.PerformanceObserver==='function'){
+        ctx.observer=new win.PerformanceObserver(list=>{
+          if(discoveryContexts.get(doc)!==ctx)return;
+          refreshDiscovery(doc,ctx);
+          ctx.cache.update(list.getEntries().filter(item=>item.startTime>=ctx.cutoff),ctx.page);
+        });
+        ctx.observer.observe({type:'resource',buffered:true});
+      }
+    }catch(_){ctx.observer?.disconnect();ctx.observer=null;}
+  }
+  function stopDiscovery(doc){
+    const ctx=discoveryContexts.get(doc);
+    if(!ctx)return;
+    ctx.observer?.disconnect();ctx.cache.clear();discoveryContexts.delete(doc);
+  }
   function playerManifests(video,page){
-    const perf=video.ownerDocument?.defaultView?.performance||window.performance;
-    try{return manifestCandidates(perf?.getEntriesByType('resource')||[],page);}catch(_){return [];}
+    const doc=video.ownerDocument,perf=doc?.defaultView?.performance||window.performance;
+    const base=doc?.URL||page,ctx=discoveryContexts.get(doc);
+    try{
+      if(!ctx)return manifestCandidates(perf?.getEntriesByType('resource')||[],base);
+      refreshDiscovery(doc,ctx);
+      // A bounded cache retains recent manifest entries even after the resource
+      // timing buffer fills. Only use entries after the observed route change.
+      ctx.cache.update((perf?.getEntriesByType('resource')||[]).filter(item=>item.startTime>=ctx.cutoff),base);
+      return ctx.cache.list(base);
+    }catch(_){return [];}
   }
   function selectManifest(candidates,raw){
     if(typeof raw!=='string'||!/^\d+$/.test(raw.trim()))return null;
@@ -188,7 +242,7 @@
     if(!selected){alert('無效的清單編號');return null;}
     if(selected.kind!=='hls'){alert('已辨識 DASH（MPD），本版尚不支援封裝。');return null;}
     if(location.href!==page||!activeVideo(video)||playerBlob(video,page)!==blob||video.mediaKeys||encrypted.has(video)||video.srcObject){alert('影片來源已變更或受保護');return null;}
-    return {video,page,blob,url:selected.url};
+    return {video,page,blob,url:selected.url,hls:true};
   }
   // Extensionless media requires a recognized Content-Type via a normal HEAD request.
   async function confirmFormat(media){
@@ -319,7 +373,7 @@
         map=u;
       }else if(l.startsWith('#EXTINF:')){
         if(pending)hlsFail('HLS：缺少媒體片段');
-        const d=Number(l.slice(8).split(',')[0]);if(Number.isFinite(d)&&d>0)duration+=d;
+        const d=Number(l.slice(8).split(',')[0]);if(!Number.isFinite(d)||d<=0)hlsFail('HLS：媒體片段長度異常');duration+=d;
         pending=true;
       }else if(!l.startsWith('#')){
         if(!pending)hlsFail('HLS：播放清單結構不完整');
@@ -1330,7 +1384,7 @@
   const fullEvents=['fullscreenchange','webkitfullscreenchange','webkitbeginfullscreen','webkitendfullscreen'];
   const mediaEvents=['loadedmetadata','play','encrypted'];
   function detachFrame(doc,ctx){
-    ctx.observer?.disconnect();ctx.resize?.disconnect();
+    stopDiscovery(doc);ctx.observer?.disconnect();ctx.resize?.disconnect();
     // A navigated WindowProxy may now be cross-origin; its old document is gone.
     try{ctx.win.removeEventListener('scroll',onScroll,true);ctx.win.removeEventListener('resize',scheduleScan);}catch(_){}
     doc.removeEventListener('load',frameLoad,true);
@@ -1356,12 +1410,12 @@
       doc.addEventListener('load',frameLoad,true);
       for(const event of fullEvents)doc.addEventListener(event,onFullscreenChange,true);
       for(const event of mediaEvents)doc.addEventListener(event,onMedia,true);
-      frameContexts.set(doc,ctx);
+      frameContexts.set(doc,ctx);startDiscovery(doc);
     }
   }
   // Observers/listeners exist only on locally enabled sites, and are removed on disable.
   function start(){
-    if(enabled)return;enabled=true;
+    if(enabled)return;enabled=true;startDiscovery(document);
     if(typeof ResizeObserver==='function')resize=new ResizeObserver(()=>{scheduleLayout();scheduleScan();});
     observer=new MutationObserver(records=>{
       if(relevantMutation(records))scheduleScan();
@@ -1375,7 +1429,7 @@
     scan();
   }
   function stop(){
-    enabled=false;for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
+    enabled=false;for(const doc of [...discoveryContexts.keys()])stopDiscovery(doc);for(const controller of jobs.values())controller.abort();observer?.disconnect();resize?.disconnect();observer=null;resize=null;
     clearTimeout(timer);timer=null;clearTimeout(scrollTimer);scrollTimer=null;observed.clear();
     if(frame!==null)cancelAnimationFrame(frame);frame=null;
     document.removeEventListener('load',frameLoad,true);
@@ -1433,10 +1487,11 @@
     const raw=prompt('請貼上你有權下載、且已確認屬於目前影片的未加密 M3U8 播放清單完整網址。網址只用於本次下載，不會儲存。');
     if(!raw)return;
     if(!/^https?:\/\//i.test(raw.trim()))return alert('請輸入完整的 HTTP(S) M3U8 網址');
-    const media=classify(raw.trim(),page);
+    const media=classify(raw.trim(),page,'application/vnd.apple.mpegurl');
     if(media.kind!=='hls')return alert('無法辨識 M3U8 播放清單網址');
+    try{if(new URL(media.url).hash)throw Error('fragment');hlsURL(media.url,page);}catch(_){return alert('不安全的播放清單網址');}
     if(location.href!==page||!video.isConnected||playerBlob(video,page)!==blob)return alert('影片來源已變更，請重試');
-    download(video,entries.get(video),{video,page,blob,url:media.url});
+    download(video,entries.get(video),{video,page,blob,url:media.url,hls:true});
   });
   GM_registerMenuCommand('選擇候選串流來源',()=>{
     if(!enabled)return alert('請先啟用目前網站');
