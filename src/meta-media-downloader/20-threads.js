@@ -11,7 +11,6 @@
     '.'+BTN+' svg{display:block;width:22px;height:22px;flex:none}',
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
     '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
-    '.'+VIEWER+'.mmd-side-vertical{flex-direction:column!important}',
     '.'+VIEWER+'[hidden]{display:none!important}',
     '.'+THUMB_LAYER+'{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
     '.'+BTN+'.'+THUMB+'{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;color:white;pointer-events:auto;backdrop-filter:none}',
@@ -981,28 +980,6 @@
     const iw=isVideo?n.videoWidth:n.naturalWidth,ih=isVideo?n.videoHeight:n.naturalHeight;
     return paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
   }
-  function viewerToolbarPosition(media,viewport,w,h,close=null){
-    // Always keep the entire toolbar within the painted visible media.
-    // Adapt the inset for small images without moving into the black margin.
-    const r=threadsIntersection(media,viewport);
-    const gx=Math.min(12,Math.max(0,(r.width-w)/2));
-    const gy=Math.min(12,Math.max(0,(r.height-h)/2));
-    const right=r.right-w-gx,left=r.left+gx,top=r.top+gy;
-    const candidates=[
-      {left:right,top},
-      {left:left,top},
-      {left:right,top:Math.min(r.bottom-h-gy,top+h+12)},
-      {left:left,top:Math.min(r.bottom-h-gy,top+h+12)}
-    ];
-    const fits=p=>p.left>=r.left&&p.top>=r.top&&p.left+w<=r.right&&p.top+h<=r.bottom;
-    const avoids=p=>{
-      if(!close)return true;
-      const overlap=threadsIntersection({left:p.left-4,top:p.top-4,right:p.left+w+4,bottom:p.top+h+4},close);
-      return !overlap.width||!overlap.height;
-    };
-    return candidates.find(p=>fits(p)&&avoids(p))||
-      candidates.find(fits)||{left:r.left,top:r.top};
-  }
   function positionViewer(entry,candidate){
     const node=candidate.snapshot.node;
     if(observedViewerMedia!==node&&typeof ResizeObserver==='function'){
@@ -1014,13 +991,12 @@
     }
     const media=actualViewerBounds(candidate.snapshot);
     const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-    const clip=threadsIntersection(media,candidate.snapshot.rect);
+    const clip=threadsIntersection(threadsIntersection(media,candidate.snapshot.rect),viewport);
     if(!mediaTopVisible(media,clip,viewport)){entry.group.hidden=true;return;}
     entry.group.hidden=false;
-    const close=candidate.close?.getBoundingClientRect(),{w,h,stack}=viewerToolbarSizes(entry.group);
-    const outside=outsideMediaPosition(media,viewport,w,h,[close,...viewerObstacles(candidate.root,media,BTN)],stack);
-    const pos=outside||viewerToolbarPosition(media,viewport,w,h,close);
-    entry.group.classList.toggle('mmd-side-vertical',!!outside?.vertical);
+    const close=candidate.close?.getBoundingClientRect(),{w,h}=viewerToolbarSizes(entry.group);
+    const pos=mediaInsetPosition(media,clip,w,h,close);
+    if(!pos){entry.group.hidden=true;return;}
     entry.group.style.right='auto';entry.group.style.left=Math.round(pos.left)+'px';
     entry.group.style.top=Math.round(pos.top)+'px';
   }
@@ -1181,6 +1157,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.9 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.10 Threads loaded');
   }
 
