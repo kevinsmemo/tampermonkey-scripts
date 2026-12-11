@@ -1,6 +1,6 @@
   // Threads adapter.
   function initThreads(){
-  const thumbnailActions=new WeakMap();
+  let thumbLayer=null,thumbFrame=null,thumbScrolling=false;
   const style = document.createElement('style');
   style.textContent = [
     '.'+BTN+'{position:absolute!important;display:inline-flex!important;flex-direction:row;align-items:center;justify-content:center;gap:8px;z-index:100;margin:0!important;padding:0;border:0;background:transparent;box-shadow:none;box-sizing:border-box;line-height:0;white-space:nowrap;right:12px;top:8px}',
@@ -13,13 +13,13 @@
     '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
     '.'+VIEWER+'.mmd-side-vertical{flex-direction:column!important}',
     '.'+VIEWER+'[hidden]{display:none!important}',
-    '.'+THUMB_ANCHOR+'{position:relative}',
-    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:100;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
-    'body.tm-threads-viewer-open .'+THUMB+'{display:none!important}',
+    '.'+THUMB_LAYER+'{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
+    '.'+BTN+'.'+THUMB+'{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;color:white;pointer-events:auto;backdrop-filter:none}',
     '.'+THUMB+'[hidden]{display:none!important}',
-    '.'+THUMB+',.'+THUMB+' button{pointer-events:auto!important}',
-    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none!important}',
-    '.'+THUMB+' button:hover{background:rgba(255,255,255,.22)}'
+    'body.tm-threads-viewer-open .'+THUMB_LAYER+',.'+THUMB_LAYER+'.mmd-threads-scrolling{visibility:hidden}',
+    '.'+THUMB+' button:hover{background:rgba(255,255,255,.25)}',
+    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',
+    '@media(hover:hover){.mmd-hover-thumbs .'+THUMB_LAYER+' .'+THUMB+'{opacity:1}.mmd-hover-thumbs .'+THUMB_LAYER+' .'+THUMB+':not(.mmd-grid-hover):not(:focus-within){opacity:0;pointer-events:none}}'
   ].join('');
   (document.head || document.documentElement).appendChild(style);
 
@@ -633,7 +633,7 @@
     // screenshots even if the renderer ignores external stylesheets.
     document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
     stopViewerObservation();
-    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    clearThumbLayer();
     viewerEntry=null;viewerOrigin=null;document.body.classList.remove('tm-threads-viewer-open');
     checkCopyCapture();
   }
@@ -678,106 +678,91 @@
       return r.width*r.height>=Math.min(x.rect.width*x.rect.height,v.rect.width*v.rect.height)*.75;
     })).map(x=>x.node);
   }
-  function sameThumbBox(a,b){
-    const dx=Math.max(3,a.width*.015),dy=Math.max(3,a.height*.015);
-    return Math.abs(a.left-b.left)<=dx&&Math.abs(a.right-b.right)<=dx&&
-      Math.abs(a.top-b.top)<=dy&&Math.abs(a.bottom-b.bottom)<=dy;
-  }
-  function safeStaticThumbHost(host){
-    // Only a small single-media wrapper can be made relative. Never change
-    // an entire post or a wrapper that positions native overlay controls
-    // against some outside containing block.
-    if(!host.matches('div,span,li,figure')||host.matches('[role="button"],[role="link"]'))return false;
-    for(const child of host.querySelectorAll('*')){
-      if(child.closest('.'+BTN))continue;
-      const style=getComputedStyle(child);
-      if(style.position==='fixed'||style.position==='sticky')return false;
-      if(style.position==='absolute'&&(!child.offsetParent||!host.contains(child.offsetParent)))return false;
-    }
-    return true;
-  }
-  function thumbHost(node,card){
-    const full=thumbFullRect(node);
-    if(!full)return null;
-    let fallback=null,positioned=null;
-    // Do not place buttons in <picture>, <video> or the whole card.
-    // Prefer an already positioned native container of exactly one slide.
-    for(let host=node.parentElement,depth=0;host&&host!==card&&depth<10;host=host.parentElement,depth++){
-      if(!host.matches('div,span,li,figure,a'))continue;
-      if(!sameThumbBox(full,host.getBoundingClientRect()))continue;
-      const other=[...host.querySelectorAll('img,video')].some(n=>{
-        if(n===node)return false;
-        const r=thumbFullRect(n);
-        return r&&!sameThumbBox(full,r);
-      });
-      if(other)continue;
-      const css=getComputedStyle(host);
-      if(css.display==='contents'||css.display==='inline')continue;
-      // Prefer the outermost already-positioned wrapper of this one slide.
-      // Inner media layers can sit under carousel interaction overlays.
-      if(css.position!=='static')positioned={host,owned:host.classList.contains(THUMB_ANCHOR)};
-      else if(!fallback&&safeStaticThumbHost(host))fallback={host,owned:true};
-    }
-    return positioned||fallback;
+  // Same isolated portal architecture as the Instagram profile grid.
+  // Buttons are siblings of the site application, not nested in native
+  // media links or React carousel hit surfaces. Only their own click
+  // handlers can request downloads.
+  function ensureThumbLayer(){
+    if(thumbLayer?.isConnected)return thumbLayer;
+    thumbLayer=document.createElement('div');
+    thumbLayer.className=THUMB_LAYER;
+    document.body.appendChild(thumbLayer);
+    if(thumbScrolling)thumbLayer.classList.add('mmd-threads-scrolling');
+    return thumbLayer;
   }
   function removeThumb(entry){
-    thumbnailActions.delete(entry.group);
     entry.group.remove();thumbnailEntries.delete(entry.node);
     threadEntriesByCard.get(entry.card)?.delete(entry);
-    if(entry.owned&&!entry.host.querySelector('.'+THUMB))entry.host.classList.remove(THUMB_ANCHOR);
+  }
+  function clearThumbLayer(){
+    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    thumbLayer?.remove();thumbLayer=null;
   }
   function thumbEntryValid(entry,card,identity){
-    return entry?.group.isConnected&&entry.node.isConnected&&entry.host.isConnected&&
-      entry.host.contains(entry.node)&&entry.group.parentElement===entry.host&&
-      entry.card===card&&samePost(entry.identity,identity);
+    return !!(entry?.group.isConnected&&entry.node.isConnected&&entry.card.isConnected&&
+      entry.card.contains(entry.node)&&entry.group.parentElement===thumbLayer&&
+      entry.card===card&&samePost(entry.identity,identity));
   }
-  // React's ancestor capture handlers can run before a listener attached
-  // directly to a button. Dispatch from window capture for our own
-  // registered thumbnail only; never intercept native media clicks by
-  // coordinates. Preserve normal button focus and keyboard activation.
-  // Some carousel slides have an additional transparent media hit layer.
-  // A coordinate fallback is allowed only when the browser hit stack
-  // actually contains one registered, visible toolbar at that point.
-  // Never consume real native action buttons, other cards or clipped tiles.
-  function thumbHitAction(event,actions,hitStack){
-    if(!['pointerdown','pointerup','mousedown','mouseup','click','dblclick','auxclick'].includes(event.type)||
-       !Number.isFinite(event.clientX)||!Number.isFinite(event.clientY)||
-       (event.type==='click'&&event.detail===0))return null;
-    const stack=hitStack(event.clientX,event.clientY);
-    const target=event.target;
-    if(!target?.closest)return null;
-    const nativeControl=target.closest('button,[role="button"],a[href],input,select,textarea,[role="menuitem"]');
-    // Only plain media hit surfaces or explicit media-viewer links qualify.
-    if(nativeControl&&!nativeControl.matches('a[href*="/media"]'))return null;
-    const groups=[...new Set(stack.map(n=>n.closest?.('.'+THUMB)).filter(g=>g&&actions.has(g)&&g.isConnected&&!g.hidden))];
-    if(groups.length!==1)return null;
-    const group=groups[0],action=actions.get(group),entry=action.entry;
-    if(!entry||!entry.card.contains(target)||!entry.host.isConnected||!entry.node.isConnected||
-       !entry.host.contains(entry.node)||group.parentElement!==entry.host||
-       !stack.includes(entry.node)&&!entry.host.contains(target))return null;
-    const r=group.getBoundingClientRect(),m=entry.node.getBoundingClientRect();
-    const x=event.clientX,y=event.clientY;
-    if(x<r.left||x>=r.right||y<r.top||y>=r.bottom||
-       x<m.left||x>=m.right||y<m.top||y>=m.bottom)return null;
-    // A modal/menu covering the post must retain its own interaction.
-    if(target.closest('[role="dialog"],[aria-modal="true"],[role="menu"]'))return null;
-    return group;
-  }
-  function guardThreadThumbEvent(event,actions,hitStack=null){
-    if((event.type==='keydown'||event.type==='keyup')&&
-       event.key!=='Enter'&&event.key!==' '&&event.key!=='Spacebar')return false;
-    const path=typeof event.composedPath==='function'?event.composedPath():[];
-    const group=path.find(n=>actions.has(n))||
-      event.target?.closest?.('.'+THUMB)||
-      (hitStack?thumbHitAction(event,actions,hitStack):null);
-    const action=group&&actions.get(group);
-    if(!action||!group.isConnected)return false;
-    event.stopImmediatePropagation();
-    if(event.type==='click'||event.type==='dblclick'||event.type==='auxclick'){
-      event.preventDefault();
-      if(event.type==='click'&&(event.button===undefined||event.button===0))action(event);
+  function thumbVisiblePosition(entry,viewport){
+    const {node,card}=entry;
+    const css=getComputedStyle(node);
+    if(css.display==='none'||css.visibility==='hidden'||Number(css.opacity)===0)return null;
+    const full=node.getBoundingClientRect(),video=node.tagName==='VIDEO';
+    const rect=paintedMediaRect(full,video?node.videoWidth:node.naturalWidth,
+      video?node.videoHeight:node.naturalHeight,css.objectFit,css.objectPosition);
+    let clip=threadsIntersection(threadsIntersection(rect,card.getBoundingClientRect()),viewport);
+    for(let n=node.parentElement;n&&n!==document.body;n=n.parentElement){
+      const st=getComputedStyle(n),r=n.getBoundingClientRect();
+      const x=/hidden|clip|auto|scroll/.test(st.overflowX),y=/hidden|clip|auto|scroll/.test(st.overflowY);
+      if(x||y)clip=threadsIntersection(clip,{left:x?r.left:clip.left,right:x?r.right:clip.right,top:y?r.top:clip.top,bottom:y?r.bottom:clip.bottom});
     }
-    return true;
+    const w=settings.largeIcons?48:40,h=settings.largeIcons?44:36;
+    const pos=gridCorner(rect,clip,w,h);
+    if(!pos)return null;
+    // As on IG, hit testing is a layout visibility check, never a way to
+    // intercept another control's click. Do not cover sticky headers,
+    // another post, a native menu, or an actual action button.
+    const stack=document.elementsFromPoint(pos.left+w/2,pos.top+h/2);
+    const top=stack.find(el=>!el.closest('.'+THUMB_LAYER));
+    if(!top||!card.contains(top)||top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]'))return null;
+    const control=top.closest('button,[role="button"],a[href]');
+    if(control&&!control.contains(node)&&!node.contains(control))return null;
+    // The image/video may have a native transparent click layer above it.
+    // Require its own media to be in the hit stack or contain the hit.
+    if(!stack.includes(node)&&!node.contains(top)&&!top.contains(node))return null;
+    return pos;
+  }
+  function thumbGeometry(entry){
+    if(!thumbEntryValid(entry,entry.card,entry.identity))return {remove:true};
+    if(thumbScrolling||captureMode||viewerEntry||
+       !readyGridNode(entry.node)||!nearViewport(entry.node))return null;
+    if(document.querySelector('[role="dialog"],[aria-modal="true"]'))return null;
+    if(!validCard(entry.card,entry.identity)||!belongsToPost(entry.node,entry.identity,entry.card))return {remove:true};
+    return thumbVisiblePosition(entry,{left:0,top:0,right:innerWidth,bottom:innerHeight});
+  }
+  function layoutThumbs(){
+    thumbFrame=null;
+    const plans=[...thumbnailEntries.values()].map(entry=>({entry,pos:thumbGeometry(entry)}));
+    for(const {entry,pos} of plans){
+      if(pos?.remove){removeThumb(entry);continue;}
+      const group=entry.group;
+      if(group.hidden!==!pos)group.hidden=!pos;
+      if(!pos)continue;
+      const transform='translate3d('+pos.left+'px,'+pos.top+'px,0)';
+      if(group.style.transform!==transform)group.style.transform=transform;
+    }
+    if(!thumbnailEntries.size){thumbLayer?.remove();thumbLayer=null;}
+  }
+  function scheduleThumbLayout(){
+    if(!thumbnailEntries.size||thumbFrame!==null)return;
+    thumbFrame=requestAnimationFrame(layoutThumbs);
+  }
+  function bindThumbAction(group,button,activate){
+    group.addEventListener('pointerdown',e=>e.stopPropagation());
+    button.addEventListener('click',e=>{
+      e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
+      if(!button.disabled&&!group.hidden&&group.isConnected)activate(e);
+    });
   }
   function attach(anchor,visited){
     if(!settings.thumbnails||captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
@@ -790,8 +775,7 @@
     }
     if(!validCard(card,identity)||visited.has(card))return;
     visited.add(card);
-    const nodes=threadThumbNodes(card,identity);
-    // Clean recycled or replaced nodes before adding a new local button.
+    const nodes=threadThumbNodes(card,identity).filter(readyGridNode);
     let cardEntries=threadEntriesByCard.get(card);
     if(!cardEntries){cardEntries=new Set();threadEntriesByCard.set(card,cardEntries);}
     for(const entry of cardEntries){
@@ -801,23 +785,16 @@
       const existing=thumbnailEntries.get(node);
       if(thumbEntryValid(existing,card,identity))continue;
       if(existing)removeThumb(existing);
-      const slot=thumbHost(node,card);
-      // If there is no safe one-media containing block, omit the thumbnail
-      // button rather than reintroduce a drifting viewport overlay. The
-      // full media viewer remains available.
-      if(!slot||slot.host.querySelector('.'+THUMB))continue;
-      const {host,owned}=slot;
-      if(owned)host.classList.add(THUMB_ANCHOR);
-      const group=document.createElement('div');group.className=BTN+' '+THUMB;
+      const group=document.createElement('div');group.className=BTN+' '+THUMB;group.hidden=true;
       const button=document.createElement('button');button.type='button';button.dataset.action='current';
       button.title='下載此圖片／影片';button.setAttribute('aria-label',button.title);downloadIcon(button,'current');
-      const entry={node,card,identity,group,host,owned};
-      const action=e=>downloadPost(e,card,identity,group,button,'current',null,node);
-      action.entry=entry;thumbnailActions.set(group,action);
+      bindThumbAction(group,button,e=>downloadPost(e,card,identity,group,button,'current',null,node));
       group.appendChild(button);
-      host.appendChild(group);
+      ensureThumbLayer().appendChild(group);
+      const entry={node,card,identity,group};
       thumbnailEntries.set(node,entry);cardEntries.add(entry);
     }
+    scheduleThumbLayout();
   }
 
   // Separate viewer controls from feed controls. Resolve identity only from
@@ -1081,16 +1058,23 @@
   }
   function scheduleViewer(){
     if(viewerTimer!==null||!viewerMayBeOpen())return;
-    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();},90);
+    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();scheduleThumbLayout();},90);
   }
   function onThreadScroll(){
     scheduleViewer();
-    // Discover new cards once scrolling settles; local CSS moves existing buttons natively.
+    // Match IG: hide portal during scrolling rather than let the button
+    // lag behind its own original media corner.
+    if(!thumbScrolling){thumbScrolling=true;thumbLayer?.classList.add('mmd-threads-scrolling');}
     if(scrollDiscovery!==null)clearTimeout(scrollDiscovery);
-    if(!threadObserver)scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;fullThreadDiscovery=true;schedule();},180);
+    scrollDiscovery=setTimeout(()=>{
+      scrollDiscovery=null;thumbScrolling=false;
+      // Keep layer hidden until the next layout has committed its positions.
+      layoutThumbs();thumbLayer?.classList.remove('mmd-threads-scrolling');
+      if(!threadObserver){fullThreadDiscovery=true;schedule();}
+    },180);
   }
   function ownThreadNode(node){
-    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice');
+    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice,.'+THUMB_LAYER);
   }
   function relevantThreadMutation(records){
     return records.some(r=>!ownThreadNode(r.target)&&
@@ -1139,12 +1123,12 @@
       if(!anchor.isConnected){threadObserver?.unobserve(anchor);watchedThreadAnchors.delete(anchor);pendingThreadAnchors.delete(anchor);}
     }
     for(const entry of thumbnailEntries.values()){
-      if(!entry.node.isConnected||!entry.card.isConnected||!entry.group.isConnected||
-         !entry.host.contains(entry.node)||!entry.card.contains(entry.host))removeThumb(entry);
+      if(!thumbEntryValid(entry,entry.card,entry.identity))removeThumb(entry);
     }
     const visited=new Set(),pending=[...pendingThreadAnchors];pendingThreadAnchors.clear();
     for(const anchor of pending)if(anchor.isConnected)attach(anchor,visited);
     if(viewerMayBeOpen())syncViewer();
+    scheduleThumbLayout();
   }
 
   function schedule() {
@@ -1153,14 +1137,6 @@
   }
 
   if(document.body){
-    if(settings.thumbnails){
-      // Window capture precedes document and React root capture. Pointer
-      // and keyboard events keep their native defaults (including focus
-      // and generating a click); only actual click activation downloads.
-      for(const type of ['pointerdown','pointerup','mousedown','mouseup','touchstart','touchend','click','dblclick','auxclick','keydown','keyup']){
-        window.addEventListener(type,e=>guardThreadThumbEvent(e,thumbnailActions,(x,y)=>document.elementsFromPoint(x,y)),{capture:true,passive:type==='touchstart'||type==='touchend'});
-      }
-    }
     if(typeof IntersectionObserver==='function'){
       threadObserver=new IntersectionObserver(entries=>{
         for(const e of entries)if(e.isIntersecting)pendingThreadAnchors.add(e.target);
@@ -1178,7 +1154,7 @@
     },true);
     document.addEventListener('scroll',onThreadScroll,{passive:true,capture:true});
     document.addEventListener('transitionend',e=>{
-      if(!ownThreadNode(e.target)&&viewerMayBeOpen())scheduleViewer();
+      if(!ownThreadNode(e.target)){scheduleViewer();scheduleThumbLayout();}
     },true);
     document.addEventListener('loadedmetadata',e=>{
       if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){dirtyThreadMedia(e.target);scheduleViewer();schedule();}
@@ -1190,10 +1166,21 @@
       if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)){dirtyThreadMedia(event.target);schedule();}
     }, true);
     window.addEventListener('popstate',()=>{fullThreadDiscovery=true;schedule();});
-    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleViewer();schedule();},{passive:true});
+    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleThumbLayout();scheduleViewer();schedule();},{passive:true});
+    document.addEventListener('pointerover',e=>{
+      if(!settings.hoverOnly||!thumbnailEntries.size)return;
+      for(const entry of thumbnailEntries.values()){
+        const hovered=entry.group.contains(e.target)||entry.node.contains(e.target)||
+          (entry.card.contains(e.target)&&(()=>{
+            const r=entry.node.getBoundingClientRect();
+            return e.clientX>=r.left&&e.clientX<r.right&&e.clientY>=r.top&&e.clientY<r.bottom;
+          })());
+        entry.group.classList.toggle('mmd-grid-hover',hovered);
+      }
+    },{passive:true});
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.8 Threads loaded');
+  console.info('[Meta Media Downloader] 7.0.9 Threads loaded');
   }
 
