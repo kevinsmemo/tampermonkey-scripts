@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Page Video Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      2.0.2
+// @version      2.0.3
 // @description  Parallel downloads and lossless MP4 remux for unencrypted HLS VOD on locally enabled sites.
 // @match        https://*/*
 // @match        http://*/*
@@ -22,7 +22,7 @@
   // Keep the existing allowlist key so updates do not reset local site choices.
   // No cookies, signed media URLs, or download history are persisted.
   const KEY='pvd-enabled-origins-v1', origin=location.origin;
-  const VERSION='2.0.2', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
+  const VERSION='2.0.3', INFO_KEY='pvd-info-json-v1', HASH_KEY='pvd-sha256-v1';
   const formats={'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv','video/x-m4v':'m4v','video/mpeg':'mpeg'};
   const labels={direct:'直接影片',unknown:'HTTP 影片來源，格式尚未確認',hls:'HLS（M3U8）串流：支援未加密的完整點播影片',dash:'DASH（MPD）串流，暫不支援下載',blob:'Blob／MediaSource：可使用選單「指定 Blob 網址下載」嘗試一般 MP4 Blob，或指定目前影片的 M3U8',drm:'偵測到 MediaKeys 或加密媒體',object:'MediaStream／srcObject，非直接檔案',empty:'播放器尚未提供來源，請先播放',invalid:'不支援的來源格式',iframe:'未找到本頁影片，可能使用 iframe 播放器',none:'未找到可見影片',ambiguous:'有多個可見影片，請使用個別下載按鈕或選單「選擇影片下載」'};
   // Normalize persisted allowlist data before making any page or network changes.
@@ -1117,7 +1117,7 @@
   }
   function status(entry,label,protection=null){
     if(!entry)return;
-    entry.button.title=label;entry.button.setAttribute('aria-label',label);
+    entry.button.title=label;entry.button.setAttribute('aria-label',label);entry.button.dataset.progress='';
     if(protection){
       entry.label.textContent='受保護';
       entry.detail.textContent=protection.kind==='drm_format'?'DRM 格式':protection.kind==='aes128'?'AES-128':protection.kind==='sample_aes'?'樣本加密':'不支援的加密';
@@ -1139,6 +1139,7 @@
     entry.bar.style.width=Math.max(0,Math.min(100,ratio*100))+'%';
     entry.button.title='點擊取消｜'+label+' '+detail;entry.button.setAttribute('aria-label',entry.button.title);
     entry.button.dataset.state='busy';
+    entry.button.dataset.progress=/^\d{1,3}%$/.test(label)?label:'';
   }
   // 07. Download orchestration: source -> transport -> optional remux -> metadata -> export.
   // Snapshot the page before async operations and stop if the associated video changes.
@@ -1277,14 +1278,14 @@
     const e=entries.get(video);
     if(e){jobs.get(video)?.abort();e.host.remove();entries.delete(video);}
   }
-  const BUTTON_W=96,BUTTON_H=40;
+  const BUTTON_W=36,BUTTON_H=36;
   function create(video,parent){
     // Separate shadow-DOM overlay. Never alter native player layout.
     const doc=video.ownerDocument||document;
     const host=doc.createElement('div');host.dataset.pvdControl='1';
     Object.assign(host.style,{position:'fixed',top:'0',left:'0',zIndex:'2147483000',width:BUTTON_W+'px',height:BUTTON_H+'px',pointerEvents:'auto'});
     const shadow=host.attachShadow({mode:'closed'}),style=doc.createElement('style'),button=doc.createElement('button');
-    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:flex;align-items:center;gap:5px;overflow:hidden;width:100%;height:100%;border:1px solid rgba(255,255,255,.15);border-radius:7px;background:#20242b;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:4px 6px;text-align:left;box-shadow:0 2px 8px #0005}button:hover{background:#303640}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:16px;height:16px;flex:none}.copy{min-width:0;display:grid;gap:1px}.label{font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.detail{font-size:9px;color:#b6beca;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.track{position:absolute;bottom:0;left:0;height:3px;width:100%;background:#ffffff12}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=done] .bar{background:#81c995}button[data-state=error] .label,button[data-state=protected] .label{color:#f6a5a5}:host([data-compact]) button{gap:3px;padding:3px 4px}:host([data-compact]) .icon{width:14px;height:14px}:host([data-compact]) .detail{display:none}:host([data-compact]) .label{font-size:11px}';
+    style.textContent=':host{color-scheme:dark}:host([hidden]){display:none!important}button{box-sizing:border-box;position:relative;display:grid;place-items:center;width:100%;height:100%;border:1px solid #ffffff36;border-radius:50%;background:#111e;color:#fff;font:12px system-ui,sans-serif;cursor:pointer;padding:0;box-shadow:0 2px 8px #0005}button:hover,button:focus-visible{background:#20242b}button:focus-visible{outline:2px solid #8ab4f8;outline-offset:2px}button:disabled{opacity:.7;cursor:wait}.icon{width:18px;height:18px;pointer-events:none}.copy{display:none;position:absolute;right:calc(100% + 6px);top:50%;transform:translateY(-50%);max-width:200px;min-width:max-content;padding:6px 8px;border-radius:6px;background:#111f;color:#fff;box-shadow:0 2px 8px #0005;text-align:left;gap:2px;pointer-events:none}button:hover .copy,button:focus-visible .copy{display:grid}.label{font-size:12px;font-weight:600;white-space:nowrap}.detail{font-size:10px;color:#b6beca;white-space:nowrap}.detail:empty{display:none}.track{position:absolute;left:7px;right:7px;bottom:5px;height:2px;overflow:hidden;border-radius:2px;background:#ffffff18;pointer-events:none}.bar{height:100%;width:0;background:#8ab4f8}button[data-state=idle] .track{display:none}button[data-state=done]{color:#81c995}button[data-state=done] .bar{background:#81c995}button[data-state=error],button[data-state=protected]{color:#f6a5a5}button[data-state=protected] .label,button[data-state=error] .label{color:#f6a5a5}button[data-state=busy]{color:#8ab4f8}button[data-state=busy][data-progress]:not([data-progress=""]) .icon{visibility:hidden}button[data-state=busy][data-progress]:not([data-progress=""])::after{content:attr(data-progress);position:absolute;inset:0;display:grid;place-items:center;font-size:10px;font-weight:600;pointer-events:none}:host([data-compact]) .icon{width:15px;height:15px}:host([data-compact]) .track{left:6px;right:6px;bottom:4px}';
     button.type='button';
     button.innerHTML='<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg><span class="copy"><span class="label"></span><span class="detail"></span></span><span class="track"><span class="bar" style="display:block"></span></span>';
     const e={host,button,parent:null,video,label:button.querySelector('.label'),detail:button.querySelector('.detail'),bar:button.querySelector('.bar')};
@@ -1303,8 +1304,8 @@
     const v=visibleRect(r,width,height);
     if(v.width<80||v.height<60)return null;
     const inset=v.width<120||v.height<90?6:8;
-    const buttonWidth=Math.min(BUTTON_W,Math.floor(v.width)-2*inset);
-    const buttonHeight=v.height<90?32:BUTTON_H;
+    const buttonWidth=Math.min(v.height<90?30:BUTTON_W,Math.floor(v.width)-2*inset);
+    const buttonHeight=v.height<90?30:BUTTON_H;
     const right=Math.floor(v.right-inset),left=right-buttonWidth,top=Math.ceil(v.top+inset);
     if(left<v.left||top<v.top||right>v.right||top+buttonHeight>v.bottom)return null;
     return {left,top,width:buttonWidth,height:buttonHeight};
@@ -1359,7 +1360,7 @@
         const width=p.width+'px',height=p.height+'px',transform='translate3d('+p.left+'px,'+p.top+'px,0)';
         if(e.host.style.width!==width)e.host.style.width=width;
         if(e.host.style.height!==height)e.host.style.height=height;
-        e.host.toggleAttribute('data-compact',p.width<84||p.height<BUTTON_H);
+        e.host.toggleAttribute('data-compact',p.width<BUTTON_W||p.height<BUTTON_H);
         if(e.host.style.transform!==transform)e.host.style.transform=transform;
       }
     }

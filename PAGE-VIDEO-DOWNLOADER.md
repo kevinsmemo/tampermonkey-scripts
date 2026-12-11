@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 2.0.2 (development compact overlay, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
+Version 2.0.3 (development circular overlay, pending browser acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites are disabled by default; enable the current site via the script menu.
 
 ## Architecture / 維護指南
 
@@ -22,7 +22,7 @@ Do not hand-edit the minified mux.js vendor block. Source: cdnjs/cdnjs, `ajax/li
 
 ## Overlay behavior / 按鈕位置
 
-- The download control is 96 × 40 CSS px, anchored inside the visible top-right corner (8 CSS px inset, 6 px for small visible rectangles). Thumbnails shrink to 32 px high, with compact text when width is below 84 px or height is reduced. Long progress details may truncate; the button tooltip contains the full status. Minimum visible rectangle is 80 × 60 CSS px. Nearby single-video poster/hover wrappers are accepted; unrelated overlays and shared feed wrappers are rejected. Position updates on scroll via animation frames. Observe initially small videos so their controls appear when they grow. The local diagnostic lists visible dimensions and reasons for hidden controls. The menu 選擇影片下載 supports explicit selection by number if controls are unavailable; existing source/protection checks still apply.
+- The download control is a 36 × 36 CSS px circular icon, anchored inside the visible top-right corner (8 CSS px inset, 6 px for small visible rectangles). Thumbnails shrink to 30 × 30 px. Hover or keyboard focus reveals a read-only status panel; the button tooltip and accessible label retain the full status. Numeric download progress replaces the central icon while downloading. The existing direct-click action and cancel behavior remain unchanged. Minimum visible rectangle is 80 × 60 CSS px. Nearby single-video poster/hover wrappers are accepted; unrelated overlays and shared feed wrappers are rejected. Position updates on scroll via animation frames. Observe initially small videos so their controls appear when they grow. The local diagnostic lists visible dimensions and reasons for hidden controls. The menu 選擇影片下載 supports explicit selection by number if controls are unavailable; existing source/protection checks still apply.
 - Hide all download controls immediately on standard fullscreen entry; support WebKit fullscreen events/properties as a compatibility fallback. Restore on exit through the existing layout scheduler. Fullscreen does not cancel downloads. Browser F11 fullscreen without a fullscreen media element is not treated as video fullscreen.
 
 ## Same-origin frames / 同源 iframe
@@ -127,3 +127,8 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 
 - Reduce the standard download button from 132 × 54 to 96 × 40 CSS px. Keep the existing icon, labels, progress indicator, cancel action, Shift-click disk mode, tooltip and fullscreen behavior. Update positioning regressions for clipped and small videos.
 - User-facing installation guidance focuses on the pinned development build. Retain the existing stable release branch and automatic update source for rollback and to avoid distributing unverified builds automatically. No other script or release branch is changed.
+
+## v2.0.3 circular overlay
+
+- Independently implement the compact round visual style inspired by the reference M3U8 detector, without copying its SVG, CSS or source code. Keep per-video controls rather than a global source-count popup; hover/focus exposes the existing label and details, numeric progress is displayed in the circle, and state colors remain. Preserve direct-click download, cancel and Shift-click disk mode, per-video positioning, fullscreen hiding and all existing transport/security checks. No source count, drag-to-reposition or expandable global list added; multiple-video selection remains in the existing menu.
+- Update positioning and state tests; actual browser appearance, keyboard focus and third-party site compatibility still require acceptance.

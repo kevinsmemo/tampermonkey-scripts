@@ -11,7 +11,7 @@ import { webcrypto, randomBytes, createCipheriv, createDecipheriv } from 'node:c
 const source = readFileSync(new URL('../scripts/page-video-downloader.user.js', import.meta.url), 'utf8');
 const anchor = '  if(enabledOrigins().includes(origin))start();';
 assert.equal(source.split(anchor).length, 2, 'test export anchor must occur exactly once');
-const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,shouldAlertFailure,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
+const names = 'enabledOrigins,classify,sourceFor,parseHLS,validTS,boxTypes,protectedInit,completeHLSResponse,HLSError,readHLSStage,hlsDownload,safePageURL,cleanText,xml,inspectAppendableMP4,prepareExport,addDigest,shouldSaveInfo,getMux,corner,isFullscreen,onFullscreenChange,layout,entries,visibleRect,visibleVideos,selectVideo,playerLayer,localBlobURL,matchingBlobVideo,readLocalBlob,hlsRead,blobMatchReport,blobMatchMessage,playerBlob,discoverDocuments,allVideos,activeVideo,viewport,manifestCandidates,createDiscovery,selectManifest,strictStreamBoxes,streamExport,responseIntegrity,hlsRequestOptions,protectionDiagnostic,protectionMessage,chooseHLSQuality,manifestSelectionPrompt,HLSProtectionError,status,updateProgress,shouldAlertFailure,remuxTS,localImportOrigin,localAESPlan,importLocalAES';
 const window = {}; window.top = window.self = window;
 const page = 'https://example.invalid/watch?v=abc';
 const sandbox = {
@@ -164,13 +164,13 @@ test('bundled mux.js loads without a network dependency', () => {
 
 const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
 test('download button stays inside the top-right corner even when outside space is available',()=>{
-  assert.deepEqual(plain(p.corner(rect(100,50,320,180),1280,720)),{left:316,top:58,width:96,height:40});
-  assert.deepEqual(plain(p.corner(rect(100,50,120,90),1280,720)),{left:116,top:58,width:96,height:40});
-  assert.deepEqual(plain(p.corner(rect(100,50,80,60),1280,720)),{left:106,top:56,width:68,height:32});
+  assert.deepEqual(plain(p.corner(rect(100,50,320,180),1280,720)),{left:376,top:58,width:36,height:36});
+  assert.deepEqual(plain(p.corner(rect(100,50,120,90),1280,720)),{left:176,top:58,width:36,height:36});
+  assert.deepEqual(plain(p.corner(rect(100,50,80,60),1280,720)),{left:144,top:56,width:30,height:30});
   assert.equal(p.corner(rect(100,50,79,60),1280,720),null);
-  assert.deepEqual(plain(p.corner(rect(100,50,100,80),1280,720)),{left:106,top:56,width:88,height:32});
-  assert.deepEqual(plain(p.corner(rect(1100,50,320,180),1280,720)),{left:1176,top:58,width:96,height:40});
-  assert.deepEqual(plain(p.corner(rect(100,-30,320,180),1280,720)),{left:316,top:8,width:96,height:40});
+  assert.deepEqual(plain(p.corner(rect(100,50,100,80),1280,720)),{left:164,top:56,width:30,height:30});
+  assert.deepEqual(plain(p.corner(rect(1100,50,320,180),1280,720)),{left:1236,top:58,width:36,height:36});
+  assert.deepEqual(plain(p.corner(rect(100,-30,320,180),1280,720)),{left:376,top:8,width:36,height:36});
 });
 test('fullscreen hides all controls immediately and exit restores their original anchors',()=>{
   const makeVideo=(left)=>({isConnected:true, getBoundingClientRect:()=>rect(left,50,320,180)});
@@ -183,7 +183,7 @@ test('fullscreen hides all controls immediately and exit restores their original
   try{
     p.layout();
     assert.equal(e.host.hidden,false);assert.equal(f.host.hidden,false);
-    assert.equal(e.host.style.transform,'translate3d(316px,58px,0)');
+    assert.equal(e.host.style.transform,'translate3d(376px,58px,0)');
     for(const key of ['fullscreenElement','webkitFullscreenElement']){
       doc[key]=v;p.onFullscreenChange();
       assert.equal(e.host.hidden,true);assert.equal(f.host.hidden,true);
@@ -749,4 +749,28 @@ test('generated real fMP4 HLS: buffered and disk outputs agree and decode',{time
     writeFileSync(join(dir,'disk.mp4'),Buffer.concat(written.map(x=>Buffer.from(x))));
     for(const name of ['result.mp4','disk.mp4'])ff(['-xerror','-i',name,'-map','0:v:0','-map','0:a:0','-f','null','-']);
   }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('circular overlay retains progress, status text, accessibility and resets percent on completion',()=>{
+  const button={dataset:{},setAttribute(name,value){this[name]=value;}};
+  const entry={button,label:{},detail:{},bar:{style:{}}};
+  p.status(entry,'下載影片');
+  assert.equal(button.dataset.state,'idle');
+  assert.equal(button.dataset.progress,'');
+  assert.equal(entry.label.textContent,'下載');
+  assert.equal(entry.detail.textContent,'原始畫質');
+  p.updateProgress(entry,'65%','1080p · 5.2 MiB/s',.65);
+  assert.equal(button.dataset.state,'busy');
+  assert.equal(button.dataset.progress,'65%');
+  assert.equal(entry.bar.style.width,'65%');
+  assert.match(button['aria-label'],/點擊取消/);
+  p.updateProgress(entry,'封裝 MP4','本機處理',1);
+  assert.equal(button.dataset.progress,'');
+  p.status(entry,'MP4 已交付儲存（XMP）');
+  assert.equal(button.dataset.state,'done');
+  assert.equal(button.dataset.progress,'');
+  assert.equal(entry.bar.style.width,'100%');
+  assert.match(source,/border-radius:50%/);
+  assert.ok(source.includes('button:hover .copy,button:focus-visible .copy'));
+  assert.ok(source.includes('content:attr(data-progress)'));
 });
