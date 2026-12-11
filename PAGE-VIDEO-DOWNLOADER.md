@@ -1,6 +1,6 @@
 # Page Video Downloader
 
-Version 3.1.0 (development opt-in owned HLS discovery and independent download, pending acceptance). Install the pinned `scripts/page-video-downloader.user.js` from this branch's release commit in Tampermonkey. The automatic update source remains the unchanged stable release branch `release/userscripts` (currently 1.4.1). Do not promote this development build until browser acceptance. Sites and independent player origins are disabled by default. Enable the top site locally and explicitly approve only authorized player origins via the script menu.
+Version 3.2.0 (development, pending installed Tampermonkey and site acceptance). Import `scripts/page-video-downloader.user.js` into Tampermonkey. Enable the site in the Tampermonkey menu. If the page shows a gear, select the embedded player origin you have permission to use, confirm, and reload. The download button appears inside the authorized iframe when its video is visible. For a Blob player, open the button and choose 「手動確認 HLS 來源」 after playback starts.
 
 ## Architecture / 維護指南
 
@@ -157,3 +157,9 @@ No DRM or encrypted website HLS downloads (separate local owner-supplied AES-128
 - Explicit opt-in via 管理自有／公開授權 HLS 內容偵測, scoped to an exact enabled top/player origin pair. Default discovery unchanged; the new unsafeWindow grant is used solely to observe already-consumed same-origin successful Response.text and text XHR responses. Only bounded HLS text signatures with unsigned same-origin URLs are retained as candidates; no body cloning, extra probes, credentials capture, or third-party transmission. Restore wrappers and clear the content cache on opt-out. Reload after changes. Binary response readers and inaccessible realms are not supported.
 - On an opted-in document with no video or iframe, recognized HLS candidates change the lower-right diagnostic button to a standalone download control. The user must select a candidate and confirm permission. Every standalone request uses ordinary credential-free, same-origin, no-referrer fetch with redirects rejected. Queries, fragments, cross-origin URLs, encrypted HLS, unsupported audio tracks and incomplete/live streams are rejected. Existing per-video path remains separate. The independent control is not an attribution or downloadability guarantee.
 - CI tests use synthetic loopback origin fixtures and mocked GM APIs. These tests cannot establish installed Tampermonkey or real-site compatibility.
+
+## v3.2.0 embedded player setup
+
+- On an enabled top-level page with no visible download control, the gear lists visible iframe origins that still need frame approval or HLS content detection. Setup confirms the exact top-page and player pair. The player runs in its own document.
+- On opted-in documents the response observer recognizes HLS text already consumed by the player, including a browser-readable CDN response or a URL with query parameters. The choices omit query strings. A user selects the candidate for the current Blob video. Downloads still use the browser's normal Fetch and CORS checks.
+- A standalone same-origin HLS control can appear on a document without a video even when the document contains unrelated frames. Its credential-free, unsigned, same-origin download checks still apply.

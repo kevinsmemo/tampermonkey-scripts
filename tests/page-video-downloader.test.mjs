@@ -883,10 +883,14 @@ test('frame metadata enables early isolated execution without network privilege 
   assert.ok(source.includes("document.addEventListener('DOMContentLoaded',reconcile,{once:true})"));
 });
 
-test('owned HLS content recognition requires successful unsigned same-origin manifest',()=>{
+test('readable HLS responses can identify CDN playlists while standalone URLs remain unsigned and same-origin',()=>{
   const url='https://example.invalid/playlist';
   assert.equal(p.observedManifest(url,media,200,page),url);
-  for(const bad of ['https://other.invalid/playlist',url+'?token=x',url+'#x','https://user:pass@example.invalid/playlist','data:text/plain,x'])
+  for(const detected of ['https://other.invalid/playlist',url+'?format=hls']){
+    assert.equal(p.observedManifest(detected,media,200,page),detected);
+    assert.equal(p.ownedManifestURL(detected,page),null);
+  }
+  for(const bad of ['http://other.invalid/playlist',url+'#x','https://user:pass@example.invalid/playlist','data:text/plain,x'])
     assert.equal(p.observedManifest(bad,media,200,page),null);
   assert.equal(p.observedManifest(url,media,403,page),null);
   assert.equal(p.observedManifest(url,'hello',200,page),null);
