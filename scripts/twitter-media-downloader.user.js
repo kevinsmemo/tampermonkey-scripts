@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.6
+// @version      1.2.7
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.6', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.7', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -595,6 +595,65 @@
     return [Uint8Array.from([0x21,0xf9,4,4,...word(delay),0,0,0x2c,0,0,0,0,...word(w),...word(h),0x87]),palette,Uint8Array.of(8),
       gifBlocks(gifLZW(indices))];
   }
+  // The worker uses exactly the same local encoder functions as the fallback.
+  // No external code, fetch, or page-supplied source is involved.
+  function gifEncodeFrame(rgba,w,h,delay,previous){
+    const quantized=gifQuantize(rgba,previous);
+    return {previous:{...quantized,rgba},parts:gifFrame(w,h,delay,quantized.indices,quantized.palette)};
+  }
+  function gifWorkerSource(){
+    const functions=[gifTemporalChoice,gifQuantize,gifLZW,gifBlocks,gifFrame,gifEncodeFrame];
+    return "'use strict';\n"+functions.map(fn=>fn.toString()).join('\n')+
+      "\nlet previous=null; self.onmessage=function(event){"+
+      "try{const {buffer,w,h,delay}=event.data;"+
+      "const result=gifEncodeFrame(new Uint8ClampedArray(buffer),w,h,delay,previous);"+
+      "previous=result.previous;const parts=result.parts;"+
+      // Keep palette ownership in the worker for temporal reuse.
+      "self.postMessage({parts},parts.filter((p,i)=>i!==1).map(p=>p.buffer));"+
+      "}catch(_){self.postMessage({error:'gif-worker'});}};";
+  }
+  function createGifWorker(signal,deadline){
+    if(typeof Worker!=='function'||typeof Blob!=='function'||typeof URL==='undefined'||typeof URL.createObjectURL!=='function'||signal.aborted)return null;
+    let worker,url;
+    try{
+      url=URL.createObjectURL(new Blob([gifWorkerSource()],{type:'text/javascript'}));
+      worker=new Worker(url);
+    }catch(_){if(url)URL.revokeObjectURL(url);return null;}
+    let pending=null,closed=false;
+    function close(reason='gif-cancelled'){
+      if(closed)return;
+      closed=true;signal.removeEventListener('abort',abort);
+      worker.onmessage=worker.onerror=worker.onmessageerror=null;
+      worker.terminate();URL.revokeObjectURL(url);
+      if(pending){const p=pending;pending=null;clearTimeout(p.timer);p.reject(Error(reason));}
+    }
+    const abort=()=>close();
+    signal.addEventListener('abort',abort,{once:true});
+    worker.onerror=e=>{e.preventDefault?.();close('gif-worker');};
+    worker.onmessageerror=()=>close('gif-worker');
+    worker.onmessage=e=>{
+      if(!pending)return;
+      const parts=e.data?.parts;
+      if(!Array.isArray(parts)||parts.length!==4||parts.some(p=>!(p instanceof Uint8Array))){
+        close('gif-worker');return;
+      }
+      const p=pending;pending=null;clearTimeout(p.timer);p.resolve(parts);
+    };
+    function encode(rgba,w,h,delay){
+      if(closed||signal.aborted)return Promise.reject(Error(signal.aborted?'gif-cancelled':'gif-worker'));
+      if(pending)return Promise.reject(Error('gif-worker'));
+      const remaining=deadline-Date.now();
+      if(remaining<=0){close('gif-timeout');return Promise.reject(Error('gif-timeout'));}
+      return new Promise((resolve,reject)=>{
+        pending={resolve,reject,timer:setTimeout(()=>close('gif-timeout'),remaining)};
+        try{
+          const buffer=rgba.byteOffset===0&&rgba.byteLength===rgba.buffer.byteLength?rgba.buffer:rgba.slice().buffer;
+          worker.postMessage({buffer,w,h,delay},[buffer]);
+        }catch(_){close('gif-worker');}
+      });
+    }
+    return {encode,close};
+  }
   function waitVideo(video,event,ready,action,deadline,signal){
     return new Promise((resolve,reject)=>{
       let timer,finished=false;
@@ -615,6 +674,7 @@
     const url=URL.createObjectURL(new Blob([raw],{type:'video/mp4'}));
     const video=document.createElement('video'),canvas=document.createElement('canvas');
     video.muted=true;video.playsInline=true;video.preload='auto';
+    let encoder=null;
     try{
       await waitVideo(video,'loadeddata',()=>video.readyState>=2,()=>{video.src=url;video.load();},deadline,signal);
       const plan=gifPlan(video.videoWidth,video.videoHeight,video.duration,mp4FrameRate(raw));
@@ -622,16 +682,31 @@
       const ctx=canvas.getContext('2d',{willReadFrequently:true,alpha:false});
       if(!ctx)throw Error('gif-canvas');
       const parts=gifHeader(plan.width,plan.height);let size=parts.reduce((n,p)=>n+p.length,0),previous=null;
+      encoder=createGifWorker(signal,deadline);
+      log('gif',encoder?'worker':'main-thread');
       for(let i=0;i<plan.count;i++){
         if(signal.aborted||!isConnected())throw Error('gif-cancelled');
         if(Date.now()>deadline)throw Error('gif-timeout');
         const target=gifTarget(plan,i);
         await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.002,()=>{video.currentTime=target;},deadline,signal);
         ctx.drawImage(video,0,0,plan.width,plan.height);
-        const rgba=ctx.getImageData(0,0,plan.width,plan.height).data;
-        const quantized=gifQuantize(rgba,previous);
-        previous={...quantized,rgba};
-        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),quantized.indices,quantized.palette);
+        let frame;
+        const delay=gifDelay(plan,i);
+        if(encoder){
+          try{frame=await encoder.encode(ctx.getImageData(0,0,plan.width,plan.height).data,plan.width,plan.height,delay);}
+          catch(e){
+            // CSP/unsupported worker may fail asynchronously on its first frame.
+            // Re-read the canvas because transfer detached the first RGBA buffer.
+            // Do not silently lose temporal state after a later worker failure.
+            if(i!==0||signal.aborted||e.message!=='gif-worker')throw e;
+            encoder.close();encoder=null;log('gif','worker-fallback');notify('GIF 改用相容模式轉檔');
+          }
+        }
+        if(!encoder){
+          const result=gifEncodeFrame(ctx.getImageData(0,0,plan.width,plan.height).data,plan.width,plan.height,delay,previous);
+          previous=result.previous;frame=result.parts;
+        }
+        if(signal.aborted||!isConnected())throw Error('gif-cancelled');
         for(const p of frame){size+=p.length;if(size>GIF_OUTPUT_LIMIT)throw Error('gif-output-limit');parts.push(p);}
         if(i%8===0||i===plan.count-1)notify('GIF 轉檔中 '+(i+1)+' / '+plan.count);
         await new Promise(r=>setTimeout(r,0));
@@ -640,7 +715,7 @@
       parts.push(Uint8Array.of(0x3b));
       return new Blob(parts,{type:'image/gif'});
     }finally{
-      video.pause();video.removeAttribute('src');video.load();URL.revokeObjectURL(url);canvas.width=0;canvas.height=0;
+      encoder?.close();video.pause();video.removeAttribute('src');video.load();URL.revokeObjectURL(url);canvas.width=0;canvas.height=0;
     }
   }
   async function save(record,file){
@@ -808,7 +883,7 @@
     }catch(e){
       const status=signal.aborted?'gif-cancelled':/^(?:gif-[a-z-]+|size-limit|timeout)$/.test(e?.message||'')?e.message:'conversion-failed';
       log('gif',status);
-      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-resolution-limit'?'GIF 原始解析度超出安全轉檔預算；未降低畫質，請使用 MP4 下載鍵':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
+      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-worker'?'GIF 背景編碼失敗；請重試或使用 MP4 下載鍵':status==='gif-resolution-limit'?'GIF 原始解析度超出安全轉檔預算；未降低畫質，請使用 MP4 下載鍵':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
     }finally{
       gifJob=null;button.textContent='GIF';button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
     }
