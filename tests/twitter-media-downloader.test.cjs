@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,gifPlan,gifDelay,gifPalette,gifIndices,gifLZW,gifBlocks,gifHeader,gifFrame,gifModeFor,prefs};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -58,41 +58,31 @@ check(a.uniqueIdentity([{id:'1'},{id:'2'}])===null,'ambiguous identity rejected'
 check(source.includes('檢查腳本執行狀態'),'runtime status menu');
 
 
-// Independent 9-bit decoder with GIF dictionary semantics. Confirm pixels
-// survive LZW compression, including repeated dictionary clear codes.
-function decode9(bytes){
-  let acc=0,bits=0,dict=[],prev=null,next=258,output=[];
-  for(const b of bytes){
-    acc|=b<<bits;bits+=8;if(bits<9)continue;
-    const code=acc&511;acc>>>=9;bits-=9;
-    if(code===256){dict=Array.from({length:256},(_,i)=>[i]);prev=null;next=258;continue;}
-    if(code===257)return output;
-    const entry=code===next&&prev?[...prev,prev[0]]:dict[code];
-    if(!entry)throw Error('invalid LZW '+code);
-    output.push(...entry);
-    if(prev)dict[next++]=[...prev,entry[0]];
-    if(next>=512)throw Error('unexpected code-width increase');
-    prev=entry;
-  }
-  throw Error('missing end code');
+// Animated GIFs use the existing MP4 download path without re-encoding.
+check(!/convertGif|gifModeFor|GIF_OUTPUT_LIMIT|GIF_INPUT_LIMIT|gifLZW|GIF 格式/.test(source),'conversion implementation and menu removed');
+check(!('gifMode' in a.prefs()),'default settings no longer include GIF mode');
+for(const gifMode of ['gif','both','mp4']){
+  const legacy=new Function('GM_getValue',instrument)(()=>({gifMode,metadata:false,progress:false,debug:true}));
+  check(!('gifMode' in legacy.prefs())&&!legacy.prefs().metadata&&!legacy.prefs().progress&&legacy.prefs().debug,'legacy preference ignored; other preferences preserved: '+gifMode);
 }
-const noisy=Uint8Array.from({length:4096},(_,i)=>(i*37+(i>>3)*19)&255);
-const decoded=decode9(a.gifLZW(noisy));
-check(decoded.length===noisy.length&&decoded.every((v,i)=>v===noisy[i]),'GIF LZW with resets');
-const solid=new Uint8Array(10000).fill(42),compressed=a.gifLZW(solid);
-check(compressed.length<solid.length&&decode9(compressed).every(v=>v===42),'GIF LZW repeated colors');
-const plan=a.gifPlan(1920,1080,12);
-check(plan.width<=480&&plan.height<=480&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
-check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
-let longRejected=false;try{a.gifPlan(200,200,31);}catch(_){longRejected=true;}
-check(longRejected,'long input rejected rather than truncated');
-check(a.gifIndices(Uint8Array.from([255,255,255,255,0,0,0,255])).join(',')==='255,0','palette mapping');
-const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,255));
-check(String.fromCharCode(...header[0].slice(0,6))==='GIF89a'&&header[1].length===768,'GIF89a header');
-check(header[2][16]===0&&header[2][17]===0,'infinite loop');
-check(frame[0][0]===0x21&&frame[0][8]===0x2c&&frame[0][18]===8&&frame[1][frame[1].length-1]===0,'frame structure');
-check(a.gifModeFor(gif.files[0],'gif')==='gif'&&a.gifModeFor(r.files[1],'gif')==='mp4','only classified GIF converted');
-check(a.gifModeFor(gif.files[0],'both')==='both'&&a.gifModeFor(gif.files[0],'mp4')==='mp4','all format choices');
-check(a.prefs().gifMode==='gif','default GIF format');
-
-console.log(n+' regression checks passed');
+const variants=[{url:v1,bitrate:128},{url:v2,bitrate:2048}];
+const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_info:{variants}}]},id);
+check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
+check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
+check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
+check(source.includes("// @version      1.1.2")&&source.includes("const VERSION='1.1.2'"),'version consistent');
+async function testDownload(){
+  const downloads=[];
+  const direct=new Function('GM_getValue','GM_download',instrument)(()=>({metadata:false,gifMode:'both'}),opts=>{downloads.push(opts);opts.onload();});
+  check(await direct.save(animated,animated.files[0])===false,'direct MP4 save without metadata');
+  check(downloads.length===1&&downloads[0].url===v2&&downloads[0].name.endsWith('.mp4'),'one source MP4 download even with old both preference');
+  const photoRecord=a.parseRecord({...raw,mediaDetails:[{type:'photo',media_url_https:p}]},id);
+  await direct.save(photoRecord,photoRecord.files[0]);
+  check(downloads.length===2&&downloads[1].url.endsWith('name=orig')&&downloads[1].name.endsWith('.jpg'),'original photo download unaffected');
+  await direct.save(r,r.files[1]);
+  check(downloads.length===3&&downloads[2].url===v2&&downloads[2].name.endsWith('.mp4'),'ordinary video download unaffected');
+  const fallback=new Function('GM_getValue','GM_download','GM_xmlhttpRequest',instrument)(()=>({metadata:true}),opts=>{downloads.push(opts);opts.onload();},opts=>opts.onerror());
+  check(await fallback.save(animated,animated.files[0])===false&&downloads.length===4&&downloads[3].url===v2,'metadata request failure falls back to source MP4');
+  console.log(n+' regression checks passed');
+}
+testDownload().catch(error=>{console.error(error);process.exitCode=1;});
