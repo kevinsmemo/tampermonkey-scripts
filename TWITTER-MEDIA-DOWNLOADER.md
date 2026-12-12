@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.1
+# Twitter Media Downloader 1.2.2
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -50,3 +50,7 @@ Normal and all-media download always use source MP4 for animated media. A separa
 ## 1.2.1: GIF button order
 
 GIF appears to the left of the regular download control in thumbnail and viewer. Download behavior and conversion limits remain unchanged.
+
+## 1.2.2: adaptive GIF palettes
+
+Replaces RGB332 with weighted median-cut adaptive local color tables, preserving exact RGB colors for frames with at most 256 colors. Each frame has its own palette; minor temporal color changes remain possible. Maximum side increases to 720px, with the existing 22 million sampled pixel budget, 12 fps target, 160-frame cap and input/output limits unchanged. MP4 path and button order are unchanged. Synthetic palette-error and GIF structure tests cover the new encoder; live browser playback remains separate.
