@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.5
+# Twitter Media Downloader 1.2.6
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -66,3 +66,7 @@ For bounded, non-fragmented MP4 video tracks, expands stts decode times, applies
 ## 1.2.5: quality-first GIF conversion
 
 Preserves source video display dimensions rather than resizing to 720px. Rejects instead of silently downscaling when a source exceeds 4096px on either side, 4,194,304 pixels per frame or 160 million total sampled pixels. Input/output caps are 64/96 MiB and conversion timeout is 180 seconds; a single conversion remains active at a time. The 30 fps average/240 frame/30 second timing limits remain. Palette refinement uses the existing weighted median-cut seed, a bounded 6-bit histogram (up to 32,768 occupied bins, otherwise the 5-bit histogram) and one weighted Lloyd iteration. Exact colors remain unchanged when <=256 unique colors. GIF is still limited to 256 colors per frame, browser-decoded SDR RGB and GIF timing; use the original MP4 for source fidelity or when resource limits are reached. No new dependencies, permissions, automatic conversion or UI changes. High-quality GIFs can be larger and slower to encode.
+
+## 1.2.6: exact color mapping and temporal stability
+
+Uses nearest-palette matching for each distinct 24-bit RGB color when the frame has at most 32,768 distinct colors; denser scenes retain the existing bounded histogram mapping. The exact <=256-color path is unchanged. A previous-frame palette is considered only when a bounded scene-similarity preflight passes. Reuse requires at least 25% near-static pixels, at least 5% reduction in temporal residual error (weighted RGB error change on pixels whose source channels change by at most four levels), and no increase in current-frame weighted RGB squared error. Retains at most one previous raw frame and index buffer. Dithering is not enabled: it may improve perceived gradients but can raise pixel error and flicker. No change to resolution, timing, resource caps, LZW, UI or source MP4 download. Additional color mapping can increase conversion CPU time; actual browser timing and perceptual improvement depend on the clip.
