@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.8
+// @version      1.2.9
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.8', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.9', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -589,20 +589,46 @@
     return [Uint8Array.from([71,73,70,56,57,97,...word(w),...word(h),0x70,0,0]),
       Uint8Array.from([0x21,0xff,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0])];
   }
-  function gifFrame(w,h,delay,indices,palette){
-    if(indices.length!==w*h||palette.length!==768)throw Error('gif-frame-size');
-    const word=n=>[n&255,n>>8];
-    return [Uint8Array.from([0x21,0xf9,4,4,...word(delay),0,0,0x2c,0,0,0,0,...word(w),...word(h),0x87]),palette,Uint8Array.of(8),
+  // w/h/left/top describe the frame rectangle; disposal 1 keeps earlier pixels under it.
+  function gifFrame(w,h,delay,indices,palette,left=0,top=0,transparent=-1){
+    if(indices.length!==w*h||palette.length!==768||!(transparent>=-1&&transparent<256))throw Error('gif-frame-size');
+    const word=n=>[n&255,n>>8],t=transparent>=0;
+    return [Uint8Array.from([0x21,0xf9,4,t?5:4,...word(delay),t?transparent:0,0,0x2c,...word(left),...word(top),...word(w),...word(h),0x87]),palette,Uint8Array.of(8),
       gifBlocks(gifLZW(indices))];
+  }
+  // Delta frame: same quantized image, smaller encoding. A pixel is left transparent only
+  // when its quantized RGB equals the RGB already displayed, so every composited frame is
+  // pixel-identical to a full frame. Encoding is cropped to the changed rectangle.
+  function gifDelta(w,h,indices,palette,previous){
+    const pi=previous?.indices,pp=previous?.palette;
+    if(!pi||!pp||pi.length!==indices.length||pp.length!==768)return null;
+    const changed=new Uint8Array(indices.length);
+    let x0=w,y0=h,x1=-1,y1=-1;
+    for(let y=0,j=0;y<h;y++)for(let x=0;x<w;x++,j++){
+      const a=indices[j]*3,b=pi[j]*3;
+      if(palette[a]!==pp[b]||palette[a+1]!==pp[b+1]||palette[a+2]!==pp[b+2]){
+        changed[j]=1;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      }
+    }
+    // Identical frame: keep its delay with one transparent pixel instead of merging frames.
+    if(x1<0){x0=y0=x1=y1=0;}
+    const rw=x1-x0+1,rh=y1-y0+1,out=new Uint8Array(rw*rh),used=new Uint8Array(256);
+    for(let y=y0;y<=y1;y++)for(let x=x0,j=y*w+x0;x<=x1;x++,j++)if(changed[j])used[indices[j]]=1;
+    // Without a free palette slot, unchanged pixels keep their (identical-colour) index.
+    const transparent=used.indexOf(0);
+    for(let y=y0,k=0;y<=y1;y++)for(let x=x0,j=y*w+x0;x<=x1;x++,j++,k++)out[k]=changed[j]||transparent<0?indices[j]:transparent;
+    return {left:x0,top:y0,width:rw,height:rh,indices:out,transparent};
   }
   // The worker uses exactly the same local encoder functions as the fallback.
   // No external code, fetch, or page-supplied source is involved.
   function gifEncodeFrame(rgba,w,h,delay,previous){
-    const quantized=gifQuantize(rgba,previous);
-    return {previous:{...quantized,rgba},parts:gifFrame(w,h,delay,quantized.indices,quantized.palette)};
+    const quantized=gifQuantize(rgba,previous),d=gifDelta(w,h,quantized.indices,quantized.palette,previous);
+    const parts=d?gifFrame(d.width,d.height,delay,d.indices,quantized.palette,d.left,d.top,d.transparent):
+      gifFrame(w,h,delay,quantized.indices,quantized.palette);
+    return {previous:{...quantized,rgba},parts};
   }
   function gifWorkerSource(){
-    const functions=[gifTemporalChoice,gifQuantize,gifLZW,gifBlocks,gifFrame,gifEncodeFrame];
+    const functions=[gifTemporalChoice,gifQuantize,gifLZW,gifBlocks,gifFrame,gifDelta,gifEncodeFrame];
     return "'use strict';\n"+functions.map(fn=>fn.toString()).join('\n')+
       "\nlet previous=null; self.onmessage=function(event){"+
       "try{const {buffer,w,h,delay}=event.data;"+

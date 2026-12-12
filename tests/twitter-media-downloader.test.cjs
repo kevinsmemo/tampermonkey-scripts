@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,gifEncodeFrame,gifWorkerSource,createGifWorker,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,gifDelta,gifEncodeFrame,gifWorkerSource,createGifWorker,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.8")&&source.includes("const VERSION='1.2.8'"),'version consistent');
+check(source.includes("// @version      1.2.9")&&source.includes("const VERSION='1.2.9'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
@@ -285,6 +285,77 @@ const ordinary=ui.makeGroup(id,['current'],()=>[{type:'video',verified:true,url:
 check(ordinary.children[0].hidden&&ordinary.children[1].title==='下載當前媒體','ordinary video still hides GIF');
 const all=ui.makeGroup(id,['all'],()=>[gs],null,()=>true,false);
 check(all.children.length===1&&all.children[0].title==='下載此貼文全部媒體','all-only action unchanged');
+// Delta frames: decode and composite the whole GIF, then require every displayed frame
+// to equal the full-frame quantized image (palette[indices]) pixel for pixel.
+function compositeGif(bytes){
+  const w=bytes[6]|bytes[7]<<8,h=bytes[8]|bytes[9]<<8,canvas=new Uint8Array(w*h*3),frames=[],rects=[];
+  let p=13+19,transparent=-1;
+  while(p<bytes.length){
+    const b=bytes[p];
+    if(b===0x3b)break;
+    if(b===0x21){
+      if(bytes[p+1]===0xf9){transparent=bytes[p+3]&1?bytes[p+6]:-1;check(((bytes[p+3]>>2)&7)===1,'delta frames use disposal 1');}
+      p+=2;while(bytes[p])p+=bytes[p]+1;p++;continue;
+    }
+    if(b!==0x2c)throw Error('bad block '+b);
+    const word=o=>bytes[p+o]|bytes[p+o+1]<<8,left=word(1),top=word(3),fw=word(5),fh=word(7);
+    if(!(bytes[p+9]&0x80))throw Error('missing local palette');
+    const palette=bytes.subarray(p+10,p+10+768);p+=10+768+1;
+    const data=[];while(bytes[p]){const n=bytes[p++];for(let k=0;k<n;k++)data.push(bytes[p+k]);p+=n;}p++;
+    const idx=decodeGif(data).output;
+    if(idx.length!==fw*fh||left+fw>w||top+fh>h)throw Error('frame rect');
+    for(let y=0;y<fh;y++)for(let x=0;x<fw;x++){
+      const v=idx[y*fw+x];if(v===transparent)continue;
+      const o=((top+y)*w+left+x)*3;canvas[o]=palette[v*3];canvas[o+1]=palette[v*3+1];canvas[o+2]=palette[v*3+2];
+    }
+    frames.push(canvas.slice());rects.push({left,top,fw,fh,transparent});transparent=-1;
+  }
+  return {frames,rects};
+}
+function testDelta(){
+  const W=96,H=96,seq=[fineGradient];
+  const square=fineGradient.slice();for(let y=40;y<52;y++)for(let x=10;x<30;x++){const i=(y*W+x)*4;square[i]=255;square[i+1]=0;square[i+2]=0;}
+  seq.push(square,square.slice());
+  const shifted=square.map((v,i)=>i%4===0?Math.min(255,v+1):v);seq.push(shifted);
+  // 256 distinct colours: an exact palette with no free slot for transparency.
+  const full256=new Uint8Array(W*H*4);for(let j=0;j<W*H;j++){const c=j%256;full256.set([c,255-c,(c*7)%256,255],j*4);}
+  seq.push(full256);const nudged=full256.slice();nudged.set([1,254,7,255],0);seq.push(nudged);
+  let previous=null,fullPrev=null;const parts=[...a.gifHeader(W,H)],expected=[];let fullSize=0,deltaSize=0;
+  for(const rgba of seq){
+    const r=a.gifEncodeFrame(rgba,W,H,8,previous);
+    const q=r.previous,img=new Uint8Array(W*H*3);
+    for(let j=0;j<W*H;j++)img.set(q.palette.subarray(q.indices[j]*3,q.indices[j]*3+3),j*3);
+    expected.push(img);
+    fullSize+=join(...a.gifFrame(W,H,8,q.indices,q.palette)).length;deltaSize+=join(...r.parts).length;
+    parts.push(...r.parts);previous=r.previous;
+  }
+  parts.push(Uint8Array.of(0x3b));
+  const {frames,rects}=compositeGif(join(...parts));
+  check(frames.length===seq.length,'delta GIF keeps every frame');
+  check(frames.every((f,i)=>f.every((v,k)=>v===expected[i][k])),'every composited delta frame equals the full-frame quantized image');
+  check(rects[0].left===0&&rects[0].top===0&&rects[0].fw===W&&rects[0].fh===H&&rects[0].transparent<0,'first frame is a full opaque frame');
+  check(rects[1].left<=10&&rects[1].top<=40&&rects[1].left+rects[1].fw>=30&&rects[1].top+rects[1].fh>=52,'changed area is inside the encoded rectangle');
+  // Exact-colour frames (<=256 colours) keep unchanged pixels' RGB, so the crop is tight.
+  const tile=new Uint8Array(W*H*4);for(let j=0;j<W*H;j++){const c=(j%W>>3)*16;tile.set([c,c,200,255],j*4);}
+  const tileSquare=tile.slice();for(let y=40;y<52;y++)for(let x=10;x<30;x++)tileSquare.set([255,0,0,255],(y*W+x)*4);
+  const t0=a.gifEncodeFrame(tile,W,H,8,null),t1=a.gifEncodeFrame(tileSquare,W,H,8,t0.previous),d=t1.parts[0];
+  const word=o=>d[o]|d[o+1]<<8;
+  check(word(9)===10&&word(11)===40&&word(13)===20&&word(15)===12,'exact-colour change is cropped to its bounding rectangle');
+  check(rects[2].fw===1&&rects[2].fh===1&&rects[2].transparent>=0,'identical frame keeps its delay as one transparent pixel');
+  check(rects[5].fw===1&&rects[5].fh===1&&rects[5].transparent>=0,'single changed pixel stays a 1x1 frame');
+  const allUsed=a.gifDelta(2,1,Uint8Array.of(0,1),(()=>{const p=new Uint8Array(768);p.set([9,9,9],3);return p;})(),{indices:Uint8Array.of(0,0),palette:new Uint8Array(768)});
+  check(allUsed.left===1&&allUsed.width===1&&allUsed.indices[0]===1,'only the changed pixel is encoded');
+  const noSlotPalette=new Uint8Array(768);for(let i=0;i<256;i++)noSlotPalette.set([i,i,i],i*3);
+  // 258 pixels: changed pixels use all 256 indices; pixel 128 is unchanged (same RGB via another entry).
+  const noSlotIdx=Uint8Array.from({length:258},(_,i)=>i<256?i:i===256?0:128);
+  const prevPalette=new Uint8Array(768);for(let i=0;i<256;i++)prevPalette.set([1,2,3],i*3);prevPalette.set([128,128,128],15);
+  const prevIdx=new Uint8Array(258);prevIdx[128]=5;
+  const noSlot=a.gifDelta(258,1,noSlotIdx,noSlotPalette,{indices:prevIdx,palette:prevPalette});
+  check(noSlot.transparent===-1&&noSlot.width===258&&noSlot.indices.every((v,k)=>v===noSlotIdx[k]),'no transparency when every palette slot is in use; unchanged pixels keep their index');
+  check(a.gifDelta(4,1,new Uint8Array(4),new Uint8Array(768),{indices:new Uint8Array(3),palette:new Uint8Array(768)})===null,'size mismatch encodes a full frame');
+  check(deltaSize<fullSize*0.75,'delta frames shrink a mostly static sequence ('+deltaSize+' vs '+fullSize+' bytes)');
+}
+testDelta();
 // Worker code is self-contained and byte-identical to the synchronous encoder.
 function fakeSignal(){
   const listeners=new Set();

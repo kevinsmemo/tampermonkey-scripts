@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.8
+# Twitter Media Downloader 1.2.9
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -78,3 +78,7 @@ Moves adaptive palette analysis, temporal matching and LZW frame encoding into a
 ## 1.2.8: worker startup handshake
 
 The GIF worker now posts a readiness handshake before any frame is transferred. Only a missing handshake (5 s, bounded by the 180 s conversion deadline) falls back to main-thread encoding, so an unsupported, CSP-blocked or silent worker no longer consumes the whole conversion budget. After the handshake, encoder errors are reported as `gif-encode`, `gif-frame-size` or `gif-empty`, and worker crashes as `gif-worker`; neither falls back, so a real encoding fault is not hidden behind a main-thread retry and temporal palette state is never lost silently. Output bytes, resolution, colour mapping, timing and resource caps are unchanged from 1.2.7. A local Chromium harness with a synthetic clip produced identical GIF bytes on the worker, main-thread, silent-worker and CSP-blocked paths; live x.com acceptance under Tampermonkey is still required.
+
+## 1.2.9: exact-pixel delta frames
+
+After the first frame, each GIF frame is cropped to the pixels whose quantized RGB differs from what is already displayed. Unchanged pixels inside that rectangle use a transparent index (disposal 1, do not dispose) when the frame leaves a palette slot free; otherwise they keep their identical-colour index. A frame with no change keeps its delay as one transparent pixel. Quantization, palettes, resolution, timing and resource caps are unchanged, so every composited frame is pixel-identical to 1.2.8. This was verified by a full decode-and-composite test, Chromium's ImageDecoder and ffmpeg frame hashes. Only the encoded bytes change. Savings depend on content: about 41% on a flat-colour animation, about 5–6% on a synthetic video and about 0.1% on a real X camera GIF, where source noise and a full 256-colour palette change nearly every pixel. The change adds a per-frame comparison pass. Lossy size reductions (shared palette, noise threshold, lower frame rate) are intentionally not used.
