@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.3
+// @version      1.2.4
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.3', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.4', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -267,7 +267,7 @@
   const GIF_OUTPUT_LIMIT=32*1024*1024,GIF_INPUT_LIMIT=24*1024*1024;
   let gifJob=null;
   // Read only bounded ISO BMFF box headers and the video track's sample timing.
-  // stts gives decode cadence, not exact presentation timestamps for VFR.
+  // stts + ctts reconstruct presentation order; common elst maps media time to movie time.
   function mp4FrameRate(raw){
     try{
       const v=new DataView(raw),len=v.byteLength;
@@ -286,7 +286,7 @@
         return out;
       }
       const sub=(b,type)=>b&&children(b.start,b.end).find(x=>x.type===type);
-      const root={start:0,end:len},moov=sub(root,'moov');
+      const root={start:0,end:len},top=children(root.start,root.end),moov=top.find(b=>b.type==='moov');
       if(!moov)return null;
       for(const trak of children(moov.start,moov.end).filter(b=>b.type==='trak')){
         const mdia=sub(trak,'mdia'),handler=sub(mdia,'hdlr'),mdhd=sub(mdia,'mdhd');
@@ -294,7 +294,7 @@
         if(mdhd.end-mdhd.start<4)continue;
         const version=v.getUint8(mdhd.start),off=version===0?12:version===1?20:-1;
         if(off<0||mdhd.end-mdhd.start<off+4)continue;
-        const scale=v.getUint32(mdhd.start+off),stts=sub(sub(sub(mdia,'minf'),'stbl'),'stts');
+        const scale=v.getUint32(mdhd.start+off),stbl=sub(sub(mdia,'minf'),'stbl'),stts=sub(stbl,'stts');
         if(!scale||!stts||stts.end-stts.start<8||v.getUint8(stts.start)!==0)continue;
         const entries=v.getUint32(stts.start+4);
         if(!entries||entries>100000||entries>(stts.end-stts.start-8)/8)continue;
@@ -307,7 +307,62 @@
           if(samples>10000000||!Number.isSafeInteger(ticks))throw Error('timing');
         }
         const fps=samples*scale/ticks;
-        if(Number.isFinite(fps)&&fps>=0.1&&fps<=240)return {fps,constant,samples,duration:ticks/scale};
+        if(Number.isFinite(fps)&&fps>=0.1&&fps<=240){
+          const timing={fps,constant,samples,duration:ticks/scale};
+          // Do not expand large tables or guess fragmented presentation order.
+          if(samples<=10000&&!top.some(b=>b.type==='moof')&&!sub(moov,'mvex')){
+            try{
+              const pts=[];let dts=0;
+              for(let i=0;i<entries;i++){
+                const p=stts.start+8+i*8,n=v.getUint32(p),delta=v.getUint32(p+4);
+                for(let j=0;j<n;j++){pts.push(dts);dts+=delta;}
+              }
+              const ctts=sub(stbl,'ctts');
+              if(ctts){
+                if(ctts.end-ctts.start<8)throw Error('ctts');
+                const ver=v.getUint8(ctts.start),n=v.getUint32(ctts.start+4);
+                if(ver>1||!n||n>(ctts.end-ctts.start-8)/8||n>samples)throw Error('ctts');
+                let index=0;
+                for(let i=0;i<n;i++){
+                  const p=ctts.start+8+i*8,count=v.getUint32(p),offset=ver===1?v.getInt32(p+4):v.getUint32(p+4);
+                  if(!count||count>samples-index)throw Error('ctts');
+                  for(let j=0;j<count;j++)pts[index++]+=offset;
+                }
+                if(index!==samples)throw Error('ctts');
+              }
+              pts.sort((a,b)=>a-b);
+              if(pts.some((p,i)=>!Number.isSafeInteger(p)||(i>0&&p<=pts[i-1])))throw Error('pts');
+              let start=0,end=ticks;
+              const elst=sub(sub(trak,'edts'),'elst');
+              if(elst){
+                // One normal-speed media edit only; complex/empty edits fall back.
+                if(elst.end-elst.start<8||v.getUint32(elst.start+4)!==1)throw Error('elst');
+                const ver=v.getUint8(elst.start),p=elst.start+8;
+                if(ver>1||elst.end-p<(ver===1?20:12))throw Error('elst');
+                const mvhd=sub(moov,'mvhd');
+                if(!mvhd||mvhd.end-mvhd.start<4)throw Error('mvhd');
+                const mv=v.getUint8(mvhd.start),o=mv===0?12:mv===1?20:-1;
+                if(o<0||mvhd.end-mvhd.start<o+4)throw Error('mvhd');
+                const movieScale=v.getUint32(mvhd.start+o);
+                const seg=ver===1?Number(v.getBigUint64(p)):v.getUint32(p);
+                start=ver===1?Number(v.getBigInt64(p+8)):v.getInt32(p+4);
+                const rate=v.getUint32(p+(ver===1?16:8));
+                if(!movieScale||!Number.isSafeInteger(seg)||!Number.isSafeInteger(start)||start<0||!seg||rate!==0x10000)throw Error('elst');
+                end=start+seg*scale/movieScale;
+              }else if(ctts&&pts[0]!==0){
+                // Without an edit, a nonzero initial composition time is ambiguous.
+                throw Error('offset');
+              }
+              if(!Number.isFinite(end)||end<=start||pts[0]>start||pts[pts.length-1]>=end&&pts[0]>=end)throw Error('range');
+              const starts=[0];
+              // Clip the first displayed frame at the edit start, and ignore trimmed frames.
+              for(const p of pts)if(p>start&&p<end)starts.push((p-start)/scale);
+              const duration=(end-start)/scale;
+              if(duration>0&&duration<=30.1&&starts[starts.length-1]<duration)timing.presentation={starts,duration};
+            }catch(_){/* Unsupported presentation mapping: retain cadence fallback. */}
+          }
+          return timing;
+        }
       }
     }catch(_){/* Unsupported, fragmented or malformed MP4: use bounded fallback. */}
     return null;
@@ -320,11 +375,29 @@
     // Only trust sample count for a constant-rate track matching browser duration.
     const exact=timing?.constant&&Math.abs(timing.duration-duration)<=Math.min(0.02,0.25/fps)&&
       Number.isSafeInteger(timing.samples)&&timing.samples>0&&Math.abs(timing.samples-duration*fps)<0.51;
-    const count=Math.max(1,Math.min(240,Math.floor(duration*30+1e-6)||1,exact?timing.samples:Math.round(duration*fps)));
+    const limit=Math.max(1,Math.min(240,Math.floor(duration*30+1e-6)||1));
+    let count=Math.max(1,Math.min(limit,exact?timing.samples:Math.round(duration*fps))),frames=null;
+    const presentation=timing?.presentation;
+    // Preserve the original display intervals when the GIF timing and resource
+    // budget can represent them. Round cumulative boundaries, not each delay.
+    if(presentation&&Math.abs(presentation.duration-duration)<=0.015&&
+       presentation.starts.length<=limit&&presentation.starts.length>0){
+      const starts=presentation.starts,ends=[...starts.slice(1),duration];
+      const candidate=starts.map((start,i)=>({start,end:ends[i]}));
+      if(candidate.every(f=>f.start>=0&&f.end>f.start&&Math.round(f.end*100)-Math.round(f.start*100)>=2)){
+        frames=candidate;count=frames.length;
+      }
+    }
     const scale=Math.min(1,720/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
-    return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration};
+    return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration,frames};
+  }
+  function gifTarget(plan,i){
+    const frame=plan.frames?.[i];
+    return frame?(frame.start+frame.end)/2:(i+.5)*plan.duration/plan.count;
   }
   function gifDelay(plan,i){
+    const frame=plan.frames?.[i];
+    if(frame)return Math.round(frame.end*100)-Math.round(frame.start*100);
     const total=Math.max(plan.count*2,Math.round(plan.duration*100));
     return Math.round(total*(i+1)/plan.count)-Math.round(total*i/plan.count);
   }
@@ -457,7 +530,7 @@
       for(let i=0;i<plan.count;i++){
         if(signal.aborted||!isConnected())throw Error('gif-cancelled');
         if(Date.now()>deadline)throw Error('gif-timeout');
-        const target=(i+.5)*plan.duration/plan.count;
+        const target=gifTarget(plan,i);
         await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.002,()=>{video.currentTime=target;},deadline,signal);
         ctx.drawImage(video,0,0,plan.width,plan.height);
         const {indices,palette}=gifQuantize(ctx.getImageData(0,0,plan.width,plan.height).data);
