@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.7
+// @version      1.2.8
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.7', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.8', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -610,38 +610,55 @@
       "previous=result.previous;const parts=result.parts;"+
       // Keep palette ownership in the worker for temporal reuse.
       "self.postMessage({parts},parts.filter((p,i)=>i!==1).map(p=>p.buffer));"+
-      "}catch(_){self.postMessage({error:'gif-worker'});}};";
+      // Encoder faults are reported as encode errors, never as startup failures.
+      "}catch(e){self.postMessage({error:/^gif-(?:empty|frame-size)$/.test(e&&e.message)?e.message:'gif-encode'});}};"+
+      // Handshake: proves the script was allowed to load and run before any frame is transferred.
+      "\nself.postMessage({ready:true});";
   }
-  function createGifWorker(signal,deadline){
+  // Startup is separate from encoding: a silent worker (blocked or stalled without an
+  // error event) must fall back quickly instead of consuming the 180 s conversion budget.
+  const GIF_WORKER_START_MS=5000;
+  function createGifWorker(signal,deadline,startMs=GIF_WORKER_START_MS){
     if(typeof Worker!=='function'||typeof Blob!=='function'||typeof URL==='undefined'||typeof URL.createObjectURL!=='function'||signal.aborted)return null;
     let worker,url;
     try{
       url=URL.createObjectURL(new Blob([gifWorkerSource()],{type:'text/javascript'}));
       worker=new Worker(url);
     }catch(_){if(url)URL.revokeObjectURL(url);return null;}
-    let pending=null,closed=false;
+    let pending=null,closed=false,started=false,startTimer=null,settleReady;
+    const ready=new Promise((resolve,reject)=>{settleReady=(err)=>{clearTimeout(startTimer);startTimer=null;err?reject(Error(err)):resolve();};});
+    ready.catch(()=>{});
     function close(reason='gif-cancelled'){
       if(closed)return;
       closed=true;signal.removeEventListener('abort',abort);
       worker.onmessage=worker.onerror=worker.onmessageerror=null;
       worker.terminate();URL.revokeObjectURL(url);
+      if(!started)settleReady(reason==='gif-cancelled'||reason==='gif-timeout'?reason:'gif-worker-start');
       if(pending){const p=pending;pending=null;clearTimeout(p.timer);p.reject(Error(reason));}
     }
     const abort=()=>close();
     signal.addEventListener('abort',abort,{once:true});
-    worker.onerror=e=>{e.preventDefault?.();close('gif-worker');};
-    worker.onmessageerror=()=>close('gif-worker');
+    const fail=()=>close(started?'gif-worker':'gif-worker-start');
+    worker.onerror=e=>{e.preventDefault?.();fail();};
+    worker.onmessageerror=fail;
     worker.onmessage=e=>{
+      const data=e.data;
+      if(!started){
+        if(data?.ready===true){started=true;settleReady();}else fail();
+        return;
+      }
       if(!pending)return;
-      const parts=e.data?.parts;
+      if(typeof data?.error==='string'){close(/^gif-(?:empty|frame-size|encode)$/.test(data.error)?data.error:'gif-encode');return;}
+      const parts=data?.parts;
       if(!Array.isArray(parts)||parts.length!==4||parts.some(p=>!(p instanceof Uint8Array))){
         close('gif-worker');return;
       }
       const p=pending;pending=null;clearTimeout(p.timer);p.resolve(parts);
     };
+    startTimer=setTimeout(()=>close('gif-worker-start'),Math.max(0,Math.min(startMs,deadline-Date.now())));
     function encode(rgba,w,h,delay){
       if(closed||signal.aborted)return Promise.reject(Error(signal.aborted?'gif-cancelled':'gif-worker'));
-      if(pending)return Promise.reject(Error('gif-worker'));
+      if(!started||pending)return Promise.reject(Error('gif-worker'));
       const remaining=deadline-Date.now();
       if(remaining<=0){close('gif-timeout');return Promise.reject(Error('gif-timeout'));}
       return new Promise((resolve,reject)=>{
@@ -652,7 +669,7 @@
         }catch(_){close('gif-worker');}
       });
     }
-    return {encode,close};
+    return {ready,encode,close};
   }
   function waitVideo(video,event,ready,action,deadline,signal){
     return new Promise((resolve,reject)=>{
@@ -683,6 +700,15 @@
       if(!ctx)throw Error('gif-canvas');
       const parts=gifHeader(plan.width,plan.height);let size=parts.reduce((n,p)=>n+p.length,0),previous=null;
       encoder=createGifWorker(signal,deadline);
+      if(encoder){
+        try{await encoder.ready;}
+        catch(e){
+          // Only a worker that never became ready falls back; no frame has been transferred yet.
+          // Errors after the handshake are reported, so temporal palette state is never lost silently.
+          if(signal.aborted||e.message!=='gif-worker-start')throw e;
+          encoder.close();encoder=null;log('gif','worker-fallback');notify('GIF 改用相容模式轉檔');
+        }
+      }
       log('gif',encoder?'worker':'main-thread');
       for(let i=0;i<plan.count;i++){
         if(signal.aborted||!isConnected())throw Error('gif-cancelled');
@@ -692,18 +718,10 @@
         ctx.drawImage(video,0,0,plan.width,plan.height);
         let frame;
         const delay=gifDelay(plan,i);
-        if(encoder){
-          try{frame=await encoder.encode(ctx.getImageData(0,0,plan.width,plan.height).data,plan.width,plan.height,delay);}
-          catch(e){
-            // CSP/unsupported worker may fail asynchronously on its first frame.
-            // Re-read the canvas because transfer detached the first RGBA buffer.
-            // Do not silently lose temporal state after a later worker failure.
-            if(i!==0||signal.aborted||e.message!=='gif-worker')throw e;
-            encoder.close();encoder=null;log('gif','worker-fallback');notify('GIF 改用相容模式轉檔');
-          }
-        }
-        if(!encoder){
-          const result=gifEncodeFrame(ctx.getImageData(0,0,plan.width,plan.height).data,plan.width,plan.height,delay,previous);
+        const rgba=ctx.getImageData(0,0,plan.width,plan.height).data;
+        if(encoder)frame=await encoder.encode(rgba,plan.width,plan.height,delay);
+        else{
+          const result=gifEncodeFrame(rgba,plan.width,plan.height,delay,previous);
           previous=result.previous;frame=result.parts;
         }
         if(signal.aborted||!isConnected())throw Error('gif-cancelled');
@@ -883,7 +901,7 @@
     }catch(e){
       const status=signal.aborted?'gif-cancelled':/^(?:gif-[a-z-]+|size-limit|timeout)$/.test(e?.message||'')?e.message:'conversion-failed';
       log('gif',status);
-      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-worker'?'GIF 背景編碼失敗；請重試或使用 MP4 下載鍵':status==='gif-resolution-limit'?'GIF 原始解析度超出安全轉檔預算；未降低畫質，請使用 MP4 下載鍵':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
+      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-worker'?'GIF 背景編碼失敗；請重試或使用 MP4 下載鍵':/^gif-(?:encode|empty|frame-size)$/.test(status)?'GIF 影格編碼失敗；請使用 MP4 下載鍵':status==='gif-resolution-limit'?'GIF 原始解析度超出安全轉檔預算；未降低畫質，請使用 MP4 下載鍵':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
     }finally{
       gifJob=null;button.textContent='GIF';button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
     }

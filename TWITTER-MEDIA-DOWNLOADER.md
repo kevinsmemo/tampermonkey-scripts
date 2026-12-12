@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.7
+# Twitter Media Downloader 1.2.8
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -74,3 +74,7 @@ Uses nearest-palette matching for each distinct 24-bit RGB color when the frame 
 ## 1.2.7: isolated GIF encoding worker
 
 Moves adaptive palette analysis, temporal matching and LZW frame encoding into a dedicated local Blob Web Worker, created only for an explicit GIF download. Video seeking and canvas pixel extraction remain on the main thread. Each RGBA frame is transferred rather than cloned; one frame is processed at a time, with previous color state retained in the worker. Output uses the exact same encoder functions as 1.2.6. Cancellation, timeout, error and completion terminate the worker and revoke its object URL. Unsupported or CSP-blocked workers fall back to main-thread encoding if the first frame fails; later failures are reported rather than silently losing temporal state. No new grants, network endpoints or runtime dependencies. Real Node worker-thread parity tests complement mocked lifecycle checks; browser-specific worker availability and responsiveness require live acceptance.
+
+## 1.2.8: worker startup handshake
+
+The GIF worker now posts a readiness handshake before any frame is transferred. Only a missing handshake (5 s, bounded by the 180 s conversion deadline) falls back to main-thread encoding, so an unsupported, CSP-blocked or silent worker no longer consumes the whole conversion budget. After the handshake, encoder errors are reported as `gif-encode`, `gif-frame-size` or `gif-empty`, and worker crashes as `gif-worker`; neither falls back, so a real encoding fault is not hidden behind a main-thread retry and temporal palette state is never lost silently. Output bytes, resolution, colour mapping, timing and resource caps are unchanged from 1.2.7. A local Chromium harness with a synthetic clip produced identical GIF bytes on the worker, main-thread, silent-worker and CSP-blocked paths; live x.com acceptance under Tampermonkey is still required.

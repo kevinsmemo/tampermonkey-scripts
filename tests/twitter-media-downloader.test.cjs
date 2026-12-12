@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.7")&&source.includes("const VERSION='1.2.7'"),'version consistent');
+check(source.includes("// @version      1.2.8")&&source.includes("const VERSION='1.2.8'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
@@ -299,6 +299,7 @@ async function testWorker(){
   for(const rgba of frames){const r=a.gifEncodeFrame(rgba,96,96,8,previous);previous=r.previous;expected.push(flat(r.parts));}
   let sent,transferList;const self={postMessage(data,transfer){sent=data;transferList=transfer;}};
   new Function('self',workerSource)(self);
+  check(sent?.ready===true,'worker announces readiness after loading');
   for(let i=0;i<frames.length;i++){
     self.onmessage({data:{buffer:frames[i].slice().buffer,w:96,h:96,delay:8}});
     check(flat(sent.parts).join(',')===expected[i].join(','),'worker encoder byte parity frame '+i);
@@ -308,12 +309,14 @@ async function testWorker(){
   class TextBlob{constructor(parts){this.source=parts.join('');}}
   const mockURL={createObjectURL(blob){return blob.source;},revokeObjectURL(url){revoked.push(url);}};
   class FakeWorker{
-    constructor(source){constructed++;lastWorker=this;this.self={postMessage:(data)=>this.onmessage?.({data})};new Function('self',source)(this.self);}
+    // Deliver asynchronously like a real worker, so the top-level ready message is not lost.
+    constructor(source){constructed++;lastWorker=this;this.self={postMessage:(data)=>queueMicrotask(()=>this.onmessage?.({data}))};new Function('self',source)(this.self);}
     postMessage(data,transfer){this.transfer=transfer;this.self.onmessage({data});}
     terminate(){terminated++;}
   }
   const factory=(WorkerClass)=>new Function('GM_getValue','Worker','URL','Blob',instrument)(()=>({}),WorkerClass,mockURL,TextBlob).createGifWorker;
   const signal=fakeSignal(),encoder=factory(FakeWorker)(signal,Date.now()+10000);
+  await encoder.ready;
   const data=frames[0].slice();
   check(flat(await encoder.encode(data,96,96,8)).join(',')===expected[0].join(','),'worker client receives identical bytes');
   check(lastWorker.transfer[0]===data.buffer,'RGBA buffer passed as transferable');
@@ -323,14 +326,43 @@ async function testWorker(){
   check(factory(Blocked)(fakeSignal(),Date.now()+10000)===null&&revoked.length===2,'constructor failure releases URL and selects fallback');
   class Pending extends FakeWorker{postMessage(){}}
   const sig=fakeSignal(),waiting=factory(Pending)(sig,Date.now()+10000);
+  await waiting.ready;
   const promise=waiting.encode(frames[0].slice(),96,96,8);
   sig.abort();let cancelled=false;try{await promise;}catch(e){cancelled=e.message==='gif-cancelled';}
   check(cancelled&&sig.listenerCount===0&&terminated===2,'abort terminates pending worker and rejects');
   const failSig=fakeSignal(),failing=factory(Pending)(failSig,Date.now()+10000);
+  await failing.ready;
   const failure=failing.encode(frames[0].slice(),96,96,8);
   lastWorker.onerror({preventDefault(){}});let failed=false;try{await failure;}catch(e){failed=e.message==='gif-worker';}
   check(failed&&failSig.listenerCount===0&&terminated===3,'async worker error releases resources');
-  check(source.includes("if(i!==0||signal.aborted||e.message!=='gif-worker')throw e;")&&source.includes("encoder?.close();video.pause()"),'only startup failure falls back; worker always cleaned');
+  // Startup and encoding failures are distinct: only a worker that never becomes ready falls back.
+  const rejection=async promise=>{try{await promise;return 'resolved';}catch(e){return e.message;}};
+  class Silent{constructor(){lastWorker=this;}postMessage(){}terminate(){terminated++;}}
+  let before=terminated,started=Date.now();
+  const silentSig=fakeSignal(),silent=factory(Silent)(silentSig,Date.now()+180000,40);
+  check(await rejection(silent.ready)==='gif-worker-start'&&Date.now()-started<2000,'silent worker fails startup quickly, not after the 180 s budget');
+  check(terminated===before+1&&silentSig.listenerCount===0&&await rejection(silent.encode(frames[0].slice(),96,96,8))==='gif-worker','silent worker is cleaned up and cannot encode');
+  before=terminated;
+  const earlySig=fakeSignal(),early=factory(Silent)(earlySig,Date.now()+10000);
+  lastWorker.onerror({preventDefault(){}});
+  check(await rejection(early.ready)==='gif-worker-start'&&terminated===before+1&&earlySig.listenerCount===0,'error before readiness is a startup failure');
+  const shortSig=fakeSignal(),short=factory(Silent)(shortSig,Date.now()+30,60000);started=Date.now();
+  check(await rejection(short.ready)==='gif-worker-start'&&Date.now()-started<2000,'startup wait is bounded by the conversion deadline');
+  const abortSig=fakeSignal(),aborting=factory(Silent)(abortSig,Date.now()+10000);
+  abortSig.abort();
+  check(await rejection(aborting.ready)==='gif-cancelled','abort before readiness reports cancellation');
+  before=terminated;
+  const badSig=fakeSignal(),bad=factory(FakeWorker)(badSig,Date.now()+10000);
+  await bad.ready;
+  check(await rejection(bad.encode(frames[0].slice(),95,96,8))==='gif-frame-size'&&terminated===before+1&&badSig.listenerCount===0,'encoder error after readiness is reported as an encode error');
+  class Garbage extends FakeWorker{constructor(source){super(source);this.self.postMessage({error:'<script>'});}}
+  const garbageSig=fakeSignal(),garbage=factory(Garbage)(garbageSig,Date.now()+10000);
+  check(await rejection(garbage.ready)==='resolved','ready precedes later messages');
+  const oddSig=fakeSignal(),odd=factory(class extends FakeWorker{postMessage(){queueMicrotask(()=>this.onmessage?.({data:{error:'<script>'}}));}})(oddSig,Date.now()+10000);
+  await odd.ready;
+  check(await rejection(odd.encode(frames[0].slice(),96,96,8))==='gif-encode','unknown worker error codes are normalised');
+  garbage.close();
+  check(source.includes("if(signal.aborted||e.message!=='gif-worker-start')throw e;")&&!source.includes('i!==0')&&source.includes("encoder?.close();video.pause()"),'convertGif falls back only on startup failure; worker always cleaned');
   // Run a real isolated thread in Node CI as well as the deterministic fake.
   if(typeof process!=='undefined'&&process.versions?.node){
     const {Worker:NodeWorker}=require('node:worker_threads');
@@ -345,6 +377,8 @@ async function testWorker(){
     }
     const real=factory(NodeAdapter)(fakeSignal(),Date.now()+30000);
     try{
+      await real.ready;
+      check(true,'real thread completes the readiness handshake');
       for(let i=0;i<frames.length;i++){
         const buffer=frames[i].slice(),promise=real.encode(buffer,96,96,8);
         check(buffer.byteLength===0,'real thread transfers RGBA ownership '+i);
