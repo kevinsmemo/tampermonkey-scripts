@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.1.2
+// @version      1.2.0
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,9 +22,9 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.1.2', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.0', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
-  // Ignore obsolete GIF conversion preferences; animated media uses source MP4.
+  // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
     try{const v=GM_getValue('xmd-settings',{}),out={};for(const k of ['metadata','progress','debug'])if(typeof v[k]==='boolean')out[k]=v[k];return out;}catch(_){return {};}
   })()});
@@ -107,11 +107,14 @@
     if(snap.type==='video'&&snap.verified&&!snap.key&&!snap.poster&&record.total===1&&!record.missing&&record.files.length===1&&isVideo(record.files[0]))return record.files[0];
     return null;
   }
-  function request(url,host,type,maxBytes,timeout=18000){
+  function request(url,host,type,maxBytes,timeout=18000,signal=null){
     return new Promise((resolve,reject)=>{
       let handle,timer,done=false;
-      const finish=(err,value)=>{if(done)return;done=true;clearTimeout(timer);err?reject(Error(err)):resolve(value);};
+      const finish=(err,value)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',onabort);err?reject(Error(err)):resolve(value);};
       const abort=reason=>{finish(reason);try{handle?.abort();}catch(_){}};
+      const onabort=()=>abort('gif-cancelled');
+      if(signal?.aborted){onabort();return;}
+      signal?.addEventListener('abort',onabort,{once:true});
       try{
         timer=setTimeout(()=>abort('timeout'),timeout);
         handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,responseType:type,timeout,
@@ -259,6 +262,115 @@
       try{GM_download({url,name,anonymous:true,saveAs:false,onload:resolve,onerror:reject,ontimeout:reject});}catch(e){reject(e);}
     });
   }
+  // Local GIF89a encoder. RGB332 palette, LZW with early dictionary clears
+  // (fixed 9-bit codes), complete loop, frame-by-frame bounded memory.
+  const GIF_OUTPUT_LIMIT=32*1024*1024,GIF_INPUT_LIMIT=24*1024*1024;
+  let gifJob=null;
+  function gifPlan(width,height,duration){
+    if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1||
+       !Number.isFinite(duration)||duration<=0||duration>30)throw Error('gif-duration-or-size');
+    const count=Math.max(1,Math.min(160,Math.ceil(duration*12)));
+    const scale=Math.min(1,480/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
+    return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration};
+  }
+  function gifDelay(plan,i){
+    const total=Math.max(plan.count*2,Math.round(plan.duration*100));
+    return Math.round(total*(i+1)/plan.count)-Math.round(total*i/plan.count);
+  }
+  function gifPalette(){
+    const p=new Uint8Array(768);
+    for(let i=0;i<256;i++){
+      p[i*3]=Math.round((i>>5)*255/7);
+      p[i*3+1]=Math.round(((i>>2)&7)*255/7);
+      p[i*3+2]=Math.round((i&3)*255/3);
+    }
+    return p;
+  }
+  function gifIndices(rgba){
+    const out=new Uint8Array(rgba.length/4);
+    for(let i=0,j=0;i<rgba.length;i+=4,j++)out[j]=(Math.round(rgba[i]*7/255)<<5)|(Math.round(rgba[i+1]*7/255)<<2)|Math.round(rgba[i+2]*3/255);
+    return out;
+  }
+  function gifLZW(pixels){
+    if(!pixels.length)throw Error('gif-empty');
+    const bytes=new Uint8Array(Math.ceil((pixels.length*2+3)*9/8));
+    let size=0,bits=0,acc=0,next=258,dict=new Map();
+    const emit=code=>{acc|=code<<bits;bits+=9;while(bits>=8){bytes[size++]=acc&255;acc>>>=8;bits-=8;}};
+    emit(256);let prefix=pixels[0];
+    for(let i=1;i<pixels.length;i++){
+      const value=pixels[i],key=(prefix<<8)|value,found=dict.get(key);
+      if(found!==undefined){prefix=found;continue;}
+      emit(prefix);
+      if(next<510)dict.set(key,next++);
+      else{emit(256);dict.clear();next=258;}
+      prefix=value;
+    }
+    emit(prefix);emit(257);if(bits)bytes[size++]=acc&255;
+    return bytes.slice(0,size);
+  }
+  function gifBlocks(bytes){
+    const result=new Uint8Array(bytes.length+Math.ceil(bytes.length/255)+1);
+    let n=0;
+    for(let i=0;i<bytes.length;i+=255){const block=bytes.subarray(i,i+255);result[n++]=block.length;result.set(block,n);n+=block.length;}
+    result[n]=0;return result;
+  }
+  function gifHeader(w,h){
+    const word=n=>[n&255,n>>8];
+    return [Uint8Array.from([71,73,70,56,57,97,...word(w),...word(h),0xf7,0,0]),gifPalette(),
+      Uint8Array.from([0x21,0xff,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0])];
+  }
+  function gifFrame(w,h,delay,indices){
+    if(indices.length!==w*h)throw Error('gif-frame-size');
+    const word=n=>[n&255,n>>8];
+    return [Uint8Array.from([0x21,0xf9,4,4,...word(delay),0,0,0x2c,0,0,0,0,...word(w),...word(h),0,8]),
+      gifBlocks(gifLZW(indices))];
+  }
+  function waitVideo(video,event,ready,action,deadline,signal){
+    return new Promise((resolve,reject)=>{
+      let timer,finished=false;
+      const finish=err=>{if(finished)return;finished=true;clearTimeout(timer);signal.removeEventListener('abort',onabort);video.removeEventListener(event,onready);video.removeEventListener('error',onerror);err?reject(Error(err)):resolve();};
+      const onready=()=>{if(ready())finish();};
+      const onerror=()=>finish('gif-decode');
+      const onabort=()=>finish('gif-cancelled');
+      if(signal.aborted){onabort();return;}
+      const remaining=Math.min(10000,deadline-Date.now());
+      if(remaining<=0){reject(Error('gif-timeout'));return;}
+      signal.addEventListener('abort',onabort,{once:true});video.addEventListener(event,onready);video.addEventListener('error',onerror);
+      timer=setTimeout(()=>finish('gif-timeout'),remaining);
+      try{action?.();if(ready())finish();}catch(_){finish('gif-decode');}
+    });
+  }
+  async function convertGif(raw,signal,isConnected=()=>true){
+    const deadline=Date.now()+90000;
+    const url=URL.createObjectURL(new Blob([raw],{type:'video/mp4'}));
+    const video=document.createElement('video'),canvas=document.createElement('canvas');
+    video.muted=true;video.playsInline=true;video.preload='auto';
+    try{
+      await waitVideo(video,'loadeddata',()=>video.readyState>=2,()=>{video.src=url;video.load();},deadline,signal);
+      const plan=gifPlan(video.videoWidth,video.videoHeight,video.duration);
+      canvas.width=plan.width;canvas.height=plan.height;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true,alpha:false});
+      if(!ctx)throw Error('gif-canvas');
+      const parts=gifHeader(plan.width,plan.height);let size=parts.reduce((n,p)=>n+p.length,0);
+      for(let i=0;i<plan.count;i++){
+        if(signal.aborted||!isConnected())throw Error('gif-cancelled');
+        if(Date.now()>deadline)throw Error('gif-timeout');
+        const target=i*plan.duration/plan.count;
+        if(i>0)await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.05,()=>{video.currentTime=target;},deadline,signal);
+        ctx.drawImage(video,0,0,plan.width,plan.height);
+        const indices=gifIndices(ctx.getImageData(0,0,plan.width,plan.height).data);
+        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),indices);
+        for(const p of frame){size+=p.length;if(size>GIF_OUTPUT_LIMIT)throw Error('gif-output-limit');parts.push(p);}
+        if(i%8===0||i===plan.count-1)notify('GIF 轉檔中 '+(i+1)+' / '+plan.count);
+        await new Promise(r=>setTimeout(r,0));
+      }
+      if(signal.aborted||!isConnected())throw Error('gif-cancelled');
+      parts.push(Uint8Array.of(0x3b));
+      return new Blob(parts,{type:'image/gif'});
+    }finally{
+      video.pause();video.removeAttribute('src');video.load();URL.revokeObjectURL(url);canvas.width=0;canvas.height=0;
+    }
+  }
   async function save(record,file){
     const name=filename(record,file);
     if(settings.metadata&&['jpg','png','mp4'].includes(file.ext)){
@@ -379,6 +491,56 @@
     notice.textContent=msg;clearTimeout(noticeTimer);
     noticeTimer=setTimeout(()=>notice?.remove(),4000);
   }
+  // X's GIF CDN paths are positive local hints. Unknown video tiles may offer
+  // the explicit button, but conversion requires exact animated_gif identity.
+  function gifSource(snap){
+    return !!(snap?.verified&&snap.type==='video'&&mp4(snap.url)&&/^https:\/\/video\.twimg\.com\/tweet_video\//i.test(snap.url));
+  }
+  function gifButtonFor(snap){
+    if(!snap?.verified||snap.type!=='video')return false;
+    if(gifSource(snap)||/^tweet_video_thumb\//i.test(snap.poster||''))return true;
+    if(/^https:\/\/video\.twimg\.com\/(?:ext_tw_video|amplify_video)\//i.test(snap.url||'')||
+       /^(?:ext_tw_video_thumb|amplify_video_thumb)\//i.test(snap.poster||''))return false;
+    return true;
+  }
+  function gifFile(record,snap){
+    const exact=matchFile(record,snap);
+    if(exact)return exact.type==='animated_gif'&&mp4(exact.url)?exact:null;
+    // Direct fallback only for an unambiguous verified GIF CDN path, never
+    // a guessed source or a conflicting syndication record.
+    if((!record||!record.files.length)&&gifSource(snap)&&snap.key)return {type:'animated_gif',url:snap.url,ext:'mp4',key:snap.key,position:null};
+    return null;
+  }
+  async function actGif(event,id,getSnaps,card,button,valid){
+    event.preventDefault();event.stopImmediatePropagation();
+    if(gifJob?.button===button){gifJob.controller.abort();return;}
+    if(gifJob){notify('已有 GIF 轉檔進行中');return;}
+    if(!valid())return;
+    const snap=getSnaps()[0];
+    if(!gifButtonFor(snap)){notify('此媒體不是可辨識的動態 GIF');return;}
+    const controller=new AbortController(),signal=controller.signal;
+    gifJob={button,controller};button.textContent='取消';button.title='取消 GIF 轉檔';button.setAttribute('aria-label',button.title);
+    try{
+      notify('解析 GIF 媒體中…');
+      let record=await fetchRecord(id);
+      if(signal.aborted||!valid())throw Error('gif-cancelled');
+      const file=gifFile(record,snap);
+      if(!file){notify('無法確認動態 GIF；請使用一般下載鍵');return;}
+      if(!record?.files.length)record=domRecord(id,card,[snap]);
+      const raw=await request(file.url,'video.twimg.com','arraybuffer',GIF_INPUT_LIMIT,25000,signal);
+      if(signal.aborted||!valid())throw Error('gif-cancelled');
+      const blob=await convertGif(raw,signal,()=>button.isConnected);
+      if(signal.aborted||!valid())throw Error('gif-cancelled');
+      await download(blob,filename(record,{...file,ext:'gif'}));
+      log('gif','converted');notify('GIF 已下載');
+    }catch(e){
+      const status=signal.aborted?'gif-cancelled':/^(?:gif-[a-z-]+|size-limit|timeout)$/.test(e?.message||'')?e.message:'conversion-failed';
+      log('gif',status);
+      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
+    }finally{
+      gifJob=null;button.textContent='GIF';button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
+    }
+  }
   async function act(event,id,mode,getSnaps,card,button,valid){
     event.preventDefault();event.stopImmediatePropagation();
     if(!valid())return;
@@ -422,7 +584,17 @@
       const b=document.createElement('button');b.type='button';b.title=mode==='all'?'下載此貼文全部媒體':'下載當前媒體';b.setAttribute('aria-label',b.title);b.innerHTML=icon(mode==='all');
       b.addEventListener('click',e=>act(e,id,mode,getSnaps,card,b,valid),true);group.appendChild(b);
     }
+    if(modes.includes('current')){
+      const b=document.createElement('button');b.type='button';b.className=CLASS+'-gif';b.textContent='GIF';b.title='下載 GIF（轉檔）';b.setAttribute('aria-label',b.title);
+      b.addEventListener('click',e=>actGif(e,id,getSnaps,card,b,valid),true);
+      group.insertBefore(b,group.children[1]||null);
+      syncGifButton(group,getSnaps()[0]);
+    }
     return group;
+  }
+  function syncGifButton(group,snap){
+    const b=group.querySelector('.'+CLASS+'-gif');
+    if(b)b.hidden=!gifButtonFor(snap)&&gifJob?.button!==b;
   }
   function removeEntry(key){const e=entries.get(key);e?.group.remove();entries.delete(key);}
   function bindCard(card){
@@ -432,7 +604,7 @@
     for(const tile of media){
       const host=hostFor(tile,card);if(!host)continue;
       const old=entries.get(tile);
-      if(old?.id===id.id&&old.group.isConnected&&old.host===host)continue;
+      if(old?.id===id.id&&old.group.isConnected&&old.host===host){syncGifButton(old.group,snapshot(tile,true));continue;}
       if(old)removeEntry(tile);
       const group=makeGroup(id,['current'],()=>[snapshot(tile,tileOwned(tile,card,id))],card,
         ()=>valid()&&tile.isConnected&&tileOwned(tile,card,id),true);
@@ -470,7 +642,7 @@
     if(!v){viewerEntry?.group.remove();viewerEntry=null;return;}
     const host=hostFor(v.node.parentElement,v.root.parentElement);
     if(!host){viewerEntry?.group.remove();viewerEntry=null;return;}
-    if(viewerEntry?.id===id.id&&viewerEntry.node===v.node&&viewerEntry.group.isConnected)return;
+    if(viewerEntry?.id===id.id&&viewerEntry.node===v.node&&viewerEntry.group.isConnected){syncGifButton(viewerEntry.group,snapshot(v.node,true));return;}
     viewerEntry?.group.remove();
     const valid=()=>identity(location.href)?.id===id.id&&activeViewer(identity(location.href))?.node===v.node;
     const group=makeGroup(id,['current','all'],()=>[snapshot(v.node,true)],null,valid,true);
@@ -510,7 +682,7 @@
   }
   function start(){
     const style=document.createElement('style');
-    style.textContent='.'+CLASS+'{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;line-height:1;flex-shrink:0}.'+CLASS+'-overlay{position:absolute;right:12px;top:12px;z-index:3;padding:3px;background:rgba(0,0,0,.55);border-radius:8px;color:white}.'+CLASS+' button{border:0;background:transparent;color:inherit;width:28px;height:28px;display:grid;place-items:center;cursor:pointer;padding:3px;border-radius:5px}.'+CLASS+' button:hover{background:rgba(128,128,128,.25)}.'+CLASS+' button:disabled{opacity:.45;cursor:wait}.'+CLASS+' svg{width:22px;height:22px;pointer-events:none}.'+CLASS+'-actions{color:inherit}.'+CLASS+'-notice{position:fixed;bottom:18px;right:18px;z-index:2147483000;background:#202020;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;pointer-events:none;max-width:80vw}';
+    style.textContent='.'+CLASS+'{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;line-height:1;flex-shrink:0}.'+CLASS+'-overlay{position:absolute;right:12px;top:12px;z-index:3;padding:3px;background:rgba(0,0,0,.55);border-radius:8px;color:white}.'+CLASS+' button{border:0;background:transparent;color:inherit;width:28px;height:28px;display:grid;place-items:center;cursor:pointer;padding:3px;border-radius:5px}.'+CLASS+' button.'+CLASS+'-gif{width:32px;font:600 11px system-ui}.'+CLASS+' button[hidden]{display:none}.'+CLASS+' button:hover{background:rgba(128,128,128,.25)}.'+CLASS+' button:disabled{opacity:.45;cursor:wait}.'+CLASS+' svg{width:22px;height:22px;pointer-events:none}.'+CLASS+'-actions{color:inherit}.'+CLASS+'-notice{position:fixed;bottom:18px;right:18px;z-index:2147483000;background:#202020;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;pointer-events:none;max-width:80vw}';
     document.head.appendChild(style);
     if(typeof IntersectionObserver==='function')observer=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)pending.add(e.target);if(pending.size)schedule();},{rootMargin:'100% 0px'});
     discover(document);schedule();
