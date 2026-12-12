@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.6
+# Twitter Media Downloader 1.2.7
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -70,3 +70,7 @@ Preserves source video display dimensions rather than resizing to 720px. Rejects
 ## 1.2.6: exact color mapping and temporal stability
 
 Uses nearest-palette matching for each distinct 24-bit RGB color when the frame has at most 32,768 distinct colors; denser scenes retain the existing bounded histogram mapping. The exact <=256-color path is unchanged. A previous-frame palette is considered only when a bounded scene-similarity preflight passes. Reuse requires at least 25% near-static pixels, at least 5% reduction in temporal residual error (weighted RGB error change on pixels whose source channels change by at most four levels), and no increase in current-frame weighted RGB squared error. Retains at most one previous raw frame and index buffer. Dithering is not enabled: it may improve perceived gradients but can raise pixel error and flicker. No change to resolution, timing, resource caps, LZW, UI or source MP4 download. Additional color mapping can increase conversion CPU time; actual browser timing and perceptual improvement depend on the clip.
+
+## 1.2.7: isolated GIF encoding worker
+
+Moves adaptive palette analysis, temporal matching and LZW frame encoding into a dedicated local Blob Web Worker, created only for an explicit GIF download. Video seeking and canvas pixel extraction remain on the main thread. Each RGBA frame is transferred rather than cloned; one frame is processed at a time, with previous color state retained in the worker. Output uses the exact same encoder functions as 1.2.6. Cancellation, timeout, error and completion terminate the worker and revoke its object URL. Unsupported or CSP-blocked workers fall back to main-thread encoding if the first frame fails; later failures are reported rather than silently losing temporal state. No new grants, network endpoints or runtime dependencies. Real Node worker-thread parity tests complement mocked lifecycle checks; browser-specific worker availability and responsiveness require live acceptance.
