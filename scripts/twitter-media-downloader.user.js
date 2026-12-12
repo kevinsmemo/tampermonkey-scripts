@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.5
+// @version      1.2.6
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.5', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.6', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -405,7 +405,32 @@
     const total=Math.max(plan.count*2,Math.round(plan.duration*100));
     return Math.round(total*(i+1)/plan.count)-Math.round(total*i/plan.count);
   }
-  function gifQuantize(rgba){
+  // Reuse a preceding palette only when it improves temporal fidelity without
+  // increasing the current frame's measured weighted RGB error.
+  function gifTemporalChoice(rgba,current,previous,alternate){
+    if(!previous||!alternate||previous.rgba.length!==rgba.length||
+       previous.indices.length!==current.indices.length)return current;
+    let currentError=0,alternateError=0,currentTemporal=0,alternateTemporal=0,stable=0;
+    for(let j=0,i=0;j<current.indices.length;j++,i+=4){
+      const a=current.indices[j]*3,b=alternate.indices[j]*3,p=previous.indices[j]*3;
+      const dr=rgba[i]-previous.rgba[i],dg=rgba[i+1]-previous.rgba[i+1],db=rgba[i+2]-previous.rgba[i+2];
+      const quiet=Math.max(Math.abs(dr),Math.abs(dg),Math.abs(db))<=4;
+      if(quiet)stable++;
+      for(let c=0;c<3;c++){
+        const weight=c===0?2:c===1?4:1,src=rgba[i+c];
+        const x=current.palette[a+c]-src,y=alternate.palette[b+c]-src;
+        currentError+=weight*x*x;alternateError+=weight*y*y;
+        if(quiet){
+          const before=previous.palette[p+c]-previous.rgba[i+c];
+          currentTemporal+=weight*(x-before)**2;
+          alternateTemporal+=weight*(y-before)**2;
+        }
+      }
+    }
+    return stable>=current.indices.length*.25&&alternateError<=currentError&&
+      currentTemporal>0&&alternateTemporal<currentTemporal*.95?alternate:current;
+  }
+  function gifQuantize(rgba,previous=null){
     if(!rgba.length||rgba.length%4)throw Error('gif-empty');
     const n=rgba.length/4,indices=new Uint8Array(n),palette=new Uint8Array(768);
     // Exact palette when the frame already has at most 256 distinct colors.
@@ -419,7 +444,7 @@
       }
       indices[j]=index;
     }
-    if(!overflow)return {palette,indices};
+    if(!overflow)return {palette,indices,colors:exact.size};
     // Weighted median cut over 5-bit RGB bins; palette entries are means
     // of original 8-bit values, not the coarse histogram coordinates.
     const counts=new Uint32Array(32768),rs=new Uint32Array(32768),gs=new Uint32Array(32768),bs=new Uint32Array(32768);
@@ -489,8 +514,50 @@
     }
     assign();
     const key=fine?fineKey:keyOf;
-    for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[key(rgba[i],rgba[i+1],rgba[i+2])];
-    return {palette,indices};
+    // A bounded exact RGB lookup avoids forcing distinct colors within a
+    // histogram bin to the same palette entry. Dense scenes keep the bin map.
+    const rgb=(r,g,b)=>(r<<16)|(g<<8)|b;
+    const distinct=new Map();let exactLookup=true;
+    for(let i=0;i<rgba.length;i+=4){
+      const k=rgb(rgba[i],rgba[i+1],rgba[i+2]);
+      if(!distinct.has(k)){
+        if(distinct.size===32768){exactLookup=false;distinct.clear();break;}
+        distinct.set(k,0);
+      }
+    }
+    function nearest(r,g,b,pal,count){
+      let best=0,error=Infinity;
+      for(let i=0;i<count;i++){
+        const dr=r-pal[i*3],dg=g-pal[i*3+1],db=b-pal[i*3+2],e=2*dr*dr+4*dg*dg+db*db;
+        if(e<error){error=e;best=i;}
+      }
+      return best;
+    }
+    if(exactLookup){
+      for(const k of distinct.keys())distinct.set(k,nearest(k>>16,(k>>8)&255,k&255,palette,colors));
+      for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=distinct.get(rgb(rgba[i],rgba[i+1],rgba[i+2]));
+    }else{
+      for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[key(rgba[i],rgba[i+1],rgba[i+2])];
+    }
+    const current={palette,indices,colors};
+    if(!previous||previous.rgba.length!==rgba.length||!Number.isInteger(previous.colors)||previous.colors<1||previous.colors>256)return current;
+    // Avoid a second palette pass after scene changes. The final decision
+    // still evaluates every pixel, not just this inexpensive preflight.
+    let comparable=0,quiet=0;
+    for(let i=0;i<rgba.length;i+=128){
+      comparable++;
+      if(Math.max(Math.abs(rgba[i]-previous.rgba[i]),Math.abs(rgba[i+1]-previous.rgba[i+1]),Math.abs(rgba[i+2]-previous.rgba[i+2]))<=4)quiet++;
+    }
+    if(quiet<comparable*.25)return current;
+    const altIndices=new Uint8Array(n),altPalette=previous.palette;
+    if(exactLookup){
+      for(const k of distinct.keys())distinct.set(k,nearest(k>>16,(k>>8)&255,k&255,altPalette,previous.colors));
+      for(let i=0,j=0;i<rgba.length;i+=4,j++)altIndices[j]=distinct.get(rgb(rgba[i],rgba[i+1],rgba[i+2]));
+    }else{
+      for(const p of points)map[p.k]=nearest(p.r,p.g,p.b,altPalette,previous.colors);
+      for(let i=0,j=0;i<rgba.length;i+=4,j++)altIndices[j]=map[key(rgba[i],rgba[i+1],rgba[i+2])];
+    }
+    return gifTemporalChoice(rgba,current,previous,{palette:altPalette,indices:altIndices,colors:previous.colors});
   }
   // GIF LZW uses 9–12-bit codes, growing after the decoder catches up.
   function gifLZW(pixels){
@@ -554,15 +621,17 @@
       canvas.width=plan.width;canvas.height=plan.height;
       const ctx=canvas.getContext('2d',{willReadFrequently:true,alpha:false});
       if(!ctx)throw Error('gif-canvas');
-      const parts=gifHeader(plan.width,plan.height);let size=parts.reduce((n,p)=>n+p.length,0);
+      const parts=gifHeader(plan.width,plan.height);let size=parts.reduce((n,p)=>n+p.length,0),previous=null;
       for(let i=0;i<plan.count;i++){
         if(signal.aborted||!isConnected())throw Error('gif-cancelled');
         if(Date.now()>deadline)throw Error('gif-timeout');
         const target=gifTarget(plan,i);
         await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.002,()=>{video.currentTime=target;},deadline,signal);
         ctx.drawImage(video,0,0,plan.width,plan.height);
-        const {indices,palette}=gifQuantize(ctx.getImageData(0,0,plan.width,plan.height).data);
-        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),indices,palette);
+        const rgba=ctx.getImageData(0,0,plan.width,plan.height).data;
+        const quantized=gifQuantize(rgba,previous);
+        previous={...quantized,rgba};
+        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),quantized.indices,quantized.palette);
         for(const p of frame){size+=p.length;if(size>GIF_OUTPUT_LIMIT)throw Error('gif-output-limit');parts.push(p);}
         if(i%8===0||i===plan.count-1)notify('GIF 轉檔中 '+(i+1)+' / '+plan.count);
         await new Promise(r=>setTimeout(r,0));
