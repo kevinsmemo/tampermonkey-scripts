@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.2
+// @version      1.2.3
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.2', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.3', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -266,10 +266,61 @@
   // Keep histogram precision and total sampled pixels bounded for browser use.
   const GIF_OUTPUT_LIMIT=32*1024*1024,GIF_INPUT_LIMIT=24*1024*1024;
   let gifJob=null;
-  function gifPlan(width,height,duration){
+  // Read only bounded ISO BMFF box headers and the video track's sample timing.
+  // stts gives decode cadence, not exact presentation timestamps for VFR.
+  function mp4FrameRate(raw){
+    try{
+      const v=new DataView(raw),len=v.byteLength;
+      let budget=10000;
+      function children(start,end){
+        const out=[];
+        for(let p=start;p<end;){
+          if(--budget<0||end-p<8)throw Error('box');
+          let size=v.getUint32(p),header=8;
+          const type=String.fromCharCode(v.getUint8(p+4),v.getUint8(p+5),v.getUint8(p+6),v.getUint8(p+7));
+          if(size===1){if(end-p<16)throw Error('box');size=v.getUint32(p+8)*4294967296+v.getUint32(p+12);header=16;}
+          else if(size===0)size=end-p;
+          if(!Number.isSafeInteger(size)||size<header||size>end-p)throw Error('box');
+          out.push({type,start:p+header,end:p+size});p+=size;
+        }
+        return out;
+      }
+      const sub=(b,type)=>b&&children(b.start,b.end).find(x=>x.type===type);
+      const root={start:0,end:len},moov=sub(root,'moov');
+      if(!moov)return null;
+      for(const trak of children(moov.start,moov.end).filter(b=>b.type==='trak')){
+        const mdia=sub(trak,'mdia'),handler=sub(mdia,'hdlr'),mdhd=sub(mdia,'mdhd');
+        if(!handler||handler.end-handler.start<12||v.getUint32(handler.start+8)!==0x76696465||!mdhd)continue;
+        if(mdhd.end-mdhd.start<4)continue;
+        const version=v.getUint8(mdhd.start),off=version===0?12:version===1?20:-1;
+        if(off<0||mdhd.end-mdhd.start<off+4)continue;
+        const scale=v.getUint32(mdhd.start+off),stts=sub(sub(sub(mdia,'minf'),'stbl'),'stts');
+        if(!scale||!stts||stts.end-stts.start<8||v.getUint8(stts.start)!==0)continue;
+        const entries=v.getUint32(stts.start+4);
+        if(!entries||entries>100000||entries>(stts.end-stts.start-8)/8)continue;
+        let samples=0,ticks=0,delta0=0,constant=true;
+        for(let i=0;i<entries;i++){
+          const pos=stts.start+8+i*8,n=v.getUint32(pos),delta=v.getUint32(pos+4);
+          if(!n||!delta)throw Error('timing');
+          if(!i)delta0=delta;else if(delta!==delta0)constant=false;
+          samples+=n;ticks+=n*delta;
+          if(samples>10000000||!Number.isSafeInteger(ticks))throw Error('timing');
+        }
+        const fps=samples*scale/ticks;
+        if(Number.isFinite(fps)&&fps>=0.1&&fps<=240)return {fps,constant,samples,duration:ticks/scale};
+      }
+    }catch(_){/* Unsupported, fragmented or malformed MP4: use bounded fallback. */}
+    return null;
+  }
+  function gifPlan(width,height,duration,timing=null){
     if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1||
        !Number.isFinite(duration)||duration<=0||duration>30)throw Error('gif-duration-or-size');
-    const count=Math.max(1,Math.min(160,Math.ceil(duration*12)));
+    const fps=timing&&Number.isFinite(timing.fps)&&timing.fps>=0.1&&timing.fps<=240?timing.fps:12;
+    // Keep the frame/pixel budget; favor native cadence for short animations.
+    // Only trust sample count for a constant-rate track matching browser duration.
+    const exact=timing?.constant&&Math.abs(timing.duration-duration)<=Math.min(0.02,0.25/fps)&&
+      Number.isSafeInteger(timing.samples)&&timing.samples>0&&Math.abs(timing.samples-duration*fps)<0.51;
+    const count=Math.max(1,Math.min(240,Math.floor(duration*30+1e-6)||1,exact?timing.samples:Math.round(duration*fps)));
     const scale=Math.min(1,720/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
     return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration};
   }
@@ -340,21 +391,23 @@
     for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[keyOf(rgba[i],rgba[i+1],rgba[i+2])];
     return {palette,indices};
   }
+  // GIF LZW uses 9–12-bit codes, growing after the decoder catches up.
   function gifLZW(pixels){
     if(!pixels.length)throw Error('gif-empty');
-    const bytes=new Uint8Array(Math.ceil((pixels.length*2+3)*9/8));
-    let size=0,bits=0,acc=0,next=258,dict=new Map();
-    const emit=code=>{acc|=code<<bits;bits+=9;while(bits>=8){bytes[size++]=acc&255;acc>>>=8;bits-=8;}};
+    const bytes=new Uint8Array(Math.ceil((pixels.length*2+3)*12/8));
+    let size=0,bits=0,acc=0,next=258,width=9,dict=new Map();
+    const emit=code=>{acc|=code<<bits;bits+=width;while(bits>=8){bytes[size++]=acc&255;acc>>>=8;bits-=8;}};
     emit(256);let prefix=pixels[0];
     for(let i=1;i<pixels.length;i++){
       const value=pixels[i],key=(prefix<<8)|value,found=dict.get(key);
       if(found!==undefined){prefix=found;continue;}
       emit(prefix);
-      if(next<510)dict.set(key,next++);
-      else{emit(256);dict.clear();next=258;}
+      if(next===(1<<width)&&width<12)width++;
+      if(next<4096)dict.set(key,next++);
+      else{emit(256);dict.clear();next=258;width=9;}
       prefix=value;
     }
-    emit(prefix);emit(257);if(bits)bytes[size++]=acc&255;
+    emit(prefix);if(next===(1<<width)&&width<12)width++;emit(257);if(bits)bytes[size++]=acc&255;
     return bytes.slice(0,size);
   }
   function gifBlocks(bytes){
@@ -396,7 +449,7 @@
     video.muted=true;video.playsInline=true;video.preload='auto';
     try{
       await waitVideo(video,'loadeddata',()=>video.readyState>=2,()=>{video.src=url;video.load();},deadline,signal);
-      const plan=gifPlan(video.videoWidth,video.videoHeight,video.duration);
+      const plan=gifPlan(video.videoWidth,video.videoHeight,video.duration,mp4FrameRate(raw));
       canvas.width=plan.width;canvas.height=plan.height;
       const ctx=canvas.getContext('2d',{willReadFrequently:true,alpha:false});
       if(!ctx)throw Error('gif-canvas');
@@ -404,8 +457,8 @@
       for(let i=0;i<plan.count;i++){
         if(signal.aborted||!isConnected())throw Error('gif-cancelled');
         if(Date.now()>deadline)throw Error('gif-timeout');
-        const target=i*plan.duration/plan.count;
-        if(i>0)await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.05,()=>{video.currentTime=target;},deadline,signal);
+        const target=(i+.5)*plan.duration/plan.count;
+        await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.002,()=>{video.currentTime=target;},deadline,signal);
         ctx.drawImage(video,0,0,plan.width,plan.height);
         const {indices,palette}=gifQuantize(ctx.getImageData(0,0,plan.width,plan.height).data);
         const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),indices,palette);
