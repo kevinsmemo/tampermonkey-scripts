@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.0
+// @version      1.2.1
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.0', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.1', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -587,7 +587,7 @@
     if(modes.includes('current')){
       const b=document.createElement('button');b.type='button';b.className=CLASS+'-gif';b.textContent='GIF';b.title='下載 GIF（轉檔）';b.setAttribute('aria-label',b.title);
       b.addEventListener('click',e=>actGif(e,id,getSnaps,card,b,valid),true);
-      group.insertBefore(b,group.children[1]||null);
+      group.insertBefore(b,group.firstChild);
       syncGifButton(group,getSnaps()[0]);
     }
     return group;
