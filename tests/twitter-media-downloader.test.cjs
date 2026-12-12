@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,gifPlan,gifDelay,gifPalette,gifIndices,gifLZW,gifBlocks,gifHeader,gifFrame};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,gifPlan,gifDelay,gifPalette,gifIndices,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.0")&&source.includes("const VERSION='1.2.0'"),'version consistent');
+check(source.includes("// @version      1.2.1")&&source.includes("const VERSION='1.2.1'"),'version consistent');
 // Independent 9-bit decoder with GIF dictionary semantics. Confirm pixels
 // survive LZW compression, including repeated dictionary clear codes.
 function decode9(bytes){
@@ -117,6 +117,23 @@ check(a.gifFile(null,gs)?.url===gs.url,'verified direct GIF fallback');
 check(a.gifFile(r,gs)===null,'conflicting record blocks direct fallback');
 check(a.gifFile(null,{...gs,url:'https://evil.test/tweet_video/abc.mp4'})===null,'untrusted source blocked');
 check(source.includes("e=>actGif(e,id,getSnaps,card,b,valid)")&&source.includes("if(await save(record,files[i]))embedded++"),'explicit and ordinary actions separated');
+// Verify actual button order in a minimal synthetic DOM, including the viewer.
+function fakeElement(){
+  return {children:[],className:'',hidden:false,setAttribute(){},addEventListener(){},
+    appendChild(node){this.children.push(node);},
+    insertBefore(node,ref){const i=this.children.indexOf(ref);if(ref===null)this.children.push(node);else if(i>=0)this.children.splice(i,0,node);else throw Error('missing reference');},
+    get firstChild(){return this.children[0]||null;},
+    querySelector(sel){return this.children.find(n=>'.'+n.className===sel)||null;}};
+}
+const ui=new Function('GM_getValue','document',instrument)(()=>({}),{createElement:fakeElement});
+const thumb=ui.makeGroup(id,['current'],()=>[gs],null,()=>true,true);
+check(thumb.children.length===2&&thumb.children[0].textContent==='GIF'&&thumb.children[1].title==='下載當前媒體','GIF left of current download');
+const viewer=ui.makeGroup(id,['current','all'],()=>[gs],null,()=>true,true);
+check(viewer.children.map(b=>b.title).join('|')==='下載 GIF（轉檔）|下載當前媒體|下載此貼文全部媒體','viewer GIF, current, all order');
+const ordinary=ui.makeGroup(id,['current'],()=>[{type:'video',verified:true,url:v2}],null,()=>true,true);
+check(ordinary.children[0].hidden&&ordinary.children[1].title==='下載當前媒體','ordinary video still hides GIF');
+const all=ui.makeGroup(id,['all'],()=>[gs],null,()=>true,false);
+check(all.children.length===1&&all.children[0].title==='下載此貼文全部媒體','all-only action unchanged');
 async function testDownload(){
   const downloads=[];
   const direct=new Function('GM_getValue','GM_download',instrument)(()=>({metadata:false,gifMode:'both'}),opts=>{downloads.push(opts);opts.onload();});
