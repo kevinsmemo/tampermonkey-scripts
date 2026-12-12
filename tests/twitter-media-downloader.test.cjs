@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,gifPlan,gifDelay,gifQuantize,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifDelay,gifQuantize,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,30 +70,69 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.2")&&source.includes("const VERSION='1.2.2'"),'version consistent');
-// Independent 9-bit decoder with GIF dictionary semantics. Confirm pixels
-// survive LZW compression, including repeated dictionary clear codes.
-function decode9(bytes){
-  let acc=0,bits=0,dict=[],prev=null,next=258,output=[];
-  for(const b of bytes){
-    acc|=b<<bits;bits+=8;if(bits<9)continue;
-    const code=acc&511;acc>>>=9;bits-=9;
-    if(code===256){dict=Array.from({length:256},(_,i)=>[i]);prev=null;next=258;continue;}
-    if(code===257)return output;
+check(source.includes("// @version      1.2.3")&&source.includes("const VERSION='1.2.3'"),'version consistent');
+// Independent variable-width GIF decoder; verify transitions, dictionary resets,
+// and the end code after a width boundary.
+function decodeGif(bytes){
+  let pos=0,acc=0,bits=0,dict=[],prev=null,next=258,width=9,output=[],maxWidth=9,clears=0;
+  while(pos<bytes.length||bits>=width){
+    while(bits<width&&pos<bytes.length){acc|=bytes[pos++]<<bits;bits+=8;}
+    if(bits<width)break;
+    const code=acc&((1<<width)-1);acc>>>=width;bits-=width;
+    if(code===256){dict=Array.from({length:256},(_,i)=>[i]);prev=null;next=258;width=9;clears++;continue;}
+    if(code===257)return {output,maxWidth,clears};
     const entry=code===next&&prev?[...prev,prev[0]]:dict[code];
     if(!entry)throw Error('invalid LZW '+code);
-    output.push(...entry);
-    if(prev)dict[next++]=[...prev,entry[0]];
-    if(next>=512)throw Error('unexpected code-width increase');
+    for(const x of entry)output.push(x);
+    if(prev&&next<4096){dict[next++]=[...prev,entry[0]];if(next===(1<<width)&&width<12)width++;maxWidth=Math.max(maxWidth,width);}
     prev=entry;
   }
   throw Error('missing end code');
 }
-const noisy=Uint8Array.from({length:4096},(_,i)=>(i*37+(i>>3)*19)&255);
-const decoded=decode9(a.gifLZW(noisy));
-check(decoded.length===noisy.length&&decoded.every((v,i)=>v===noisy[i]),'GIF LZW with resets');
+function oldLzwLength(pixels){
+  let next=258,dict=new Map(),codes=1,prefix=pixels[0];
+  for(let i=1;i<pixels.length;i++){
+    const v=pixels[i],k=(prefix<<8)|v,f=dict.get(k);
+    if(f!==undefined){prefix=f;continue;}
+    codes++;if(next<510)dict.set(k,next++);else{codes++;dict.clear();next=258;}prefix=v;
+  }
+  return Math.ceil((codes+2)*9/8);
+}
+let seed=12345;const noisy=Uint8Array.from({length:40000},()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed>>>24;});
+const decoded=decodeGif(a.gifLZW(noisy));
+check(decoded.output.length===noisy.length&&decoded.output.every((v,i)=>v===noisy[i]),'GIF LZW random data round-trip');
+check(decoded.maxWidth===12&&decoded.clears>1,'all code widths and full dictionary resets');
 const solid=new Uint8Array(10000).fill(42),compressed=a.gifLZW(solid);
-check(compressed.length<solid.length&&decode9(compressed).every(v=>v===42),'GIF LZW repeated colors');
+check(compressed.length<solid.length&&decodeGif(compressed).output.every(v=>v===42),'GIF LZW repeated colors');
+for(const n of [1,254,255,256,257,258,766,767,768,769,1790,1791,1792,3838,3839,3840]){
+  const p=noisy.slice(0,n),o=decodeGif(a.gifLZW(p)).output;check(o.length===n&&o.every((v,i)=>v===p[i]),'LZW boundary '+n);
+}
+const pattern=Uint8Array.from({length:200000},(_,i)=>(Math.floor(i/200)+Math.floor((i%200)/8))%64);
+check(a.gifLZW(pattern).length<oldLzwLength(pattern)*0.75,'structured pixels compress at least 25% smaller');
+// Synthetic MP4 boxes; no private media is committed.
+const join=(...parts)=>{const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let i=0;for(const p of parts){out.set(p,i);i+=p.length;}return out;};
+const u32=(...nums)=>{const a=new Uint8Array(nums.length*4),v=new DataView(a.buffer);nums.forEach((n,i)=>v.setUint32(i*4,n));return a;};
+const str=s=>Uint8Array.from(s,c=>c.charCodeAt(0));
+const box=(name,...payload)=>{const body=join(...payload);return join(u32(body.length+8),str(name),body);};
+function track(type,scale,entries,version=0){
+  const mdhd=version===1?u32(0x01000000,0,0,0,0,scale,0,0):u32(0,0,0,scale,0);
+  return box('trak',box('mdia',box('mdhd',mdhd),box('hdlr',u32(0,0),str(type)),box('minf',box('stbl',box('stts',u32(0,entries.length,...entries.flat()))))));
+}
+const movie=(...tracks)=>box('moov',...tracks).buffer;
+const native=a.mp4FrameRate(movie(track('soun',48000,[[100,1024]]),track('vide',1000,[[32,100]])));
+check(native?.fps===10&&native.constant&&native.samples===32&&native.duration===3.2,'video track cadence not audio');
+const vfr=a.mp4FrameRate(movie(track('vide',1000,[[10,40],[10,60]],1)));
+check(vfr?.fps===20&&!vfr.constant,'variable frame cadence average and mdhd v1');
+check(a.mp4FrameRate(movie(track('vide',1000,[[5,0]])))===null,'zero delta rejected');
+check(a.mp4FrameRate(new Uint8Array([0,0,0,99,109,111,111,118]).buffer)===null,'malformed box rejected');
+check(a.mp4FrameRate(movie(track('soun',1000,[[10,100]])))===null,'no video cadence fallback');
+const nativePlan=a.gifPlan(480,494,3.2,native);
+check(nativePlan.count===32&&nativePlan.width===480&&nativePlan.height===494,'10 fps native cadence and resolution');
+check(a.gifPlan(320,240,2,{fps:25,constant:true,duration:2,samples:50}).count===50,'25 fps preserved');
+check(a.gifPlan(320,240,2,{fps:60,constant:true,duration:2,samples:120}).count===60,'30 fps cap');
+check(a.gifPlan(720,720,30,{fps:30}).count===240,'frame budget');
+check(a.gifPlan(320,240,3.2,null).count===38,'unknown cadence uses 12 fps fallback');
+check(Array.from({length:nativePlan.count},(_,i)=>a.gifDelay(nativePlan,i)).every(d=>d===10),'10 fps exact GIF frame delays');
 const plan=a.gifPlan(1920,1080,12);
 check(plan.width<=720&&plan.height<=720&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
 check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
@@ -121,7 +160,7 @@ check(String.fromCharCode(...header[0].slice(0,6))==='GIF89a'&&!(header[0][10]&1
 check(header[1][16]===0&&header[1][17]===0,'infinite loop');
 check(frame[0][0]===0x21&&frame[0][8]===0x2c&&frame[0][17]===0x87&&frame[1].length===768&&frame[2][0]===8&&frame[3][frame[3].length-1]===0,'frame includes local color table');
 let blocks=[];for(let p=0;frame[3][p];){const n=frame[3][p++];blocks.push(...frame[3].slice(p,p+n));p+=n;}
-check(decode9(blocks).join(',')==='0,1','local palette frame indices round-trip');
+check(decodeGif(blocks).output.join(',')==='0,1','local palette frame indices round-trip');
 const gs={type:'video',verified:true,url:'https://video.twimg.com/tweet_video/abc.mp4',key:'abc',poster:'tweet_video_thumb/abc'};
 check(a.gifButtonFor(gs)&&a.gifSource(gs),'GIF source shows explicit button');
 check(a.gifButtonFor({type:'video',verified:true,poster:'tweet_video_thumb/abc'}),'GIF poster shows explicit button');
