@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.4
+# Twitter Media Downloader 1.2.5
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -62,3 +62,7 @@ Reads the bounded video-track MP4 mdhd/stts timing table to estimate source cade
 ## 1.2.4: presentation-timeline GIF delays
 
 For bounded, non-fragmented MP4 video tracks, expands stts decode times, applies unsigned/signed ctts composition offsets, sorts by presentation time and supports a single normal-speed nonempty elst edit (v0/v1). GIF frame delays follow actual presentation intervals when browser duration agrees and the 30 fps average, 240 frame and minimum 2-centisecond constraints are satisfied. Each frame is sampled at its display interval midpoint; cumulative rounding preserves total duration to GIF's centisecond precision. Complex edits, fragmented streams, malformed timing tables and over-budget cadence fall back to the existing bounded uniform sampling. This is timing-aware seeking, not guaranteed frame-exact decoding on every browser. Palette, LZW, download buttons and limits unchanged. No dependencies or permissions added.
+
+## 1.2.5: quality-first GIF conversion
+
+Preserves source video display dimensions rather than resizing to 720px. Rejects instead of silently downscaling when a source exceeds 4096px on either side, 4,194,304 pixels per frame or 160 million total sampled pixels. Input/output caps are 64/96 MiB and conversion timeout is 180 seconds; a single conversion remains active at a time. The 30 fps average/240 frame/30 second timing limits remain. Palette refinement uses the existing weighted median-cut seed, a bounded 6-bit histogram (up to 32,768 occupied bins, otherwise the 5-bit histogram) and one weighted Lloyd iteration. Exact colors remain unchanged when <=256 unique colors. GIF is still limited to 256 colors per frame, browser-decoded SDR RGB and GIF timing; use the original MP4 for source fidelity or when resource limits are reached. No new dependencies, permissions, automatic conversion or UI changes. High-quality GIFs can be larger and slower to encode.
