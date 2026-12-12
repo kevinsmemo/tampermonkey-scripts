@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifDelay,gifQuantize,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.3")&&source.includes("const VERSION='1.2.3'"),'version consistent');
+check(source.includes("// @version      1.2.4")&&source.includes("const VERSION='1.2.4'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
@@ -114,11 +114,14 @@ const join=(...parts)=>{const out=new Uint8Array(parts.reduce((n,p)=>n+p.length,
 const u32=(...nums)=>{const a=new Uint8Array(nums.length*4),v=new DataView(a.buffer);nums.forEach((n,i)=>v.setUint32(i*4,n));return a;};
 const str=s=>Uint8Array.from(s,c=>c.charCodeAt(0));
 const box=(name,...payload)=>{const body=join(...payload);return join(u32(body.length+8),str(name),body);};
-function track(type,scale,entries,version=0){
+function track(type,scale,entries,version=0,opts={}){
   const mdhd=version===1?u32(0x01000000,0,0,0,0,scale,0,0):u32(0,0,0,scale,0);
-  return box('trak',box('mdia',box('mdhd',mdhd),box('hdlr',u32(0,0),str(type)),box('minf',box('stbl',box('stts',u32(0,entries.length,...entries.flat()))))));
+  const stts=box('stts',u32(0,entries.length,...entries.flat()));
+  const extras=opts.ctts?[box('ctts',u32(opts.cttsVersion===1?0x01000000:0,opts.ctts.length,...opts.ctts.flat()))]:[];
+  const edts=opts.edit?[box('edts',box('elst',u32(opts.editVersion===1?0x01000000:0,1,...opts.edit)))]:[];
+  return box('trak',...edts,box('mdia',box('mdhd',mdhd),box('hdlr',u32(0,0),str(type)),box('minf',box('stbl',stts,...extras))));
 }
-const movie=(...tracks)=>box('moov',...tracks).buffer;
+const movie=(...tracks)=>box('moov',box('mvhd',u32(0,0,0,1000,0)),...tracks).buffer;
 const native=a.mp4FrameRate(movie(track('soun',48000,[[100,1024]]),track('vide',1000,[[32,100]])));
 check(native?.fps===10&&native.constant&&native.samples===32&&native.duration===3.2,'video track cadence not audio');
 const vfr=a.mp4FrameRate(movie(track('vide',1000,[[10,40],[10,60]],1)));
@@ -133,6 +136,40 @@ check(a.gifPlan(320,240,2,{fps:60,constant:true,duration:2,samples:120}).count==
 check(a.gifPlan(720,720,30,{fps:30}).count===240,'frame budget');
 check(a.gifPlan(320,240,3.2,null).count===38,'unknown cadence uses 12 fps fallback');
 check(Array.from({length:nativePlan.count},(_,i)=>a.gifDelay(nativePlan,i)).every(d=>d===10),'10 fps exact GIF frame delays');
+// Exact VFR, composition ordering, edit mapping, GIF centisecond rounding.
+const varied=a.mp4FrameRate(movie(track('vide',1000,[[1,40],[1,160],[1,80],[1,120]])));
+const variedPlan=a.gifPlan(320,240,.4,varied);
+check(variedPlan.count===4&&!!variedPlan.frames,'VFR retains native frames');
+check(variedPlan.frames.map((f,i)=>a.gifDelay(variedPlan,i)).join(',')==='4,16,8,12','VFR preserves unequal display delays');
+check(variedPlan.frames.map((f,i)=>Math.round(a.gifTarget(variedPlan,i)*1000)).join(',')==='20,120,240,340','sample within each presentation interval');
+const signed=a.mp4FrameRate(movie(track('vide',1000,[[4,100]],0,{ctts:[[1,0],[1,100],[1,-100],[1,0]],cttsVersion:1})));
+check(signed.presentation.starts.join(',')==='0,0.1,0.2,0.3','signed composition offsets reordered');
+const edited=a.mp4FrameRate(movie(track('vide',1000,[[4,100]],0,{ctts:[[1,200],[1,300],[1,100],[1,200]],edit:[400,200,0x10000]})));
+check(edited.presentation.starts.join(',')==='0,0.1,0.2,0.3'&&edited.presentation.duration===.4,'unsigned composition offsets with edit mapping');
+const trimmed=a.mp4FrameRate(movie(track('vide',1000,[[5,100]],0,{edit:[250,150,0x10000]})));
+const trimPlan=a.gifPlan(320,240,.25,trimmed);
+check(trimPlan.frames.map((f,i)=>a.gifDelay(trimPlan,i)).join(',')==='5,10,10','partial first frame and trimmed last frame');
+const edit64=a.mp4FrameRate(movie(track('vide',1000,[[5,100]],1,{editVersion:1,edit:[0,250,0,150,0x10000]})));
+check(edit64.presentation.duration===.25,'64-bit edit list');
+const badCtts=a.mp4FrameRate(movie(track('vide',1000,[[4,100]],0,{ctts:[[3,0]]})));
+check(badCtts.fps===10&&!badCtts.presentation,'incomplete composition table falls back');
+const noEdit=a.mp4FrameRate(movie(track('vide',1000,[[4,100]],0,{ctts:[[4,100]]})));
+check(!noEdit.presentation,'nonzero presentation start without edit falls back');
+const emptyEdit=a.mp4FrameRate(movie(track('vide',1000,[[4,100]],0,{edit:[400,0xffffffff,0x10000]})));
+check(!emptyEdit.presentation,'empty edit falls back');
+const wrongRate=a.mp4FrameRate(movie(track('vide',1000,[[4,100]],0,{edit:[400,0,0x20000]})));
+check(!wrongRate.presentation,'non-unit playback rate falls back');
+const fragment=join(new Uint8Array(movie(track('vide',1000,[[4,100]]))),box('moof')).buffer;
+check(!a.mp4FrameRate(fragment).presentation,'fragmented track falls back');
+const short=a.mp4FrameRate(movie(track('vide',1000,[[1,10],[1,190]])));
+check(!a.gifPlan(320,240,.2,short).frames,'unrepresentable short delay falls back');
+check(!a.gifPlan(320,240,.5,varied).frames,'browser duration mismatch falls back');
+const ntsc=a.mp4FrameRate(movie(track('vide',30000,[[30,1001]])));
+const ntscPlan=a.gifPlan(320,240,1.001,ntsc);
+check(ntscPlan.count===30&&ntscPlan.frames.reduce((sum,f,i)=>sum+a.gifDelay(ntscPlan,i),0)===100,'cumulative rounding avoids timing drift');
+check(ntscPlan.frames.every((f,i)=>[3,4].includes(a.gifDelay(ntscPlan,i))),'NTSC 3/4 centisecond delays');
+const fast=a.mp4FrameRate(movie(track('vide',1000,[[60,20]])));
+check(!a.gifPlan(320,240,1.2,fast).frames&&a.gifPlan(320,240,1.2,fast).count===36,'high frame rate respects budget');
 const plan=a.gifPlan(1920,1080,12);
 check(plan.width<=720&&plan.height<=720&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
 check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
