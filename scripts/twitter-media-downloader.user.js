@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.1
+// @version      1.2.2
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.1', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.2', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -262,34 +262,83 @@
       try{GM_download({url,name,anonymous:true,saveAs:false,onload:resolve,onerror:reject,ontimeout:reject});}catch(e){reject(e);}
     });
   }
-  // Local GIF89a encoder. RGB332 palette, LZW with early dictionary clears
-  // (fixed 9-bit codes), complete loop, frame-by-frame bounded memory.
+  // Local GIF89a encoder. Adaptive per-frame palettes and bounded LZW.
+  // Keep histogram precision and total sampled pixels bounded for browser use.
   const GIF_OUTPUT_LIMIT=32*1024*1024,GIF_INPUT_LIMIT=24*1024*1024;
   let gifJob=null;
   function gifPlan(width,height,duration){
     if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1||
        !Number.isFinite(duration)||duration<=0||duration>30)throw Error('gif-duration-or-size');
     const count=Math.max(1,Math.min(160,Math.ceil(duration*12)));
-    const scale=Math.min(1,480/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
+    const scale=Math.min(1,720/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
     return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration};
   }
   function gifDelay(plan,i){
     const total=Math.max(plan.count*2,Math.round(plan.duration*100));
     return Math.round(total*(i+1)/plan.count)-Math.round(total*i/plan.count);
   }
-  function gifPalette(){
-    const p=new Uint8Array(768);
-    for(let i=0;i<256;i++){
-      p[i*3]=Math.round((i>>5)*255/7);
-      p[i*3+1]=Math.round(((i>>2)&7)*255/7);
-      p[i*3+2]=Math.round((i&3)*255/3);
+  function gifQuantize(rgba){
+    if(!rgba.length||rgba.length%4)throw Error('gif-empty');
+    const n=rgba.length/4,indices=new Uint8Array(n),palette=new Uint8Array(768);
+    // Exact palette when the frame already has at most 256 distinct colors.
+    const exact=new Map();let overflow=false;
+    for(let i=0,j=0;i<rgba.length;i+=4,j++){
+      const key=(rgba[i]<<16)|(rgba[i+1]<<8)|rgba[i+2];
+      let index=exact.get(key);
+      if(index===undefined){
+        index=exact.size;if(index===256){overflow=true;break;}
+        exact.set(key,index);palette.set(rgba.subarray(i,i+3),index*3);
+      }
+      indices[j]=index;
     }
-    return p;
-  }
-  function gifIndices(rgba){
-    const out=new Uint8Array(rgba.length/4);
-    for(let i=0,j=0;i<rgba.length;i+=4,j++)out[j]=(Math.round(rgba[i]*7/255)<<5)|(Math.round(rgba[i+1]*7/255)<<2)|Math.round(rgba[i+2]*3/255);
-    return out;
+    if(!overflow)return {palette,indices};
+    // Weighted median cut over 5-bit RGB bins; palette entries are means
+    // of original 8-bit values, not the coarse histogram coordinates.
+    const counts=new Uint32Array(32768),rs=new Uint32Array(32768),gs=new Uint32Array(32768),bs=new Uint32Array(32768);
+    const keyOf=(r,g,b)=>((r>>3)<<10)|((g>>3)<<5)|(b>>3);
+    for(let i=0;i<rgba.length;i+=4){
+      const r=rgba[i],g=rgba[i+1],b=rgba[i+2],k=keyOf(r,g,b);
+      counts[k]++;rs[k]+=r;gs[k]+=g;bs[k]+=b;
+    }
+    const bins=[];
+    for(let k=0;k<counts.length;k++)if(counts[k])bins.push({k,n:counts[k],r:rs[k]/counts[k],g:gs[k]/counts[k],b:bs[k]/counts[k]});
+    function box(items){
+      let n=0,r0=255,g0=255,b0=255,r1=0,g1=0,b1=0;
+      for(const p of items){n+=p.n;r0=Math.min(r0,p.r);r1=Math.max(r1,p.r);g0=Math.min(g0,p.g);g1=Math.max(g1,p.g);b0=Math.min(b0,p.b);b1=Math.max(b1,p.b);}
+      const ranges=[r1-r0,g1-g0,b1-b0],max=Math.max(...ranges);
+      return {items,n,axis:['r','g','b'][ranges.indexOf(max)],score:items.length>1?n*max*max:0};
+    }
+    const boxes=[box(bins)];
+    while(boxes.length<256){
+      let best=-1,score=0;
+      for(let i=0;i<boxes.length;i++)if(boxes[i].score>score){best=i;score=boxes[i].score;}
+      if(best<0)break;
+      const {items,n,axis}=boxes[best];
+      items.sort((a,b)=>a[axis]-b[axis]||a.k-b.k);
+      let split=0,sum=0;
+      while(split<items.length-1&&sum<n/2)sum+=items[split++].n;
+      split=Math.max(1,Math.min(items.length-1,split));
+      boxes[best]=box(items.slice(0,split));boxes.push(box(items.slice(split)));
+    }
+    for(let i=0;i<boxes.length;i++){
+      let r=0,g=0,b=0;
+      for(const p of boxes[i].items){r+=p.r*p.n;g+=p.g*p.n;b+=p.b*p.n;}
+      const n=boxes[i].n;
+      palette[i*3]=Math.round(r/n);palette[i*3+1]=Math.round(g/n);palette[i*3+2]=Math.round(b/n);
+    }
+    // Map occupied histogram bins to their nearest adaptive color once.
+    const map=new Uint8Array(32768);
+    for(const p of bins){
+      let best=0,dist=Infinity;
+      for(let i=0;i<boxes.length;i++){
+        const dr=p.r-palette[i*3],dg=p.g-palette[i*3+1],db=p.b-palette[i*3+2];
+        const d=2*dr*dr+4*dg*dg+db*db;
+        if(d<dist){dist=d;best=i;}
+      }
+      map[p.k]=best;
+    }
+    for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[keyOf(rgba[i],rgba[i+1],rgba[i+2])];
+    return {palette,indices};
   }
   function gifLZW(pixels){
     if(!pixels.length)throw Error('gif-empty');
@@ -316,13 +365,13 @@
   }
   function gifHeader(w,h){
     const word=n=>[n&255,n>>8];
-    return [Uint8Array.from([71,73,70,56,57,97,...word(w),...word(h),0xf7,0,0]),gifPalette(),
+    return [Uint8Array.from([71,73,70,56,57,97,...word(w),...word(h),0x70,0,0]),
       Uint8Array.from([0x21,0xff,11,78,69,84,83,67,65,80,69,50,46,48,3,1,0,0,0])];
   }
-  function gifFrame(w,h,delay,indices){
-    if(indices.length!==w*h)throw Error('gif-frame-size');
+  function gifFrame(w,h,delay,indices,palette){
+    if(indices.length!==w*h||palette.length!==768)throw Error('gif-frame-size');
     const word=n=>[n&255,n>>8];
-    return [Uint8Array.from([0x21,0xf9,4,4,...word(delay),0,0,0x2c,0,0,0,0,...word(w),...word(h),0,8]),
+    return [Uint8Array.from([0x21,0xf9,4,4,...word(delay),0,0,0x2c,0,0,0,0,...word(w),...word(h),0x87]),palette,Uint8Array.of(8),
       gifBlocks(gifLZW(indices))];
   }
   function waitVideo(video,event,ready,action,deadline,signal){
@@ -358,8 +407,8 @@
         const target=i*plan.duration/plan.count;
         if(i>0)await waitVideo(video,'seeked',()=>!video.seeking&&video.readyState>=2&&Math.abs(video.currentTime-target)<.05,()=>{video.currentTime=target;},deadline,signal);
         ctx.drawImage(video,0,0,plan.width,plan.height);
-        const indices=gifIndices(ctx.getImageData(0,0,plan.width,plan.height).data);
-        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),indices);
+        const {indices,palette}=gifQuantize(ctx.getImageData(0,0,plan.width,plan.height).data);
+        const frame=gifFrame(plan.width,plan.height,gifDelay(plan,i),indices,palette);
         for(const p of frame){size+=p.length;if(size>GIF_OUTPUT_LIMIT)throw Error('gif-output-limit');parts.push(p);}
         if(i%8===0||i===plan.count-1)notify('GIF 轉檔中 '+(i+1)+' / '+plan.count);
         await new Promise(r=>setTimeout(r,0));
