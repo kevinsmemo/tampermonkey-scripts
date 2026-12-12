@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.4")&&source.includes("const VERSION='1.2.4'"),'version consistent');
+check(source.includes("// @version      1.2.5")&&source.includes("const VERSION='1.2.5'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
@@ -170,9 +170,18 @@ check(ntscPlan.count===30&&ntscPlan.frames.reduce((sum,f,i)=>sum+a.gifDelay(ntsc
 check(ntscPlan.frames.every((f,i)=>[3,4].includes(a.gifDelay(ntscPlan,i))),'NTSC 3/4 centisecond delays');
 const fast=a.mp4FrameRate(movie(track('vide',1000,[[60,20]])));
 check(!a.gifPlan(320,240,1.2,fast).frames&&a.gifPlan(320,240,1.2,fast).count===36,'high frame rate respects budget');
-const plan=a.gifPlan(1920,1080,12);
-check(plan.width<=720&&plan.height<=720&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
-check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
+const plan=a.gifPlan(1920,1080,3,{fps:25,constant:true,duration:3,samples:75});
+check(plan.width===1920&&plan.height===1080&&plan.count===75,'full HD source dimensions retained');
+check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===300,'exact total GIF timing');
+const portrait=a.gifPlan(1080,1920,2,{fps:30,constant:true,duration:2,samples:60});
+check(portrait.width===1080&&portrait.height===1920,'portrait dimensions retained');
+const high=a.gifPlan(2560,1440,1,{fps:30,constant:true,duration:1,samples:30});
+check(high.width===2560&&high.height===1440,'1440p dimensions retained');
+function rejectsResolution(w,h,d,timing){try{a.gifPlan(w,h,d,timing);return false;}catch(e){return e.message==='gif-resolution-limit';}}
+check(rejectsResolution(1920,1080,12,null),'oversized work rejects rather than silently downscales');
+check(rejectsResolution(3840,2160,1,null),'per-frame memory guard');
+check(rejectsResolution(4097,100,1,null),'dimension guard');
+check(rejectsResolution(1024,1024,30,{fps:30}),'total work guard');
 let longRejected=false;try{a.gifPlan(200,200,31);}catch(_){longRejected=true;}
 check(longRejected,'long input rejected rather than truncated');
 const exact=a.gifQuantize(Uint8Array.from([173,119,91,255,174,120,92,255,173,119,91,255]));
@@ -190,6 +199,29 @@ check(adaptiveError<fixedError/4,'adaptive palette reduces synthetic gradient sq
 check(adaptive.palette.length===768&&adaptive.indices.length===48*48,'palette and indices bounded');
 const again=a.gifQuantize(gradient);
 check(again.palette.every((v,i)=>v===adaptive.palette[i])&&again.indices.every((v,i)=>v===adaptive.indices[i]),'deterministic palette');
+// Compare with the previous algorithm on a deterministic photographic-style
+// gradient; verify refinement and fine-bin nearest mapping, not output size.
+const fineGradient=new Uint8Array(96*96*4);
+for(let y=0;y<96;y++)for(let x=0;x<96;x++){
+  const i=(y*96+x)*4;
+  fineGradient[i]=Math.round(80+x*1.3+8*Math.sin(y/9));
+  fineGradient[i+1]=Math.round(55+y*1.4+7*Math.cos(x/10));
+  fineGradient[i+2]=Math.round(42+(x+y)*.6+6*Math.sin((x+y)/13));
+  fineGradient[i+3]=255;
+}
+const previousQuantize=new Function("  function gifQuantize(rgba){\n    if(!rgba.length||rgba.length%4)throw Error('gif-empty');\n    const n=rgba.length/4,indices=new Uint8Array(n),palette=new Uint8Array(768);\n    // Exact palette when the frame already has at most 256 distinct colors.\n    const exact=new Map();let overflow=false;\n    for(let i=0,j=0;i<rgba.length;i+=4,j++){\n      const key=(rgba[i]<<16)|(rgba[i+1]<<8)|rgba[i+2];\n      let index=exact.get(key);\n      if(index===undefined){\n        index=exact.size;if(index===256){overflow=true;break;}\n        exact.set(key,index);palette.set(rgba.subarray(i,i+3),index*3);\n      }\n      indices[j]=index;\n    }\n    if(!overflow)return {palette,indices};\n    // Weighted median cut over 5-bit RGB bins; palette entries are means\n    // of original 8-bit values, not the coarse histogram coordinates.\n    const counts=new Uint32Array(32768),rs=new Uint32Array(32768),gs=new Uint32Array(32768),bs=new Uint32Array(32768);\n    const keyOf=(r,g,b)=>((r>>3)<<10)|((g>>3)<<5)|(b>>3);\n    for(let i=0;i<rgba.length;i+=4){\n      const r=rgba[i],g=rgba[i+1],b=rgba[i+2],k=keyOf(r,g,b);\n      counts[k]++;rs[k]+=r;gs[k]+=g;bs[k]+=b;\n    }\n    const bins=[];\n    for(let k=0;k<counts.length;k++)if(counts[k])bins.push({k,n:counts[k],r:rs[k]/counts[k],g:gs[k]/counts[k],b:bs[k]/counts[k]});\n    function box(items){\n      let n=0,r0=255,g0=255,b0=255,r1=0,g1=0,b1=0;\n      for(const p of items){n+=p.n;r0=Math.min(r0,p.r);r1=Math.max(r1,p.r);g0=Math.min(g0,p.g);g1=Math.max(g1,p.g);b0=Math.min(b0,p.b);b1=Math.max(b1,p.b);}\n      const ranges=[r1-r0,g1-g0,b1-b0],max=Math.max(...ranges);\n      return {items,n,axis:['r','g','b'][ranges.indexOf(max)],score:items.length>1?n*max*max:0};\n    }\n    const boxes=[box(bins)];\n    while(boxes.length<256){\n      let best=-1,score=0;\n      for(let i=0;i<boxes.length;i++)if(boxes[i].score>score){best=i;score=boxes[i].score;}\n      if(best<0)break;\n      const {items,n,axis}=boxes[best];\n      items.sort((a,b)=>a[axis]-b[axis]||a.k-b.k);\n      let split=0,sum=0;\n      while(split<items.length-1&&sum<n/2)sum+=items[split++].n;\n      split=Math.max(1,Math.min(items.length-1,split));\n      boxes[best]=box(items.slice(0,split));boxes.push(box(items.slice(split)));\n    }\n    for(let i=0;i<boxes.length;i++){\n      let r=0,g=0,b=0;\n      for(const p of boxes[i].items){r+=p.r*p.n;g+=p.g*p.n;b+=p.b*p.n;}\n      const n=boxes[i].n;\n      palette[i*3]=Math.round(r/n);palette[i*3+1]=Math.round(g/n);palette[i*3+2]=Math.round(b/n);\n    }\n    // Map occupied histogram bins to their nearest adaptive color once.\n    const map=new Uint8Array(32768);\n    for(const p of bins){\n      let best=0,dist=Infinity;\n      for(let i=0;i<boxes.length;i++){\n        const dr=p.r-palette[i*3],dg=p.g-palette[i*3+1],db=p.b-palette[i*3+2];\n        const d=2*dr*dr+4*dg*dg+db*db;\n        if(d<dist){dist=d;best=i;}\n      }\n      map[p.k]=best;\n    }\n    for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[keyOf(rgba[i],rgba[i+1],rgba[i+2])];\n    return {palette,indices};\n  }\n\nreturn gifQuantize;")();
+function weightedError(rgba,q){
+  let e=0;for(let j=0;j<q.indices.length;j++){const k=q.indices[j]*3,i=j*4;
+    e+=2*(rgba[i]-q.palette[k])**2+4*(rgba[i+1]-q.palette[k+1])**2+(rgba[i+2]-q.palette[k+2])**2;
+  }return e;
+}
+const prior=previousQuantize(fineGradient),refined=a.gifQuantize(fineGradient);
+check(weightedError(fineGradient,refined)<=weightedError(fineGradient,prior),'refinement does not regress weighted color error');
+const allColors=new Uint8Array(64*64*64*4);
+for(let i=0;i<allColors.length/4;i++){allColors[i*4]=(i>>12)*4;allColors[i*4+1]=((i>>6)&63)*4;allColors[i*4+2]=(i&63)*4;allColors[i*4+3]=255;}
+const dense=a.gifQuantize(allColors);
+check(dense.indices.length===allColors.length/4&&dense.palette.length===768,'dense fine histogram falls back safely');
+check(weightedError(allColors,dense)<=weightedError(allColors,previousQuantize(allColors)),'dense fallback retains or improves weighted color error');
 const full=a.gifPlan(480,494,3.2);
 check(full.width===480&&full.height===494,'small source dimensions preserved');
 const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,1),exact.palette);
