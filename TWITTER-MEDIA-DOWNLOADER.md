@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.0
+# Twitter Media Downloader 1.2.1
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -46,3 +46,7 @@ Removed GIF conversion, canvas frame sampling, the local encoder, and the format
 ## 1.2.0: explicit GIF button
 
 Normal and all-media download always use source MP4 for animated media. A separate GIF button beside current download invokes the previous bounded local GIF encoder only on click. Positive GIF CDN hints or an unclassified video show the button; exact animated media or a verified direct GIF CDN URL is required to convert. Known ordinary videos and photos hide the button. The original encoder limits remain (12 fps target, 480px, 160 frames, 30s, 24 MiB input, 32 MiB output); conversion is lossy and GIF has no XMP. Click the button again during conversion to cancel; failures do not silently download MP4. No extra background requests, permissions, or dependencies. Browser UI and actual GIF encoding require live acceptance.
+
+## 1.2.1: GIF button order
+
+GIF appears to the left of the regular download control in thumbnail and viewer. Download behavior and conversion limits remain unchanged.
