@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,gifPlan,gifDelay,gifPalette,gifIndices,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,gifPlan,gifDelay,gifQuantize,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.1")&&source.includes("const VERSION='1.2.1'"),'version consistent');
+check(source.includes("// @version      1.2.2")&&source.includes("const VERSION='1.2.2'"),'version consistent');
 // Independent 9-bit decoder with GIF dictionary semantics. Confirm pixels
 // survive LZW compression, including repeated dictionary clear codes.
 function decode9(bytes){
@@ -95,15 +95,33 @@ check(decoded.length===noisy.length&&decoded.every((v,i)=>v===noisy[i]),'GIF LZW
 const solid=new Uint8Array(10000).fill(42),compressed=a.gifLZW(solid);
 check(compressed.length<solid.length&&decode9(compressed).every(v=>v===42),'GIF LZW repeated colors');
 const plan=a.gifPlan(1920,1080,12);
-check(plan.width<=480&&plan.height<=480&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
+check(plan.width<=720&&plan.height<=720&&plan.width*plan.height*plan.count<=22000000,'bounded dimensions and frames');
 check(Array.from({length:plan.count},(_,i)=>a.gifDelay(plan,i)).reduce((x,y)=>x+y,0)===1200,'exact total GIF timing');
 let longRejected=false;try{a.gifPlan(200,200,31);}catch(_){longRejected=true;}
 check(longRejected,'long input rejected rather than truncated');
-check(a.gifIndices(Uint8Array.from([255,255,255,255,0,0,0,255])).join(',')==='255,0','palette mapping');
-const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,255));
-check(String.fromCharCode(...header[0].slice(0,6))==='GIF89a'&&header[1].length===768,'GIF89a header');
-check(header[2][16]===0&&header[2][17]===0,'infinite loop');
-check(frame[0][0]===0x21&&frame[0][8]===0x2c&&frame[0][18]===8&&frame[1][frame[1].length-1]===0,'frame structure');
+const exact=a.gifQuantize(Uint8Array.from([173,119,91,255,174,120,92,255,173,119,91,255]));
+check(exact.indices.join(',')==='0,1,0'&&exact.palette.slice(0,6).join(',')==='173,119,91,174,120,92','exact colors preserved when <=256');
+const gradient=new Uint8Array(48*48*4);
+for(let i=0;i<48*48;i++){gradient[i*4]=100+i%48;gradient[i*4+1]=70+Math.floor(i/48);gradient[i*4+2]=40+(i%48+Math.floor(i/48))%48;gradient[i*4+3]=255;}
+const adaptive=a.gifQuantize(gradient);
+let adaptiveError=0,fixedError=0;
+for(let i=0;i<adaptive.indices.length;i++)for(let c=0;c<3;c++){
+  const v=gradient[i*4+c],step=c===2?3:7;
+  adaptiveError+=(v-adaptive.palette[adaptive.indices[i]*3+c])**2;
+  fixedError+=(v-Math.round(Math.round(v*step/255)*255/step))**2;
+}
+check(adaptiveError<fixedError/4,'adaptive palette reduces synthetic gradient squared error by at least 75%');
+check(adaptive.palette.length===768&&adaptive.indices.length===48*48,'palette and indices bounded');
+const again=a.gifQuantize(gradient);
+check(again.palette.every((v,i)=>v===adaptive.palette[i])&&again.indices.every((v,i)=>v===adaptive.indices[i]),'deterministic palette');
+const full=a.gifPlan(480,494,3.2);
+check(full.width===480&&full.height===494,'small source dimensions preserved');
+const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,1),exact.palette);
+check(String.fromCharCode(...header[0].slice(0,6))==='GIF89a'&&!(header[0][10]&128),'GIF89a without global palette');
+check(header[1][16]===0&&header[1][17]===0,'infinite loop');
+check(frame[0][0]===0x21&&frame[0][8]===0x2c&&frame[0][17]===0x87&&frame[1].length===768&&frame[2][0]===8&&frame[3][frame[3].length-1]===0,'frame includes local color table');
+let blocks=[];for(let p=0;frame[3][p];){const n=frame[3][p++];blocks.push(...frame[3].slice(p,p+n));p+=n;}
+check(decode9(blocks).join(',')==='0,1','local palette frame indices round-trip');
 const gs={type:'video',verified:true,url:'https://video.twimg.com/tweet_video/abc.mp4',key:'abc',poster:'tweet_video_thumb/abc'};
 check(a.gifButtonFor(gs)&&a.gifSource(gs),'GIF source shows explicit button');
 check(a.gifButtonFor({type:'video',verified:true,poster:'tweet_video_thumb/abc'}),'GIF poster shows explicit button');
