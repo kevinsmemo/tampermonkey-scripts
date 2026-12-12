@@ -1,10 +1,10 @@
-# Twitter Media Downloader 1.1.2
+# Twitter Media Downloader 1.2.0
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
-- Thumbnail: one download button at the upper right, only if a safe native positioned media wrapper exists.
+- Thumbnail: regular download plus a separate GIF button for GIF or unclassified video tiles, only if a safe native positioned media wrapper exists. Known ordinary videos and photos hide GIF.
 - Tweet action row: download all media belonging to the exact tweet.
-- Photo/video viewer: current and all controls when the active media and a safe host can be identified.
+- Photo/video viewer: current, optional GIF, and all controls when the active media and a safe host can be identified.
 - Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; animated GIFs are saved as the available MP4 without re-encoding.
 - Resolves exact tweet ID via X's own public syndication endpoint only on a user click. No third-party downloader, cookies, auth headers, fetch/XHR hooks, auto scrolling or account-wide bulk downloads. Protected/withheld/deleted posts and HLS-only media may not resolve. Direct verified CDN URLs from visible media are a fallback; partial all-downloads are reported explicitly.
 - Filename: YYYYMMDD_X_username_tweetID_ordinal.ext; Taiwan date. Unknown ordinal gets a stable media hash, unknown date is labelled unknown-date.
@@ -42,3 +42,7 @@ Update URLs and version identifiers only; download logic unchanged. Stable chann
 ## 1.1.2: source MP4 only
 
 Removed GIF conversion, canvas frame sampling, the local encoder, and the format menu. Old `gifMode` settings are ignored; other preferences are preserved. X animated GIFs use the existing highest available progressive MP4 path, with optional non-reencoding XMP. Original GIF image files are unchanged. No change to permissions or stable update URLs. Actual browser acceptance remains separate.
+
+## 1.2.0: explicit GIF button
+
+Normal and all-media download always use source MP4 for animated media. A separate GIF button beside current download invokes the previous bounded local GIF encoder only on click. Positive GIF CDN hints or an unclassified video show the button; exact animated media or a verified direct GIF CDN URL is required to convert. Known ordinary videos and photos hide the button. The original encoder limits remain (12 fps target, 480px, 160 frames, 30s, 24 MiB input, 32 MiB output); conversion is lossy and GIF has no XMP. Click the button again during conversion to cancel; failures do not silently download MP4. No extra background requests, permissions, or dependencies. Browser UI and actual GIF encoding require live acceptance.
