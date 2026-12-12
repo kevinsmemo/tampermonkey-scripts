@@ -13,8 +13,8 @@
     {
       "script": "twitter-media-downloader",
       "previousVersion": "1.1.1",
-      "version": "1.2.4",
-      "sourceCommit": "3bcc680dd5016e03456f6f040082765363b5ef75",
+      "version": "1.2.5",
+      "sourceCommit": "416389de4c131cd0bc1c965d06458e56fa976a56",
       "path": "scripts/twitter-media-downloader.user.js",
       "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/twitter-media-downloader.user.js"
     },
