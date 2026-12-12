@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.3
+# Twitter Media Downloader 1.2.4
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -58,3 +58,7 @@ Replaces RGB332 with weighted median-cut adaptive local color tables, preserving
 ## 1.2.3: source cadence and GIF compression
 
 Reads the bounded video-track MP4 mdhd/stts timing table to estimate source cadence; matching constant-rate streams use their sample count, with midpoint seeks. Variable-rate streams use average cadence, and unsupported or fragmented MP4s fall back to 12 fps. Maximum target 30 fps, 240 frames, 720px and 22 million sampled pixels; 24/32 MiB input/output limits remain. Long or high-resolution animations may trade resolution or frame rate for the budget. GIF centisecond timing and browser seeking cannot guarantee exact presentation timestamps. Standard variable-width 9–12 bit LZW retains the same quantized pixel indices and improves compression for structured images; size is content-dependent. Adaptive palette, MP4 download, UI order, cancellation and permissions unchanged.
+
+## 1.2.4: presentation-timeline GIF delays
+
+For bounded, non-fragmented MP4 video tracks, expands stts decode times, applies unsigned/signed ctts composition offsets, sorts by presentation time and supports a single normal-speed nonempty elst edit (v0/v1). GIF frame delays follow actual presentation intervals when browser duration agrees and the 30 fps average, 240 frame and minimum 2-centisecond constraints are satisfied. Each frame is sampled at its display interval midpoint; cumulative rounding preserves total duration to GIF's centisecond precision. Complex edits, fragmented streams, malformed timing tables and over-budget cadence fall back to the existing bounded uniform sampling. This is timing-aware seeking, not guaranteed frame-exact decoding on every browser. Palette, LZW, download buttons and limits unchanged. No dependencies or permissions added.
