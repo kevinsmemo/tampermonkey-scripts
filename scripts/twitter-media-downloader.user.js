@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.4
+// @version      1.2.5
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.4', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.5', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -264,7 +264,8 @@
   }
   // Local GIF89a encoder. Adaptive per-frame palettes and bounded LZW.
   // Keep histogram precision and total sampled pixels bounded for browser use.
-  const GIF_OUTPUT_LIMIT=32*1024*1024,GIF_INPUT_LIMIT=24*1024*1024;
+  const GIF_OUTPUT_LIMIT=96*1024*1024,GIF_INPUT_LIMIT=64*1024*1024;
+  const GIF_MAX_SIDE=4096,GIF_MAX_FRAME_PIXELS=4194304,GIF_MAX_TOTAL_PIXELS=160000000;
   let gifJob=null;
   // Read only bounded ISO BMFF box headers and the video track's sample timing.
   // stts + ctts reconstruct presentation order; common elst maps media time to movie time.
@@ -368,7 +369,7 @@
     return null;
   }
   function gifPlan(width,height,duration,timing=null){
-    if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1||
+    if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||
        !Number.isFinite(duration)||duration<=0||duration>30)throw Error('gif-duration-or-size');
     const fps=timing&&Number.isFinite(timing.fps)&&timing.fps>=0.1&&timing.fps<=240?timing.fps:12;
     // Keep the frame/pixel budget; favor native cadence for short animations.
@@ -388,8 +389,11 @@
         frames=candidate;count=frames.length;
       }
     }
-    const scale=Math.min(1,720/Math.max(width,height),Math.sqrt(22000000/(width*height*count)));
-    return {width:Math.max(1,Math.floor(width*scale)),height:Math.max(1,Math.floor(height*scale)),count,duration,frames};
+    // Never silently resize a GIF in quality-first mode. Reject before allocating
+    // the canvas if source dimensions or total work exceed safe local limits.
+    if(width>GIF_MAX_SIDE||height>GIF_MAX_SIDE||width*height>GIF_MAX_FRAME_PIXELS||
+       width*height*count>GIF_MAX_TOTAL_PIXELS)throw Error('gif-resolution-limit');
+    return {width,height,count,duration,frames};
   }
   function gifTarget(plan,i){
     const frame=plan.frames?.[i];
@@ -450,18 +454,42 @@
       const n=boxes[i].n;
       palette[i*3]=Math.round(r/n);palette[i*3+1]=Math.round(g/n);palette[i*3+2]=Math.round(b/n);
     }
-    // Map occupied histogram bins to their nearest adaptive color once.
-    const map=new Uint8Array(32768);
-    for(const p of bins){
-      let best=0,dist=Infinity;
-      for(let i=0;i<boxes.length;i++){
-        const dr=p.r-palette[i*3],dg=p.g-palette[i*3+1],db=p.b-palette[i*3+2];
-        const d=2*dr*dr+4*dg*dg+db*db;
-        if(d<dist){dist=d;best=i;}
-      }
-      map[p.k]=best;
+    // Refine the initial palette against a finer 6-bit histogram when its
+    // occupied-bin count is bounded. Dense frames retain the 5-bit histogram.
+    // Each Lloyd iteration minimizes weighted squared RGB error for these bins.
+    const fineKey=(r,g,b)=>((r>>2)<<12)|((g>>2)<<6)|(b>>2);
+    const fc=new Uint32Array(262144),fr=new Uint32Array(262144),fg=new Uint32Array(262144),fb=new Uint32Array(262144),used=[];
+    let fine=true;
+    for(let i=0;i<rgba.length;i+=4){
+      const r=rgba[i],g=rgba[i+1],b=rgba[i+2],k=fineKey(r,g,b);
+      if(fc[k]===0){used.push(k);if(used.length>32768){fine=false;break;}}
+      fc[k]++;fr[k]+=r;fg[k]+=g;fb[k]+=b;
     }
-    for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[keyOf(rgba[i],rgba[i+1],rgba[i+2])];
+    const points=fine?used.map(k=>({k,n:fc[k],r:fr[k]/fc[k],g:fg[k]/fc[k],b:fb[k]/fc[k]})):bins;
+    const map=new Uint8Array(fine?262144:32768),colors=boxes.length;
+    function assign(){
+      for(const p of points){
+        let best=0,dist=Infinity;
+        for(let i=0;i<colors;i++){
+          const dr=p.r-palette[i*3],dg=p.g-palette[i*3+1],db=p.b-palette[i*3+2];
+          const delta=2*dr*dr+4*dg*dg+db*db;
+          if(delta<dist){dist=delta;best=i;}
+        }
+        map[p.k]=best;
+      }
+    }
+    assign();
+    const sums=new Float64Array(colors*4);
+    for(const p of points){
+      const j=map[p.k]*4;sums[j]+=p.n;sums[j+1]+=p.r*p.n;sums[j+2]+=p.g*p.n;sums[j+3]+=p.b*p.n;
+    }
+    for(let i=0;i<colors;i++){
+      const j=i*4,n=sums[j];
+      if(n){palette[i*3]=Math.round(sums[j+1]/n);palette[i*3+1]=Math.round(sums[j+2]/n);palette[i*3+2]=Math.round(sums[j+3]/n);}
+    }
+    assign();
+    const key=fine?fineKey:keyOf;
+    for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[key(rgba[i],rgba[i+1],rgba[i+2])];
     return {palette,indices};
   }
   // GIF LZW uses 9–12-bit codes, growing after the decoder catches up.
@@ -516,7 +544,7 @@
     });
   }
   async function convertGif(raw,signal,isConnected=()=>true){
-    const deadline=Date.now()+90000;
+    const deadline=Date.now()+180000;
     const url=URL.createObjectURL(new Blob([raw],{type:'video/mp4'}));
     const video=document.createElement('video'),canvas=document.createElement('canvas');
     video.muted=true;video.playsInline=true;video.preload='auto';
@@ -702,7 +730,7 @@
       const file=gifFile(record,snap);
       if(!file){notify('無法確認動態 GIF；請使用一般下載鍵');return;}
       if(!record?.files.length)record=domRecord(id,card,[snap]);
-      const raw=await request(file.url,'video.twimg.com','arraybuffer',GIF_INPUT_LIMIT,25000,signal);
+      const raw=await request(file.url,'video.twimg.com','arraybuffer',GIF_INPUT_LIMIT,60000,signal);
       if(signal.aborted||!valid())throw Error('gif-cancelled');
       const blob=await convertGif(raw,signal,()=>button.isConnected);
       if(signal.aborted||!valid())throw Error('gif-cancelled');
@@ -711,7 +739,7 @@
     }catch(e){
       const status=signal.aborted?'gif-cancelled':/^(?:gif-[a-z-]+|size-limit|timeout)$/.test(e?.message||'')?e.message:'conversion-failed';
       log('gif',status);
-      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
+      notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-resolution-limit'?'GIF 原始解析度超出安全轉檔預算；未降低畫質，請使用 MP4 下載鍵':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
     }finally{
       gifJob=null;button.textContent='GIF';button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
     }
