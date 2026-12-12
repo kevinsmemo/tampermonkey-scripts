@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,gifEncodeFrame,gifWorkerSource,createGifWorker,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.6")&&source.includes("const VERSION='1.2.6'"),'version consistent');
+check(source.includes("// @version      1.2.7")&&source.includes("const VERSION='1.2.7'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
@@ -285,6 +285,74 @@ const ordinary=ui.makeGroup(id,['current'],()=>[{type:'video',verified:true,url:
 check(ordinary.children[0].hidden&&ordinary.children[1].title==='下載當前媒體','ordinary video still hides GIF');
 const all=ui.makeGroup(id,['all'],()=>[gs],null,()=>true,false);
 check(all.children.length===1&&all.children[0].title==='下載此貼文全部媒體','all-only action unchanged');
+// Worker code is self-contained and byte-identical to the synchronous encoder.
+function fakeSignal(){
+  const listeners=new Set();
+  return {aborted:false,addEventListener(type,fn){listeners.add(fn);},removeEventListener(type,fn){listeners.delete(fn);},
+    abort(){this.aborted=true;for(const fn of [...listeners])fn();},get listenerCount(){return listeners.size;}};
+}
+async function testWorker(){
+  const workerSource=a.gifWorkerSource();
+  const frames=[fineGradient, fineGradient.map((v,i)=>i%4===0?Math.min(255,v+1):v)];
+  const flat=parts=>Array.from(join(...parts));
+  let previous=null;const expected=[];
+  for(const rgba of frames){const r=a.gifEncodeFrame(rgba,96,96,8,previous);previous=r.previous;expected.push(flat(r.parts));}
+  let sent,transferList;const self={postMessage(data,transfer){sent=data;transferList=transfer;}};
+  new Function('self',workerSource)(self);
+  for(let i=0;i<frames.length;i++){
+    self.onmessage({data:{buffer:frames[i].slice().buffer,w:96,h:96,delay:8}});
+    check(flat(sent.parts).join(',')===expected[i].join(','),'worker encoder byte parity frame '+i);
+    check(transferList.length===3&&!transferList.includes(sent.parts[1].buffer),'palette stays available for temporal reuse');
+  }
+  const revoked=[];let constructed=0,terminated=0,lastWorker=null;
+  class TextBlob{constructor(parts){this.source=parts.join('');}}
+  const mockURL={createObjectURL(blob){return blob.source;},revokeObjectURL(url){revoked.push(url);}};
+  class FakeWorker{
+    constructor(source){constructed++;lastWorker=this;this.self={postMessage:(data)=>this.onmessage?.({data})};new Function('self',source)(this.self);}
+    postMessage(data,transfer){this.transfer=transfer;this.self.onmessage({data});}
+    terminate(){terminated++;}
+  }
+  const factory=(WorkerClass)=>new Function('GM_getValue','Worker','URL','Blob',instrument)(()=>({}),WorkerClass,mockURL,TextBlob).createGifWorker;
+  const signal=fakeSignal(),encoder=factory(FakeWorker)(signal,Date.now()+10000);
+  const data=frames[0].slice();
+  check(flat(await encoder.encode(data,96,96,8)).join(',')===expected[0].join(','),'worker client receives identical bytes');
+  check(lastWorker.transfer[0]===data.buffer,'RGBA buffer passed as transferable');
+  encoder.close();encoder.close();
+  check(terminated===1&&revoked.length===1&&signal.listenerCount===0,'worker cleanup is idempotent');
+  class Blocked{constructor(){throw Error('CSP');}}
+  check(factory(Blocked)(fakeSignal(),Date.now()+10000)===null&&revoked.length===2,'constructor failure releases URL and selects fallback');
+  class Pending extends FakeWorker{postMessage(){}}
+  const sig=fakeSignal(),waiting=factory(Pending)(sig,Date.now()+10000);
+  const promise=waiting.encode(frames[0].slice(),96,96,8);
+  sig.abort();let cancelled=false;try{await promise;}catch(e){cancelled=e.message==='gif-cancelled';}
+  check(cancelled&&sig.listenerCount===0&&terminated===2,'abort terminates pending worker and rejects');
+  const failSig=fakeSignal(),failing=factory(Pending)(failSig,Date.now()+10000);
+  const failure=failing.encode(frames[0].slice(),96,96,8);
+  lastWorker.onerror({preventDefault(){}});let failed=false;try{await failure;}catch(e){failed=e.message==='gif-worker';}
+  check(failed&&failSig.listenerCount===0&&terminated===3,'async worker error releases resources');
+  check(source.includes("if(i!==0||signal.aborted||e.message!=='gif-worker')throw e;")&&source.includes("encoder?.close();video.pause()"),'only startup failure falls back; worker always cleaned');
+  // Run a real isolated thread in Node CI as well as the deterministic fake.
+  if(typeof process!=='undefined'&&process.versions?.node){
+    const {Worker:NodeWorker}=require('node:worker_threads');
+    class NodeAdapter{
+      constructor(source){
+        const bootstrap="const {parentPort}=require('node:worker_threads');const self={postMessage:(...args)=>parentPort.postMessage(...args)};parentPort.on('message',data=>self.onmessage({data}));\n";
+        this.worker=new NodeWorker(bootstrap+source,{eval:true});
+        this.worker.on('message',data=>this.onmessage?.({data}));this.worker.on('error',error=>this.onerror?.(error));
+      }
+      postMessage(data,transfer){this.worker.postMessage(data,transfer);}
+      terminate(){this.worker.terminate();}
+    }
+    const real=factory(NodeAdapter)(fakeSignal(),Date.now()+30000);
+    try{
+      for(let i=0;i<frames.length;i++){
+        const buffer=frames[i].slice(),promise=real.encode(buffer,96,96,8);
+        check(buffer.byteLength===0,'real thread transfers RGBA ownership '+i);
+        check(flat(await promise).join(',')===expected[i].join(','),'real thread byte parity '+i);
+      }
+    }finally{real.close();}
+  }
+}
 async function testDownload(){
   const downloads=[];
   const direct=new Function('GM_getValue','GM_download',instrument)(()=>({metadata:false,gifMode:'both'}),opts=>{downloads.push(opts);opts.onload();});
@@ -297,6 +365,7 @@ async function testDownload(){
   check(downloads.length===3&&downloads[2].url===v2&&downloads[2].name.endsWith('.mp4'),'ordinary video download unaffected');
   const fallback=new Function('GM_getValue','GM_download','GM_xmlhttpRequest',instrument)(()=>({metadata:true}),opts=>{downloads.push(opts);opts.onload();},opts=>opts.onerror());
   check(await fallback.save(animated,animated.files[0])===false&&downloads.length===4&&downloads[3].url===v2,'metadata request failure falls back to source MP4');
+  await testWorker();
   console.log(n+' regression checks passed');
 }
 testDownload().catch(error=>{console.error(error);process.exitCode=1;});
