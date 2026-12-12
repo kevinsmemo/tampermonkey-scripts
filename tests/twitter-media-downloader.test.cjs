@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,makeGroup};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.5")&&source.includes("const VERSION='1.2.5'"),'version consistent');
+check(source.includes("// @version      1.2.6")&&source.includes("const VERSION='1.2.6'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
@@ -222,6 +222,31 @@ for(let i=0;i<allColors.length/4;i++){allColors[i*4]=(i>>12)*4;allColors[i*4+1]=
 const dense=a.gifQuantize(allColors);
 check(dense.indices.length===allColors.length/4&&dense.palette.length===768,'dense fine histogram falls back safely');
 check(weightedError(allColors,dense)<=weightedError(allColors,previousQuantize(allColors)),'dense fallback retains or improves weighted color error');
+// Exact RGB mapping and temporal selection regression fixtures.
+const baseline125=new Function("  function gifQuantize(rgba){\n    if(!rgba.length||rgba.length%4)throw Error('gif-empty');\n    const n=rgba.length/4,indices=new Uint8Array(n),palette=new Uint8Array(768);\n    // Exact palette when the frame already has at most 256 distinct colors.\n    const exact=new Map();let overflow=false;\n    for(let i=0,j=0;i<rgba.length;i+=4,j++){\n      const key=(rgba[i]<<16)|(rgba[i+1]<<8)|rgba[i+2];\n      let index=exact.get(key);\n      if(index===undefined){\n        index=exact.size;if(index===256){overflow=true;break;}\n        exact.set(key,index);palette.set(rgba.subarray(i,i+3),index*3);\n      }\n      indices[j]=index;\n    }\n    if(!overflow)return {palette,indices};\n    // Weighted median cut over 5-bit RGB bins; palette entries are means\n    // of original 8-bit values, not the coarse histogram coordinates.\n    const counts=new Uint32Array(32768),rs=new Uint32Array(32768),gs=new Uint32Array(32768),bs=new Uint32Array(32768);\n    const keyOf=(r,g,b)=>((r>>3)<<10)|((g>>3)<<5)|(b>>3);\n    for(let i=0;i<rgba.length;i+=4){\n      const r=rgba[i],g=rgba[i+1],b=rgba[i+2],k=keyOf(r,g,b);\n      counts[k]++;rs[k]+=r;gs[k]+=g;bs[k]+=b;\n    }\n    const bins=[];\n    for(let k=0;k<counts.length;k++)if(counts[k])bins.push({k,n:counts[k],r:rs[k]/counts[k],g:gs[k]/counts[k],b:bs[k]/counts[k]});\n    function box(items){\n      let n=0,r0=255,g0=255,b0=255,r1=0,g1=0,b1=0;\n      for(const p of items){n+=p.n;r0=Math.min(r0,p.r);r1=Math.max(r1,p.r);g0=Math.min(g0,p.g);g1=Math.max(g1,p.g);b0=Math.min(b0,p.b);b1=Math.max(b1,p.b);}\n      const ranges=[r1-r0,g1-g0,b1-b0],max=Math.max(...ranges);\n      return {items,n,axis:['r','g','b'][ranges.indexOf(max)],score:items.length>1?n*max*max:0};\n    }\n    const boxes=[box(bins)];\n    while(boxes.length<256){\n      let best=-1,score=0;\n      for(let i=0;i<boxes.length;i++)if(boxes[i].score>score){best=i;score=boxes[i].score;}\n      if(best<0)break;\n      const {items,n,axis}=boxes[best];\n      items.sort((a,b)=>a[axis]-b[axis]||a.k-b.k);\n      let split=0,sum=0;\n      while(split<items.length-1&&sum<n/2)sum+=items[split++].n;\n      split=Math.max(1,Math.min(items.length-1,split));\n      boxes[best]=box(items.slice(0,split));boxes.push(box(items.slice(split)));\n    }\n    for(let i=0;i<boxes.length;i++){\n      let r=0,g=0,b=0;\n      for(const p of boxes[i].items){r+=p.r*p.n;g+=p.g*p.n;b+=p.b*p.n;}\n      const n=boxes[i].n;\n      palette[i*3]=Math.round(r/n);palette[i*3+1]=Math.round(g/n);palette[i*3+2]=Math.round(b/n);\n    }\n    // Refine the initial palette against a finer 6-bit histogram when its\n    // occupied-bin count is bounded. Dense frames retain the 5-bit histogram.\n    // Each Lloyd iteration minimizes weighted squared RGB error for these bins.\n    const fineKey=(r,g,b)=>((r>>2)<<12)|((g>>2)<<6)|(b>>2);\n    const fc=new Uint32Array(262144),fr=new Uint32Array(262144),fg=new Uint32Array(262144),fb=new Uint32Array(262144),used=[];\n    let fine=true;\n    for(let i=0;i<rgba.length;i+=4){\n      const r=rgba[i],g=rgba[i+1],b=rgba[i+2],k=fineKey(r,g,b);\n      if(fc[k]===0){used.push(k);if(used.length>32768){fine=false;break;}}\n      fc[k]++;fr[k]+=r;fg[k]+=g;fb[k]+=b;\n    }\n    const points=fine?used.map(k=>({k,n:fc[k],r:fr[k]/fc[k],g:fg[k]/fc[k],b:fb[k]/fc[k]})):bins;\n    const map=new Uint8Array(fine?262144:32768),colors=boxes.length;\n    function assign(){\n      for(const p of points){\n        let best=0,dist=Infinity;\n        for(let i=0;i<colors;i++){\n          const dr=p.r-palette[i*3],dg=p.g-palette[i*3+1],db=p.b-palette[i*3+2];\n          const delta=2*dr*dr+4*dg*dg+db*db;\n          if(delta<dist){dist=delta;best=i;}\n        }\n        map[p.k]=best;\n      }\n    }\n    assign();\n    const sums=new Float64Array(colors*4);\n    for(const p of points){\n      const j=map[p.k]*4;sums[j]+=p.n;sums[j+1]+=p.r*p.n;sums[j+2]+=p.g*p.n;sums[j+3]+=p.b*p.n;\n    }\n    for(let i=0;i<colors;i++){\n      const j=i*4,n=sums[j];\n      if(n){palette[i*3]=Math.round(sums[j+1]/n);palette[i*3+1]=Math.round(sums[j+2]/n);palette[i*3+2]=Math.round(sums[j+3]/n);}\n    }\n    assign();\n    const key=fine?fineKey:keyOf;\n    for(let i=0,j=0;i<rgba.length;i+=4,j++)indices[j]=map[key(rgba[i],rgba[i+1],rgba[i+2])];\n    return {palette,indices};\n  }\n\nreturn gifQuantize;")();
+const detailed=new Uint8Array(128*128*4);
+for(let y=0;y<128;y++)for(let x=0;x<128;x++){
+  const i=(y*128+x)*4;detailed[i]=Math.round(30+x*1.6);detailed[i+1]=Math.round(30+y*1.6);detailed[i+2]=(x*3+y*5)%128;detailed[i+3]=255;
+}
+const q125=baseline125(detailed),q126=a.gifQuantize(detailed);
+check(weightedError(detailed,q126)<weightedError(detailed,q125),'exact RGB nearest mapping improves over 1.2.5 on detailed fixture');
+check(weightedError(allColors,a.gifQuantize(allColors))===weightedError(allColors,baseline125(allColors)),'dense fallback unchanged');
+const rgbRow=Uint8Array.of(100,100,100,255,100,100,100,255);
+function qColor(value){const palette=new Uint8Array(768);palette.set([value,value,value]);return {palette,indices:Uint8Array.of(0,0),colors:1};}
+const previous={...qColor(99),rgba:rgbRow};
+const fresh=qColor(101),reuse=qColor(99);
+check(a.gifTemporalChoice(rgbRow,fresh,previous,reuse)===reuse,'equal color error with lower flicker reuses previous palette');
+const sharper=qColor(100);
+check(a.gifTemporalChoice(rgbRow,sharper,previous,reuse)===sharper,'never sacrifice measured RGB accuracy for continuity');
+check(a.gifTemporalChoice(rgbRow,reuse,previous,fresh)===reuse,'reject worse flicker');
+const scene=Uint8Array.of(200,200,200,255,200,200,200,255);
+check(a.gifTemporalChoice(scene,fresh,previous,reuse)===fresh,'scene change does not reuse palette');
+const exactTemporal=a.gifQuantize(rgbRow,previous);
+check(weightedError(rgbRow,exactTemporal)===0&&exactTemporal.colors===1,'exact color path takes precedence');
+const shifted=detailed.slice();for(let i=0;i<shifted.length;i+=4)shifted[i]=Math.min(255,shifted[i]+1);
+const independent=a.gifQuantize(shifted),stable=a.gifQuantize(shifted,{...q126,rgba:detailed});
+check(weightedError(shifted,stable)<=weightedError(shifted,independent),'sequence does not increase current frame color error');
+check(stable.indices.length===shifted.length/4,'temporal sequence output dimensions unchanged');
 const full=a.gifPlan(480,494,3.2);
 check(full.width===480&&full.height===494,'small source dimensions preserved');
 const header=a.gifHeader(2,1),frame=a.gifFrame(2,1,8,Uint8Array.of(0,1),exact.palette);
