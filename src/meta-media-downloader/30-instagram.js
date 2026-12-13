@@ -2,8 +2,8 @@
   // Implements the download workflow independently; no imported IG Helper
   // or Instagram Download Button implementation, resources or runtime libraries.
   function initInstagram() {
-    const CLASS='meta-media-ig-tools',bound=new WeakMap(),groupActions=new WeakMap();
-    const videoFallbacks=new Map(),mediaToolbars=new Map(),storyBatches=new Set();
+    const CLASS='meta-media-ig-tools',bound=new WeakMap();
+    const videoFallbacks=new Map(),mediaToolbars=new Map();
     let fallbackLayoutPending=false;
     const gridEntries=new Map();let gridLayer=null,gridFrame=null,gridScrolling=false;
     const css=document.createElement('style');
@@ -560,93 +560,6 @@
       return d;
     }
 
-    // Resolve one explicit story group only. Do not combine neighbouring
-    // reels, expired stories or other highlight collections.
-    function storyNumericId(value){
-      const id=typeof value==='string'?value:typeof value==='number'&&Number.isSafeInteger(value)?String(value):'';
-      return /^\d{1,30}$/.test(id)?id:null;
-    }
-    function storyItemId(item){
-      const raw=item?.pk||item?.id;
-      return typeof raw==='number'?storyNumericId(raw):storyNumericId(String(raw||'').split('_')[0]);
-    }
-    function storyGroupData(group,identity){
-      if(!group||typeof group!=='object')return null;
-      const raw=group.items||group.edges;
-      if(!Array.isArray(raw)||!raw.length)return null;
-      const items=raw.map(x=>x?.node||x);
-      const owner=group.user?.username||group.owner?.username||null;
-      const userId=storyNumericId(group.user?.pk||group.user?.id||group.owner?.id);
-      const key=String(group.id||group.reel_id||group.pk||'');
-      const isHighlight=key.startsWith('highlight:')||group.reel_type==='highlight_reel'||group.reel_type==='highlight'||group.is_highlight===true;
-      if(identity.highlight){
-        if(!identity.groupId||!(key==='highlight:'+identity.groupId||(isHighlight&&key===identity.groupId)))return null;
-      }else{
-        if(isHighlight||!owner||owner.toLowerCase()!==identity.owner.toLowerCase())return null;
-        if(identity.id&&!items.some(item=>storyItemId(item)===identity.id))return null;
-        if(key&&userId&&key!==userId)return null;
-      }
-      // Reject conflicting item ownership; never trust just the containing key.
-      if(items.some(item=>{
-        const name=item?.user?.username||item?.owner?.username;
-        const uid=storyNumericId(item?.user?.pk||item?.user?.id||item?.owner?.id);
-        return (name&&owner&&name.toLowerCase()!==owner.toLowerCase())||(uid&&userId&&uid!==userId);
-      }))return null;
-      const files=[],seen=new Set();let missing=0;
-      for(const [i,item] of items.slice(0,200).entries()){
-        const id=storyItemId(item);
-        if(!id||seen.has(id)){missing++;continue;}seen.add(id);
-        const p=igParse(item);
-        if(p.files.length!==1||p.missing){missing++;continue;}
-        const account=owner||p.owner||(!identity.highlight?identity.owner:null);
-        files.push({...p.files[0],position:i+1,storyMeta:{
-          account,published:postDate(p.taken),caption:p.caption||null,code:id,
-          source:identity.highlight?'https://www.instagram.com/stories/highlights/'+identity.groupId+'/':
-            'https://www.instagram.com/stories/'+encodeURIComponent(identity.owner)+'/'+id+'/'
-        }});
-      }
-      const declared=Number(group.media_count||group.story_count||group.count||0);
-      const total=Number.isSafeInteger(declared)&&declared>items.length?declared:items.length;
-      return {files,total,missing:missing+Math.max(0,total- Math.min(items.length,200))+(group.page_info?.has_next_page?1:0),
-        owner,userId,groupKey:key};
-    }
-    function storyGroupsFromJSON(root,identity){
-      let best=null,count=0;
-      function walk(x,depth){
-        if(!x||typeof x!=='object'||depth>34||++count>50000)return;
-        if(Array.isArray(x)){for(const y of x)walk(y,depth+1);return;}
-        if(Array.isArray(x.items)||Array.isArray(x.edges)){
-          const p=storyGroupData(x,identity);
-          if(p&&(!best||p.files.length>best.files.length))best=p;
-        }
-        // Some REST responses put the reel ID in the map key only.
-        if(x.reels&&typeof x.reels==='object'&&!Array.isArray(x.reels)){
-          for(const [key,value] of Object.entries(x.reels)){
-            if(!value||typeof value!=='object')continue;
-            const p=storyGroupData({...value,id:value.id||key},identity);
-            if(p&&(!best||p.files.length>best.files.length))best=p;
-          }
-        }
-        for(const [k,v] of Object.entries(x))if(!['video_versions','image_versions2','display_resources'].includes(k))walk(v,depth+1);
-      }
-      walk(root,0);return best;
-    }
-    function storyGroupsFromDocument(doc,identity){
-      let best=null;
-      for(const el of doc.querySelectorAll('script[type="application/json"],script[type="application/ld+json"]')){
-        const raw=el.textContent||'';
-        if(raw.length>8000000||!(identity.highlight?raw.includes(identity.groupId||'__missing__'):raw.toLowerCase().includes(identity.owner.toLowerCase())))continue;
-        let parsed;try{parsed=JSON.parse(raw);}catch(_){continue;}
-        const p=storyGroupsFromJSON(parsed,identity);
-        if(p&&(!best||p.files.length>best.files.length))best=p;
-      }
-      return best;
-    }
-    async function resolveAllStories(identity){
-      const best=storyGroupsFromDocument(document,identity);
-      return best||{files:[],total:0,missing:1};
-    }
-
     function profileScope(){
       const m=/^\/([A-Za-z0-9._]{1,30})\/?$/.exec(location.pathname);
       if(!m||reserved.has(m[1]))return null;
@@ -731,8 +644,8 @@
       if(thumbnail)group.classList.add('meta-media-ig-grid-thumb');
       const current=document.createElement('button');
       current.type='button';current.dataset.action='current';
-      const all=allResolver?document.createElement('button'):null;
-      const titles={current:key.startsWith('story:')?'下載目前限時動態':'下載當前圖片／影片',all:key.startsWith('story:')?'下載目前帳號的全部限時動態／目前精選組合':'下載此貼文全部圖片／影片'};
+      const all=allResolver&&!key.startsWith('story:')?document.createElement('button'):null;
+      const titles={current:key.startsWith('story:')?'下載目前限時動態':'下載當前圖片／影片',all:'下載此貼文全部圖片／影片'};
       current.title=titles.current;current.setAttribute('aria-label',titles.current);
       icon(current,'current');group.append(current);
       if(all){
@@ -741,6 +654,7 @@
       }
       let busy=false;
       async function act(event,mode){
+        if(!trustedDownload(event))return;
         event.preventDefault();event.stopPropagation();
         if(busy)return;
         if(!validate()){
@@ -748,35 +662,22 @@
         }
         const button=mode==='all'?all:current;
         if(!button)return;
-        const tab=mode==='open'?window.open('about:blank','_blank'):null;
-        if(tab)try{tab.opener=null}catch(_){}
-        if(mode==='open'&&!tab){current.title='瀏覽器封鎖新視窗';return;}
         busy=true;current.disabled=true;if(all)all.disabled=true;
         const currentPath=location.pathname;
-        // An explicitly requested story batch owns a frozen group; native
-        // autoplay can change the visible story or unmount the toolbar.
-        const batch=mode==='all'&&key.startsWith('story:')?storyIdentity():null;
-        const batchKey=batch?(batch.highlight?'highlight:'+batch.groupId:'owner:'+batch.owner.toLowerCase()):null;
-        if(batchKey&&storyBatches.has(batchKey)){
-          busy=false;current.disabled=false;if(all)all.disabled=false;
-          button.title='此限時動態組合正在下載';return;
-        }
-        const job=runtime.start(downloadJobKey('IG',batchKey||key,mode,
+        const job=runtime.start(downloadJobKey('IG',key,mode,
           mode==='current'&&!floating&&!portal?captureCurrent(host):null));
-        if(!job){busy=false;current.disabled=false;if(all)all.disabled=false;button.title='已在下載中';if(tab)tab.close();return;}
+        if(!job){busy=false;current.disabled=false;if(all)all.disabled=false;button.title='已在下載中';return;}
         let outcome='cancelled',message='下載已取消';
-        if(batchKey)storyBatches.add(batchKey);
         icon(button,'busy');button.title='解析中…';
         try{
           const data=await (mode==='all'?allResolver():resolver());
-          if(!batchKey&&(currentPath!==location.pathname||!group.isConnected||!validate())){if(tab)tab.close();return;}
+          if(currentPath!==location.pathname||!group.isConnected||!validate())return;
           const files=data?.files||[];
           if(!files.length){
             outcome='resolve-failed';message='無法辨識可下載的媒體';
-            if(tab)tab.close();icon(button,'error');
+            icon(button,'error');
             button.title='安全模式：目前頁面未載入可辨識媒體，請手動開啟貼文或播放影片再試。';return;
           }
-          if(mode==='open'){tab.location.replace(files[0].url);icon(button,'done');button.title='已開啟原始媒體';outcome='done';message=button.title;return;}
           const known=key.startsWith('post:')?key.slice(5):null;
           const code=known||data.code||null;
           const story=key.startsWith('story:'),avatar=key.startsWith('avatar:');
@@ -791,23 +692,22 @@
             caption:data.caption||null,total:data.domOnly?null:data.total,
             kind:story?(currentPath.startsWith('/stories/highlights/')?'highlight':'story'):avatar?'avatar':'post',
             downloadedAt:new Date().toISOString()};
-          const stillValid=()=>!!batchKey||(currentPath===location.pathname&&group.isConnected&&validate());
-          let failed=0,originalOnly=0;
+          const stillValid=()=>currentPath===location.pathname&&group.isConnected&&validate();
+          if(!withinDownloadLimit(files)){outcome='limit';message='單次下載超過 20 個檔案，請逐一下載';button.title=message;icon(button,'error');return;}
+          let originalOnly=0;
           for(let i=0;i<files.length;i++){
             button.title='下載 '+(i+1)+'/'+files.length;
             if(!stillValid())return;
             runtime.progress(job,i+1,files.length);
             const ordinal=files[i].position||(common.total===1||avatar?1:null);
-            try{const status=await saveMedia(files[i],{...common,...(files[i].storyMeta||{}),ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;}
-            catch(error){if(error?.mmdDenied)throw error;failed++;runtime.log('save','failed');}
+            const status=await saveMedia(files[i],{...common,ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;
           }
-          outcome=failed?'save-failed':data.missing?'partial':'done';
-          message=failed?'下載失敗 '+failed+'/'+files.length:data.missing?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
-          icon(button,failed||data.missing?'error':'done');
-          button.title=failed?'失敗 '+failed+'/'+files.length:
-            data.missing?'部分完成：部分媒體未能辨識':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
-        }catch(error){outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本次下載':'下載失敗';if(tab)tab.close();icon(button,'error');button.title=message;}
-        finally{runtime.finish(job,outcome,message);if(batchKey)storyBatches.delete(batchKey);setTimeout(()=>{
+          outcome=data.missing?'partial':'done';
+          message=data.missing?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+          icon(button,data.missing?'error':'done');
+          button.title=data.missing?'部分完成：部分媒體未能辨識':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+        }catch(error){outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';icon(button,'error');button.title=message;}
+        finally{runtime.finish(job,outcome,message);setTimeout(()=>{
           busy=false;current.disabled=false;if(all)all.disabled=false;
           icon(current,'current');if(all)icon(all,'all');
         },2200);}
@@ -815,7 +715,6 @@
       group.addEventListener('pointerdown',e=>e.stopPropagation());
       current.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'current');});
       if(all)all.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'all');});
-      groupActions.set(group,{act,all:!!all});
       let row=null;
       if(gridPortal){group.hidden=true;ensureGridLayer().appendChild(group);}
       else if(floating||portal)document.body.append(group);
@@ -1286,7 +1185,7 @@
         const s=storyScope();
         const key='story:'+story.key;
         let group=document.querySelector('.'+CLASS+'[data-meta-media-key="'+CSS.escape(key)+'"]');
-        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,allResolver:()=>resolveAllStories(story),validate:()=>storyIdentity()?.key===story.key});
+        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key});
         if(group){
           group.classList.add(CLASS+'-story-inset');
           positionStoryToolbar(group);
@@ -1382,17 +1281,6 @@
       if(scanPending)return;
       scanPending=true;setTimeout(()=>{try{scan();}finally{scheduleVideoFallbacks();}},250);
     }
-    document.addEventListener('keydown',e=>{
-      if(!e.altKey||e.ctrlKey||e.metaKey||e.repeat||e.target?.closest?.('input,textarea,[contenteditable="true"]'))return;
-      if(!['KeyK','KeyI'].includes(e.code))return;
-      const groups=[...document.querySelectorAll('.'+CLASS)].filter(visible);
-      const focused=e.target?.closest?.('article')?.querySelector('.'+CLASS);
-      const group=focused||(groups.length===1?groups[0]:null);
-      if(!group)return;
-      const actions=groupActions.get(group);
-      if(!actions)return;
-      actions.act(e,e.code==='KeyI'?'open':e.shiftKey||!actions.all?'current':'all');
-    });
     let igScrollTimer=null;
     const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS+',.mmd-runtime-notice,.mmd-ig-grid-layer');
     new MutationObserver(records=>{
@@ -1414,6 +1302,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.1.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.0.0 Instagram loaded');
   }
 

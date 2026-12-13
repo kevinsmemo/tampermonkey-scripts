@@ -332,6 +332,7 @@
 
 
   async function downloadPost(event,card,identity,group,button,mode,viewer=null,thumb=null) {
+    if(!trustedDownload(event))return;
     event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
     const buttons=[...group.querySelectorAll('button')];
     if(buttons.some(b=>b.disabled)||captureMode||(!viewer&&viewerEntry))return;
@@ -350,7 +351,7 @@
     const job=runtime.start(downloadJobKey('Threads',identity.code,mode,snapshot));
     if(!job)return;
     buttons.forEach(b=>b.disabled=true);
-    let failures=0,outcome='cancelled',message='下載已取消';
+    let outcome='cancelled',message='下載已取消';
     try{
       downloadIcon(button,'busy');button.title='解析中…';
       const data=viewer?await viewerData(viewer,snapshot):await mediaInPost(card,identity);
@@ -378,27 +379,27 @@
       const common={platform:'Threads',account:identity.user,code:identity.code,
         source:'https://www.threads.com/@'+encodeURIComponent(identity.user)+'/post/'+encodeURIComponent(identity.code),
         published,caption:data.postMeta?.caption||null,total:data.total,kind:'post',downloadedAt:new Date().toISOString()};
+      if(!withinDownloadLimit(files)){outcome='limit';message='單次下載超過 20 個檔案，請逐一下載';button.title=message;downloadIcon(button,'error');return;}
       let originalOnly=0;
       for(let i=0;i<files.length;i++){
         if(!valid())return;
         const file=files[i];
         button.title='下載 '+(i+1)+'/'+files.length;
         runtime.progress(job,i+1,files.length);
-        try{
+        {
           const status=await saveMedia(file,{...common,ordinal:file.position||file.ordinal||
             (data.total===1?1:null)},valid);
           if(status==='cancelled')return;
           if(status==='original')originalOnly++;
-        }catch(error){if(error?.mmdDenied)throw error;failures++;runtime.log('save','failed');}
+        }
       }
       const partial=mode==='all'&&(data.unavailableVideos||data.partial);
-      outcome=failures?'save-failed':partial?'partial':'done';
-      message=failures?'下載失敗 '+failures+'/'+files.length:partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
-      downloadIcon(button,failures||partial?'error':'done');
-      button.title=failures?'下載失敗 '+failures+'/'+files.length:
-        partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+      outcome=partial?'partial':'done';
+      message=partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+      downloadIcon(button,partial?'error':'done');
+      button.title=partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
     }catch(error){
-      outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本次下載':'下載失敗';downloadIcon(button,'error');button.title=message;
+      outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';downloadIcon(button,'error');button.title=message;
     }finally{
       runtime.finish(job,outcome,message);
       setTimeout(()=>{
@@ -706,7 +707,7 @@
     group.addEventListener('pointerdown',e=>e.stopPropagation());
     button.addEventListener('click',e=>{
       e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
-      if(!button.disabled&&!group.hidden&&group.isConnected)activate(e);
+      if(trustedDownload(e)&&!button.disabled&&!group.hidden&&group.isConnected)activate(e);
     });
   }
   function attach(anchor,visited){
@@ -1098,6 +1099,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.1.0 Threads loaded');
+  console.info('[Meta Media Downloader] 8.0.0 Threads loaded');
   }
 

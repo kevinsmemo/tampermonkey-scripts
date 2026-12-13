@@ -1,10 +1,12 @@
   // Private per-script Tampermonkey settings.
-  const SETTING_DEFAULTS=Object.freeze({metadata:true,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
+  const SETTING_DEFAULTS=Object.freeze({metadata:false,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
   const SETTINGS_KEY='mmd-settings-v1';
   function normalizeSettings(value){
     const out={...SETTING_DEFAULTS};
     if(value&&typeof value==='object')for(const key of Object.keys(out))
-      if(typeof value[key]==='boolean')out[key]=value[key];
+      if(key!=='metadata'&&typeof value[key]==='boolean')out[key]=value[key];
+    // Legacy metadata=true was the default, not explicit consent.
+    out.metadata=value?.metadataOptIn===true;
     return Object.freeze(out);
   }
   function loadSettings(){
@@ -18,7 +20,7 @@
       progress:'下載進度通知',debug:'Debug Mode',hoverOnly:'縮圖滑鼠懸停顯示',largeIcons:'大型下載圖示'};
     for(const [key,label] of Object.entries(labels)){
       GM_registerMenuCommand(label+'：'+(settings[key]?'開啟':'關閉'),()=>{
-        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,next);
+        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,{...next,metadataOptIn:next.metadata});
         alert(label+' 已'+(next[key]?'開啟':'關閉')+'。重新整理頁面後生效。');
       });
     }
@@ -47,7 +49,7 @@
   const runtime=(()=>{
     const cache=new Map(),inflight=new Map(),jobs=new Map(),diagnostics=[];
     const ttl=30000,maxCache=32,maxLog=60;
-    let notice=null,hideTimer=null;
+    let notice=null,hideTimer=null,restricted=false;
     function log(stage,status){
       diagnostics.push({time:new Date().toISOString(),stage,status});
       if(diagnostics.length>maxLog)diagnostics.shift();
@@ -78,17 +80,18 @@
       }
       if(!notice.isConnected)document.body.appendChild(notice);
       if(hideTimer!==null)clearTimeout(hideTimer);
-      notice.textContent=jobs.size>1?message+'（'+jobs.size+' 項工作進行中）':message;
+      notice.textContent=message;
       if(!jobs.size)hideTimer=setTimeout(()=>{notice?.remove();hideTimer=null;},3500);
     }
     function start(key){
-      if(jobs.has(key))return null;
+      if(restricted){render('媒體存取受限，已停止本頁下載');return null;}
+      if(jobs.size){render('已有下載工作進行中');return null;}
       const id={key};jobs.set(key,id);log('resolve','started');render('正在解析媒體…');return id;
     }
     function progress(id,index,total){if(id&&jobs.get(id.key)===id)render('下載中 '+index+' / '+total);}
     function finish(id,status,message){
       if(!id||jobs.get(id.key)!==id)return;
-      jobs.delete(id.key);log('download',status);render(message);
+      jobs.delete(id.key);if(status==='media-restricted')restricted=true;log('download',status);render(message);
     }
     return {resolve,log,start,progress,finish,report:()=>diagnostics.map(x=>({...x}))};
   })();
@@ -105,6 +108,9 @@
   }
 
   const metadataLimit = 64 * 1024 * 1024;
+  const MAX_POST_FILES = 20;
+  function trustedDownload(event){return event?.isTrusted===true;}
+  function withinDownloadLimit(files){return Array.isArray(files)&&files.length<=MAX_POST_FILES;}
   let scanTimer = null;
   let captureMode = false;
   let captureStartedAt = 0;
@@ -205,7 +211,11 @@
       try {
         GM_download({
           url, name: filename, saveAs: false,
-          onload: resolve, onerror: reject,
+          onload: resolve, onerror: error=>{
+            // Some managers expose HTTP status, others only a generic error.
+            const status=Number(error?.status||error?.details?.status||error?.response?.status);
+            reject([401,403,429].includes(status)?Object.assign(new Error('Media access restricted'),{mmdDenied:true}):new Error('Download failed'));
+          },
           ontimeout: () => reject(new Error('Download timed out')),
         });
       } catch (error) { reject(error); }
@@ -264,7 +274,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.1.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.0.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -384,26 +394,19 @@
   async function saveMedia(file,meta,valid=()=>true){
     if(!metadataHost(file.url))throw Error('Only HTTPS Meta CDN media is allowed');
     const ext=mediaExtension(file.url,file.type);
-    // No extra read for formats this version cannot safely rewrite.
-    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)&&metadataHost(file.url)){
-      let blob=null,finalExt=ext;
-      try{
-        const raw=await readMediaForMetadata(file.url);
-        if(!valid())return 'cancelled';
-        if(raw){
-          const result=xmpEmbed(raw,xmpPacket(meta),true);
-          if(result&&((file.type==='video')===(result.mime==='video/mp4'))){
-            blob=new Blob(result.parts,{type:result.mime});finalExt=result.ext;
-          }
-        }
-      }catch(error){if(error?.mmdDenied)throw error;}
-      if(blob&&valid()){
-        // A failed Blob save may be an older Tampermonkey build. Retry once
-        // via the original proven download path; do not alter original bytes.
-        try{await downloadOne(blob,mediaName(file,meta,finalExt));runtime.log('metadata','embedded');return 'metadata';}catch(_){runtime.log('metadata','blob-fallback');}
-      }
-    }
     if(!valid())return 'cancelled';
+    // Metadata is explicit opt-in. Save the bytes already read; never retry over the network.
+    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)){
+      const raw=await readMediaForMetadata(file.url);
+      if(!valid())return 'cancelled';
+      if(!raw)throw new Error('Metadata read failed; no automatic retry');
+      const result=xmpEmbed(raw,xmpPacket(meta),true);
+      const embedded=result&&((file.type==='video')===(result.mime==='video/mp4'));
+      const mime=ext==='.mp4'?'video/mp4':ext==='.png'?'image/png':'image/jpeg';
+      const blob=new Blob(embedded?result.parts:[raw],{type:embedded?result.mime:mime});
+      await downloadOne(blob,mediaName(file,meta,embedded?result.ext:ext));
+      runtime.log('metadata',embedded?'embedded':'original');return embedded?'metadata':'original';
+    }
     await downloadOne(file.url,mediaName(file,meta,ext));
     runtime.log('metadata',settings.metadata?'original':'disabled');return 'original';
   }

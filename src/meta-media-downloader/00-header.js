@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.1.0
+// @version      8.0.0
 // @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -55,8 +55,6 @@
   'use strict';
 
   const CONFIG = Object.freeze({
-    autoLikeAfterDownload: false,
-    autoRevealSpoilers: false,
     scanDelayMs: 170,
   });
   const BTN = 'tm-threads-v5-download';

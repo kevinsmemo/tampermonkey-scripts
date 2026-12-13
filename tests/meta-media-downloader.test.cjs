@@ -15,14 +15,18 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
-    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
+    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
   const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
   const th=api.initThreads(),ig=api.initInstagram();
   check(api.settings.metadata===false&&api.settings.debug&&!('extra' in api.settings),'settings validation');
-  check(api.normalizeSettings({metadata:'false'}).metadata===true,'settings defaults');
+  check(api.normalizeSettings({metadata:'false'}).metadata===false,'settings defaults');
+  check(!api.normalizeSettings({metadata:true}).metadata&&api.normalizeSettings({metadataOptIn:true}).metadata,'explicit metadata opt-in, legacy default off');
+  check(!api.trustedDownload({isTrusted:false})&&api.trustedDownload({isTrusted:true}),'trusted user action only');
+  check(api.withinDownloadLimit(Array(20))&&!api.withinDownloadLimit(Array(21)),'per-post file limit');
+  check(!/resolveAllStories|storyBatches|groupActions|KeyK|KeyI|window\.open\(/.test(source),'removed story bulk and shortcuts');
   check(api.mediaURL('https://s.fbcdn.net/a.mp4')!==null,'allowed media');
   check(api.mediaURL('https://fbcdn.net.evil.test/a.mp4')===null,'deny spoofed domain');
   check(api.mediaURL('https://s.fbcdn.net/a.m3u8')===null,'reject streaming manifest');
@@ -85,7 +89,8 @@ async function runSuite(source) {
   function control(){return {hidden:false,isConnected:true,disabled:false,handlers:{},addEventListener(type,fn){this.handlers[type]=fn;}};}
   const groups=[control(),control()],buttons=[control(),control()];
   for(let i=0;i<2;i++)th.bindThumbAction(groups[i],buttons[i],()=>callbacks.push(i));
-  const click=()=>({preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;},stopImmediatePropagation(){this.immediate=true;}});
+  const click=(isTrusted=true)=>({isTrusted,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;},stopImmediatePropagation(){this.immediate=true;}});
+  buttons[0].handlers.click(click(false));check(callbacks.length===0,'synthetic click rejected');
   let evt=click();buttons[0].handlers.click(evt);
   check(callbacks.join(',')==='0'&&evt.prevented&&evt.stopped&&evt.immediate,'first portal button direct action');
   evt=click();buttons[1].handlers.click(evt);
@@ -157,14 +162,6 @@ async function runSuite(source) {
   check(target(main,queryId)?.scope===post,'primary post selected despite recommendations');
   post.ids.push('OtherPost');check(target(main,queryId)===null,'ambiguous primary scope rejected');post.ids.pop();
   post.media=false;check(target(main,queryId)===null,'never use recommendation-only media');post.media=true;
-  const imageItem={pk:'101',user:{username:'a',pk:'10'},image_versions2:{candidates:[{url:'https://s.cdninstagram.com/1.jpg',width:100,height:100}]}};
-  const videoItem={pk:'102',user:{username:'a',pk:'10'},media_type:2,video_versions:[{url:'https://s.cdninstagram.com/2.mp4',width:100,height:100}]};
-  const group={id:'10',user:{username:'a',pk:'10'},items:[imageItem,videoItem]};
-  const story={owner:'a',id:'101',highlight:false};
-  check(ig.storyGroupData(group,story)?.files.length===2,'same owner story batch');
-  check(ig.storyGroupData(group,{...story,owner:'b'})===null,'other owner rejected');
-  check(ig.storyGroupData(group,{...story,id:'999'})===null,'wrong story rejected');
-  check(ig.storyGroupData({...group,id:'highlight:900'},{highlight:true,groupId:'900'})?.files.length===2,'exact highlight');
   let calls=0;const loader=async()=>{calls++;return {files:[file],total:1}};
   await Promise.all([api.runtime.resolve('fixture',loader,api.completeMediaRecord),api.runtime.resolve('fixture',loader,api.completeMediaRecord)]);
   await api.runtime.resolve('fixture',loader,api.completeMediaRecord);
@@ -177,14 +174,27 @@ async function runSuite(source) {
   const restrictedCode=source.replace('  registerSettings();applyMediaPreferences();','  return {saveMedia};').replace('(() => {','return (() => {');
   for(const status of [401,403,429]){
     let reads=0,saves=0,denied=false;
-    const safeApi=new Function('GM_xmlhttpRequest','GM_download','document','location','URL','TextEncoder',restrictedCode)(
-      options=>{reads++;if(!options.anonymous)throw Error('nonanonymous');options.onload({status});},()=>{saves++;},{body:null},loc,U,Enc);
+    const safeApi=new Function('GM_xmlhttpRequest','GM_download','GM_getValue','document','location','URL','TextEncoder',restrictedCode)(
+      options=>{reads++;if(!options.anonymous)throw Error('nonanonymous');options.onload({status});},()=>{saves++;},()=>({metadataOptIn:true}),{body:null},loc,U,Enc);
     try{await safeApi.saveMedia(file,meta);}catch(e){denied=e.mmdDenied===true;}
     check(denied&&reads===1&&saves===0,'restricted CDN '+status+' does not retry original download');
   }
-  const job=api.runtime.start('same');check(!!job&&!api.runtime.start('same'),'duplicate job lock');
+  const job=api.runtime.start('same');check(!!job&&!api.runtime.start('same')&&!api.runtime.start('other'),'single job lock across different posts');
   api.runtime.finish(job,'done','done');const next=api.runtime.start('same');check(!!next,'job released');api.runtime.finish(next,'done','done');
+  const blocked=api.runtime.start('blocked');api.runtime.finish(blocked,'media-restricted','blocked');check(!api.runtime.start('another'),'denial stops further jobs in document');
   check(api.runtime.report().every(x=>Object.keys(x).sort().join(',')==='stage,status,time'),'diagnostic schema excludes URL and credentials');
+  // Transport fixtures: no network, no fallback after any failed read or save.
+  for(const scenario of ['direct','read-error','blob-error','raw-blob']){
+    let reads=0,saves=0,failed=false,last=null;
+    class B{constructor(parts,options){this.parts=parts;this.type=options.type;}}
+    const a=new Function('GM_xmlhttpRequest','GM_download','GM_getValue','document','location','URL','TextEncoder','Blob',restrictedCode)(
+      options=>{reads++;if(scenario==='read-error')options.onerror();else options.onload({status:200,response:new Uint8Array([1,2,3]).buffer});},
+      options=>{saves++;last=options.url;if(scenario==='blob-error')options.onerror({});else options.onload();},
+      ()=>({metadataOptIn:scenario!=='direct'}),{body:null},loc,U,Enc,B);
+    try{await a.saveMedia(file,meta);}catch(_){failed=true;}
+    check(reads===(scenario==='direct'?0:1)&&saves===(scenario==='read-error'?0:1)&&failed===['read-error','blob-error'].includes(scenario),'one transport path '+scenario);
+    if(scenario==='raw-blob')check(last instanceof B&&last.parts[0][0]===1,'preserve original bytes when metadata unsupported');
+  }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.
   for(const hostname of ['www.threads.com','www.instagram.com']){

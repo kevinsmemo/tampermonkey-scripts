@@ -1,17 +1,22 @@
-# Meta Media Downloader 7.1.0
+# Meta Media Downloader 8.0.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
 
-## Instagram features in this release
+## 8.0.0: safety-focused simplification
+- Removes global Alt+I/Alt+K shortcuts, opening original media via new tabs, and entire-account story/highlight group downloads. Current story/highlight, single media, and per-post carousel downloads remain.
+- A trusted user click is required; one download job per document, at most 20 files per post, sequentially. Any save error stops that job; known HTTP 401/403/429 blocks new jobs in that document until reload. These limits are local safeguards, not Meta detection thresholds.
+- XMP is off by default, including legacy settings; manually opt in via the existing menu. Other preferences remain. Optional anonymous CDN reads save the same bytes locally, with no automatic network retry on read/save failure. Files over 64 MiB require disabling XMP and a new deliberate download. Unsupported XMP formats use the direct path.
+- No new permissions or remote dependencies. No authenticated API requests. Auto-update stays disabled; browser acceptance is pending.
+
+## Instagram features (current)
 - Download all identifiable attachments of one post, including mixed carousels and Reels; select the highest-resolution exposed variant.
 - Upper-right media overlay: download arrow saves the current visible attachment; cloud download saves the entire post. The overlay uses IG Helper-style dimensions (26px controls, 18px glyphs) and translucent dark background.
-- Alt+I opens the currently identified original media; the standalone Open button was removed.
 - Current story and highlight, and profile image, when a uniquely identifiable source is exposed. Not bulk story archiving.
-- Alt+K downloads all post attachments; Alt+Shift+K downloads the current attachment; Alt+I opens current media. Shortcuts operate only on an unambiguous control group. Stories, highlights and profile images have only the current-media button.
-- Sequential file saving with per-post filename, partial failure indications.
+- Stories, highlights and profile images have only the current-media button. Global shortcuts are removed.
+- Sequential file saving with per-post filename; stop on first save failure.
 - Direct post/reel route, and feed articles with unambiguous identity. Unidentified items on the continuous Reels feed are deliberately skipped.
 - No implementation of all IG Helper extras (video controls, settings, tagging, locale packages, caching, audio/video stream remux, etc.). Direct MP4 only.
 
