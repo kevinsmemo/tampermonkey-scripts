@@ -1,4 +1,4 @@
-# Meta Media Downloader 7.0.10
+# Meta Media Downloader 7.1.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
@@ -16,7 +16,7 @@ Install scripts/meta-media-downloader.user.js. Disable the older Threads downloa
 - No implementation of all IG Helper extras (video controls, settings, tagging, locale packages, caching, audio/video stream remux, etc.). Direct MP4 only.
 
 ## Security
-Only GM_download is granted. Same-origin Instagram reads are triggered by explicit actions; no credential export, third-party downloader, remote libraries, analytics, or auto-like. Downloads are restricted to recognized Meta media CDN hosts. Existing Threads button CSS, post scope, Copy as image handlers, and download routines remain unchanged.
+Since 7.1.0 the script enforces passive safety mode: no authenticated API or permalink/HTML requests. It reads already-loaded DOM and embedded JSON, and downloads only from HTTPS fbcdn.net / cdninstagram.com hosts. Grants: GM_download, anonymous CDN-only GM_xmlhttpRequest for optional metadata, and private Tampermonkey settings/menu grants. No credential export, third-party downloader, remote libraries, analytics, or auto-like.
 
 ## Source and attribution
 Threads implementation retains its original MIT attribution. Reviewed user-exported IG Helper 5.4.6 (GPL-3.0-only) and Instagram Download Button 1.17.18 (MIT) for feature coverage and data-format compatibility. The Instagram adapter is independently implemented; neither IG script nor its bundled dependencies is included.
@@ -86,3 +86,9 @@ The generated script was verified to equal the concatenated source fragments, wi
 ## 7.0.10: unified upper-right media placement
 - Both platform expanded media viewers now use the shared right-inset geometry (12 px on normal-sized media), horizontal buttons, and original painted bounds. Remove external-side layout, left-side fallback, vertical stacking, and IG toolbar reparenting. If necessary, move slightly below a native close/menu at the same right edge; hide if the complete toolbar cannot fit or the original corner is clipped. Ordinary IG media shares this helper. Grid thumbnails keep their existing isolated portals and single button. Stories retain their upper-right header clearance and both actions.
 - Media selection, downloads, metadata, settings, and permissions unchanged. 94 synthetic regression checks passed; live browser acceptance pending. Development branch only.
+
+
+## 7.1.0: enforced passive safety mode
+- Remove all Instagram internal API calls and both platforms' same-origin HTML fallback requests, including story-group lookups. No opt-out or remote fallback. Only already-loaded page data and identifiable direct CDN assets are used. Unsupported/unloaded media may require manually opening the post or playing the video; do not mistake a cover for a video.
+- Restrict direct media URLs to HTTPS fbcdn.net / cdninstagram.com; preserve sequential original-byte downloads, existing controls, local XMP, filenames and private settings. Known CDN 401/403/429 responses during metadata reads stop the current batch rather than retrying the original URL. No new permissions.
+- Generated script matches source fragments; 102 synthetic regression checks passed, including forbidden network paths and mocked CDN restriction responses. Live browser download and network acceptance and Meta account-lock causation remain unverified. Development branch only; manual update required.

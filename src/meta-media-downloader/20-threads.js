@@ -165,48 +165,7 @@
     return best;
   }
 
-  // Canonical post pages may expose one original MP4 in Open Graph metadata
-  // even when the dynamic player uses a blob: URL. This stays on the same
-  // Threads origin and only accepts permitted HTTPS media hosts.
-
-
-  function permalinkPostMedia(identity){
-    return runtime.resolve(location.origin+':threads:'+identity.user+':'+identity.code,
-      ()=>fetchPermalinkPostMedia(identity),completeMediaRecord);
-  }
-  async function fetchPermalinkPostMedia(identity) {
-    // Same-origin, explicit-click GET. No proxy or third-party downloader.
-    try {
-      const path = '/@' + encodeURIComponent(identity.user) + '/post/' +
-        encodeURIComponent(identity.code);
-      const response = await fetch(new URL(path, location.origin), {
-        method: 'GET', credentials: 'same-origin',
-        redirect: 'error', cache: 'no-store', headers: { Accept: 'text/html' }
-      });
-      if (!response.ok) return null;
-      const html = await response.text();
-      if (html.length > 8000000) return null;
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      const structured = collectStructuredPost(doc, identity.code);
-      if (structured.carousel || structured.files.some(file => file.type === 'video'))
-        return structured;
-      // Use og:video only on the explicitly requested canonical post page,
-      // never from the current feed or an unrelated suggested post.
-      const mp4 = videoFromCanonicalMeta(doc);
-      return mp4 ? {
-        files: [{ type: 'video', url: mp4 }],
-        total: 1, unavailableVideos: 0, carousel: false, linked: structured.linked, postMeta:structured.postMeta
-      } : structured;
-    } catch (_) {
-      return null;
-    }
-  }
-
-
-
-
-
-
+  // Passive safety mode: use only media already exposed by the current page.
 
   function belongsToPost(element, identity, card) {
     if (!card.contains(element)) return false;
@@ -268,26 +227,13 @@
       domFiles.push({ type, url });
     }
 
-    let structured = collectStructuredPost(document, identity.code);
+    const structured = collectStructuredPost(document, identity.code);
     const carouselControls = !!card.querySelector(
       '[aria-roledescription="carousel"],button[aria-label*="Next"],' +
       'button[aria-label*="next"],button[aria-label*="下一"],'+
       '[data-testid*="carousel"]'
     );
-    // Embedded players may have no video element until playback begins.
-    // In that case the previous version skipped the permalink fallback.
-    if (!domFiles.length || instagram || structured.linked ||
-        ((videoCount > 0 || carouselControls) && (!structured.carousel ||
-         structured.unavailableVideos || structured.total < videoCount))) {
-      const remote = await permalinkPostMedia(identity);
-      if (remote) {
-        const rank = p => (p.carousel ? 1000 : 0) + p.files.length * 20 + p.total;
-        const videos = p => p.files.filter(f=>f.type==='video').length;
-        if (videos(remote)>videos(structured) ||
-            (videos(remote)===videos(structured) && rank(remote)>rank(structured)) ||
-            (!structured.files.length && remote.linked)) structured = remote;
-      }
-    }
+    // No permalink requests: preserve only verified locally available records.
     // Carousel record preserves order and off-screen attachments. With only a
     // single structured item, use DOM instead when it exposes more actual URLs.
     const structuredVideos = structured.files.filter(f => f.type === 'video').length;
@@ -425,7 +371,7 @@
         downloadIcon(button,'error');
         button.title=data.embedded?'轉貼影片沒有可辨識的直連':
           mode==='current'?'無法安全辨識目前媒體，請播放影片或切換輪播後重試':
-          '找不到可下載的媒體直連，請開啟原始貼文再試';
+          '安全模式：找不到已載入的媒體，請手動開啟原始貼文或播放影片';
         return;
       }
       const published=data.postMeta?.published||(validCard(card,identity)?metadataTime(card):null);
@@ -443,7 +389,7 @@
             (data.total===1?1:null)},valid);
           if(status==='cancelled')return;
           if(status==='original')originalOnly++;
-        }catch(_){failures++;runtime.log('save','failed');}
+        }catch(error){if(error?.mmdDenied)throw error;failures++;runtime.log('save','failed');}
       }
       const partial=mode==='all'&&(data.unavailableVideos||data.partial);
       outcome=failures?'save-failed':partial?'partial':'done';
@@ -451,8 +397,8 @@
       downloadIcon(button,failures||partial?'error':'done');
       button.title=failures?'下載失敗 '+failures+'/'+files.length:
         partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
-    }catch(_){
-      outcome='unexpected-error';message='下載失敗';downloadIcon(button,'error');button.title=message;
+    }catch(error){
+      outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本次下載':'下載失敗';downloadIcon(button,'error');button.title=message;
     }finally{
       runtime.finish(job,outcome,message);
       setTimeout(()=>{
@@ -938,13 +884,8 @@
       if(!data.ambiguous&&data.total===data.result.length&&data.total>0&&!data.unavailableVideos&&
         (!snapshot||selectThreadCurrent(snapshot,data.result,data)?.ordinal))return data;
     }
-    let exact=collectStructuredPost(document,id.code);
-    const exactComplete=exact.files.length>0&&exact.total===exact.files.length&&!exact.unavailableVideos;
-    const knownCurrent=!snapshot||!!selectThreadCurrent(snapshot,exact.files,exact)?.ordinal;
-    if(!exactComplete||!knownCurrent||(!snapshot&&!exact.carousel)){
-      const remote=await permalinkPostMedia(id);
-      exact=preferViewerRecord(exact,remote);
-    }
+    const exact=collectStructuredPost(document,id.code);
+    // Do not re-request the permalink for an incomplete viewer record.
     const active=snapshot||viewerSnapshot(entry.root);
     if(exact.files.length){
       // A visible video player proves a still-only record is insufficient.
@@ -1157,6 +1098,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.10 Threads loaded');
+  console.info('[Meta Media Downloader] 7.1.0 Threads loaded');
   }
 

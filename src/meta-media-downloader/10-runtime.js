@@ -264,7 +264,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.10',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.1.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -364,20 +364,25 @@
   }
 
   function readMediaForMetadata(url){
-    return new Promise(resolve=>{
+    return new Promise((resolve,reject)=>{
       if(typeof GM_xmlhttpRequest!=='function'||!metadataHost(url)){resolve(null);return;}
       let request,finished=false;
       const done=v=>{if(!finished){finished=true;resolve(v);}};
       try{
         request=GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',anonymous:true,timeout:25000,
           onprogress:e=>{if(e.loaded>metadataLimit||(e.lengthComputable&&e.total>metadataLimit)){done(null);try{request?.abort();}catch(_){}}},
-          onload:r=>done(r.status===200&&metadataHost(r.finalUrl||url)&&r.response instanceof ArrayBuffer&&r.response.byteLength<=metadataLimit?new Uint8Array(r.response):null),
+          onload:r=>{
+            if(finished)return;
+            if([401,403,429].includes(r.status)){finished=true;reject(Object.assign(new Error('Media access restricted'),{mmdDenied:true}));return;}
+            done(r.status===200&&metadataHost(r.finalUrl||url)&&r.response instanceof ArrayBuffer&&r.response.byteLength<=metadataLimit?new Uint8Array(r.response):null);
+          },
           onerror:()=>done(null),ontimeout:()=>done(null),onabort:()=>done(null)});
       }catch(_){done(null);}
     });
   }
 
   async function saveMedia(file,meta,valid=()=>true){
+    if(!metadataHost(file.url))throw Error('Only HTTPS Meta CDN media is allowed');
     const ext=mediaExtension(file.url,file.type);
     // No extra read for formats this version cannot safely rewrite.
     if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)&&metadataHost(file.url)){
@@ -391,7 +396,7 @@
             blob=new Blob(result.parts,{type:result.mime});finalExt=result.ext;
           }
         }
-      }catch(_){}
+      }catch(error){if(error?.mmdDenied)throw error;}
       if(blob&&valid()){
         // A failed Blob save may be an older Tampermonkey build. Retry once
         // via the original proven download path; do not alter original bytes.

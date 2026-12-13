@@ -26,6 +26,11 @@ async function runSuite(source) {
   check(api.mediaURL('https://s.fbcdn.net/a.mp4')!==null,'allowed media');
   check(api.mediaURL('https://fbcdn.net.evil.test/a.mp4')===null,'deny spoofed domain');
   check(api.mediaURL('https://s.fbcdn.net/a.m3u8')===null,'reject streaming manifest');
+  check(api.mediaURL('https://www.threads.com/@a/post/ABC')===null,'reject Threads web page as media');
+  check(api.mediaURL('https://www.instagram.com/p/ABC/')===null,'reject Instagram web page as media');
+  check(!/\bfetch\s*\(|\/api\/v1\/|X-IG-App-ID|credentials\s*:/.test(source),'no authenticated or web fetch paths');
+  check(!/\b(?:XMLHttpRequest|WebSocket|sendBeacon)\s*\(/.test(source),'no native background request APIs');
+  check(source.includes('anonymous:true')&&source.includes('metadataHost(url)'),'CDN metadata reads remain anonymous and restricted');
   const file={type:'video',url:'https://s.fbcdn.net/a.mp4',position:1},still={type:'image',url:'https://s.fbcdn.net/a.jpg',position:1};
   const snap={type:'video',url:null,path:null,poster:null};
   check(th.selectThreadCurrent(snap,[file],{total:1})?.url===file.url,'single blob video');
@@ -168,6 +173,15 @@ async function runSuite(source) {
   await api.runtime.resolve('partial',partial,api.completeMediaRecord);
   await api.runtime.resolve('partial',partial,api.completeMediaRecord);
   check(misses===2,'partial not cached');
+  // Verify the actual CDN metadata denial path with mocked transport, no network.
+  const restrictedCode=source.replace('  registerSettings();applyMediaPreferences();','  return {saveMedia};').replace('(() => {','return (() => {');
+  for(const status of [401,403,429]){
+    let reads=0,saves=0,denied=false;
+    const safeApi=new Function('GM_xmlhttpRequest','GM_download','document','location','URL','TextEncoder',restrictedCode)(
+      options=>{reads++;if(!options.anonymous)throw Error('nonanonymous');options.onload({status});},()=>{saves++;},{body:null},loc,U,Enc);
+    try{await safeApi.saveMedia(file,meta);}catch(e){denied=e.mmdDenied===true;}
+    check(denied&&reads===1&&saves===0,'restricted CDN '+status+' does not retry original download');
+  }
   const job=api.runtime.start('same');check(!!job&&!api.runtime.start('same'),'duplicate job lock');
   api.runtime.finish(job,'done','done');const next=api.runtime.start('same');check(!!next,'job released');api.runtime.finish(next,'done','done');
   check(api.runtime.report().every(x=>Object.keys(x).sort().join(',')==='stage,status,time'),'diagnostic schema excludes URL and credentials');
