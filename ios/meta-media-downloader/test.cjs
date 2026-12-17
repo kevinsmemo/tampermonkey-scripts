@@ -1,0 +1,32 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const code=fs.readFileSync(__dirname+'/extract.js','utf8');
+const url='https://www.instagram.com/p/ABC123/';
+const jpg='https://s.cdninstagram.com/a.jpg?signature=synthetic';
+const mp4='https://video.fbcdn.net/a.mp4';
+const rect={left:0,top:0,right:320,bottom:300,width:320,height:300};
+function fixture({page=url,href=page,items=[{currentSrc:jpg}],duplicate=false}={}) {
+ const card={querySelectorAll(sel){return sel==='a[href]'?[a]:nodes;},getBoundingClientRect:()=>rect};
+ const a={href,closest:()=>card};
+ const nodes=items.map(n=>({tagName:'IMG',complete:true,naturalWidth:320,naturalHeight:300,alt:'',parentElement:card,getBoundingClientRect:()=>rect,closest(s){return s.startsWith('article')?card:null;},...n}));
+ let out, count=0;
+ const ctx={URL,location:{href:page},document:{querySelectorAll:()=>duplicate?[card,card]:[card]},innerWidth:390,innerHeight:780,getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1',overflowX:'visible',overflowY:'visible'}),completion(v){count++;out=v;}};
+ vm.runInNewContext(code,ctx,{timeout:500}); assert.equal(count,1); return out;
+}
+test('IG current image, signed URL unchanged',()=>assert.equal(fixture(),jpg));
+test('Threads exact post',()=>assert.equal(fixture({page:'https://www.threads.com/@demo/post/ABC123'}),jpg));
+test('direct MP4',()=>assert.equal(fixture({items:[{tagName:'VIDEO',readyState:4,currentSrc:mp4}]}),mp4));
+test('reject wrong website',()=>assert.throws(()=>fixture({page:'https://evil.test/p/ABC123/'})));
+test('reject wrong post',()=>assert.throws(()=>fixture({href:'https://www.instagram.com/p/DIFFERENT/'})));
+test('reject duplicate card',()=>assert.throws(()=>fixture({duplicate:true})));
+test('reject lookalike CDN',()=>assert.throws(()=>fixture({items:[{currentSrc:'https://cdninstagram.com.evil.test/a.jpg'}]})));
+test('reject HTTP and embedded credentials',()=>{for(const u of ['http://s.cdninstagram.com/a.jpg','https://a:b@s.cdninstagram.com/a.jpg'])assert.throws(()=>fixture({items:[{currentSrc:u}]}));});
+test('reject blob video even with poster',()=>assert.throws(()=>fixture({items:[{tagName:'VIDEO',readyState:4,currentSrc:'blob:https://www.instagram.com/test'},{currentSrc:jpg}]})));
+test('reject manifest',()=>assert.throws(()=>fixture({items:[{tagName:'VIDEO',readyState:4,currentSrc:'https://s.fbcdn.net/a.m3u8'}]})));
+test('reject multiple photos',()=>assert.throws(()=>fixture({items:[{currentSrc:jpg},{currentSrc:'https://s.cdninstagram.com/b.jpg'}]})));
+test('deduplicate same photo',()=>assert.equal(fixture({items:[{currentSrc:jpg},{currentSrc:jpg}]}),jpg));
+test('reject unloaded image',()=>assert.throws(()=>fixture({items:[{currentSrc:jpg,complete:false}]})));
+test('reject offscreen image',()=>assert.throws(()=>fixture({items:[{currentSrc:jpg,getBoundingClientRect:()=>({...rect,top:900,bottom:1200})}]})));
+test('no network/storage/active DOM API',()=>assert.doesNotMatch(code,/\b(?:fetch|XMLHttpRequest|sendBeacon|WebSocket|eval|localStorage|sessionStorage|indexedDB)\s*\(|document\.cookie|\.click\(|\.dispatchEvent\(|\.src\s*=/));
