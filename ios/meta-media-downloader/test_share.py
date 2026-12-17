@@ -79,3 +79,18 @@ assert run(post,canonical+img+img.replace('a.jpg','b.jpg'))==([post,pic,second],
 assert run(post,canonical+img*21)==([post],False)
 assert run(reel,canonical+vid.replace("mp4","jpg"))==([reel],False)
 print('25 offline workflow scenarios OK')
+thread='https://www.threads.com/@demo/post/AbC_12'
+meta=canonical.replace(post,thread)
+short=thread.replace('@demo/post','t')
+for source in [thread,thread.replace('.com','.net'),thread.replace('www.','')]:
+    assert run('分享 '+source+'/?xmt=demo',meta+img)==([thread,pic],True)
+    assert run(source,meta+vid+img)==([thread,movie],True)
+    assert run(source,meta+img+img.replace('a.jpg','b.jpg'))==([thread,pic,second],True)
+assert run(short,meta+img)==([short,pic],True)
+assert run(thread,canonical+img)==([thread],False)
+assert run(post,meta+img)==([post],False)
+assert run(thread,meta.replace('AbC','XYZ')+img)==([thread],False)
+assert run(thread,meta)==([thread],False)
+for bad in [thread+' '+post,thread.replace('.com','.com.invalid'),thread.replace('@demo','..'),thread.replace('https:','http:')]:
+    assert run(bad,meta+img)==([],False)
+print('18 additional Threads and cross-platform cases OK')
