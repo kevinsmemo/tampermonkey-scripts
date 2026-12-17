@@ -1,4 +1,4 @@
-# Meta Media Downloader 1.3.0 開發版
+# Meta Media Downloader 1.3.1 開發版
 
 - 只安裝 Meta Media Downloader。使用 Instagram 或 Threads 的紙飛機 → 分享至⋯ → iOS 分享表單下方的 Meta Media Downloader。首次使用請確認「捷徑」詳細資訊的「在分享表單中顯示」已開啟。
 - 在 Mac 解壓後，於解壓資料夾執行下列命令。Apple 會取得捷徑內容進行簽署驗證。匯入後以 iCloud 同步，或 AirDrop 簽署後的檔案到 iPhone。無需安裝 Safari 版。若舊版仍在，驗證新版後再自行移除。
@@ -19,4 +19,5 @@ bash -n sign.command
 ```
 
 - Threads 支援 threads.net 和 threads.com 的 /@帳號/post/代碼 與 /t/代碼，統一向 www.threads.com 取得公開頁面。沒有影音標籤的文字貼文不會存檔。公開圖片可能是頭像或封面，請核對預覽。
-- 已通過 43 個離線模擬案例，尚未完成 iPhone 匯入及實際網站測試。
+- 已通過 49 個離線模擬案例，尚未完成 iPhone 匯入及實際網站測試。
+- 1.3.1 優先核對 og:url，缺少時才使用 canonical。M01 表示無可解析 HTML，M02 表示缺少網址標籤，M03 表示平台或貼文代碼不符。這些訊息不涉及使用者身分驗證。
