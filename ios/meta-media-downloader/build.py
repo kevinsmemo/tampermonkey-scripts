@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one native Instagram share shortcut."""
+"""Build one native Instagram and Threads share shortcut."""
 import plistlib
 from pathlib import Path
 
@@ -18,7 +18,7 @@ def output(uuid,name):
     return {'Type':'ActionOutput','OutputUUID':uuid,'OutputName':name}
 
 workflow={
-    'WFWorkflowName':'IG 儲存 1.2.0',
+    'WFWorkflowName':'Meta Media Downloader 1.3.0',
     'WFWorkflowClientVersion':'3036.0.4',
     'WFWorkflowMinimumClientVersion':900,
     'WFWorkflowMinimumClientVersionString':'900',
@@ -31,7 +31,7 @@ workflow={
 from uuid import uuid5, NAMESPACE_URL
 actions=[]
 def uid():
-    return str(uuid5(NAMESPACE_URL,'ig-share-v1.2.0/'+str(len(actions)))).upper()
+    return str(uuid5(NAMESPACE_URL,'ig-share-v1.3.0/'+str(len(actions)))).upper()
 
 def add(kind, label=None, **kw):
     key=uid()
@@ -53,7 +53,7 @@ def require(src,message):
     group=uid()
     add('conditional',WFControlFlowMode=0,GroupingIdentifier=group,WFCondition=101,
         WFInput={'Type':'Variable','Variable':attachment(src)})
-    add('alert',WFAlertActionTitle='IG 儲存',WFAlertActionMessage=message,
+    add('alert',WFAlertActionTitle='Meta Media Downloader',WFAlertActionMessage=message,
         WFAlertActionCancelButtonShown=False)
     add('exit')
     add('conditional',WFControlFlowMode=2,GroupingIdentifier=group)
@@ -63,23 +63,35 @@ def interpolate(prefix,value,suffix):
             'attachmentsByRange':{'{%d, 1}'%len(prefix):value}},
             'WFSerializationType':'WFTextTokenString'}
 
-add('comment',WFCommentActionText='IG 儲存 1.2.0 • 公開貼文預覽，僅限有權保存的內容。')
+add('comment',WFCommentActionText='Meta Media Downloader 1.3.0 • 公開貼文預覽，僅限有權保存的內容。')
 raw=add('gettext','分享內容',WFTextActionText=token({'Type':'ExtensionInput'}))
 host=r'https://(?:(?:www|m)\.)?instagram\.com/'
 route=r'(?:[A-Za-z0-9_.]{1,30}/)?(p|reels?|tv)/([A-Za-z0-9_-]{3,64})'
-# Only extract an Instagram path. Never interpolate arbitrary shared text into a request.
-links=match(raw,r'(?<![\w:/?=&%])'+host+route+r'/?(?=[?#\s]|$)','貼文連結')
-link=match(links,r'\A'+host+route+r'/?\z','單一網址')
-require(link,'請從 IG 分享一則公開貼文或 Reel 的完整連結。短連結、限時動態及多個網址不支援。')
-code=replace(link,'^'+host+route+'/?$','$2','貼文代碼')
-page=replace(link,'^'+host+route+'/?$','https://www.instagram.com/$1/$2/','移除追蹤參數')
+threads=r'https://(?:www\.)?threads\.(?:net|com)/'
+thread_route=r'(@[A-Za-z0-9_.]{1,30}/post|t)/([A-Za-z0-9_-]{3,64})'
+allowed='(?:'+host+route+'|'+threads+thread_route+')'
+links=match(raw,r'(?<![\w:/?=&%])'+allowed+r'/?(?=[?#\s]|$)','貼文連結')
+link=match(links,r'\A'+allowed+r'/?\z','單一網址')
+require(link,'請分享一則 IG 或 Threads 公開貼文的完整連結。限時動態及多個網址不支援。')
+# Each replacement leaves the other platform unchanged.
+ig=replace(link,'^'+host+route+'/?$','https://www.instagram.com/$1/$2/','IG 標準網址')
+page=replace(ig,'^'+threads+thread_route+'/?$','https://www.threads.com/$1/$2','貼文網址')
+code=replace(page,r'^.*/([A-Za-z0-9_-]{3,64})/?$','$1','貼文代碼')
 html=add('downloadurl','公開頁面',WFURL=token(page),WFHTTPMethod='GET')
 # Restrict lookup to matching public Open Graph tags. Match attributes in either order.
 def tag(prop):
     return r"""<meta(?=\s)(?=[^>]*?\bproperty\s*=\s*["']og:"""+prop+r"""["'])[^>]*?\scontent\s*=\s*["']"""
+is_thread=match(page,'^'+threads,'Threads 來源')
+platform=uid()
+add('conditional',WFControlFlowMode=0,GroupingIdentifier=platform,WFCondition=100,
+    WFInput={'Type':'Variable','Variable':attachment(is_thread)})
+identity=match(html,interpolate(tag('url')+threads+r'(?:@[A-Za-z0-9_.]+/post|t)/',code,
+                              r"""(?=[/?#"' ])"""),'核對 Threads')
+add('conditional',WFControlFlowMode=1,GroupingIdentifier=platform)
 identity=match(html,interpolate(tag('url')+host+r'(?:[\w.]+/)?(?:p|reels?|tv)/',code,
-                              r"""(?=[/?#"' ])"""),'核對貼文')
-require(identity,'無法核對公開貼文，可能需要登入。已停止，')
+                              r"""(?=[/?#"' ])"""),'核對 IG')
+identity=add('conditional','核對來源及代碼',WFControlFlowMode=2,GroupingIdentifier=platform)
+require(identity,'無法核對公開貼文，可能需要登入。已停止。')
 def media(prop,label):
     pattern=tag(prop)+r"""(https://(?:[A-Za-z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\]+)["'][^>]*>"""
     extensions = 'mp4' if prop.startswith('video') else '(?:jpg|jpeg|png|webp)'
@@ -94,7 +106,7 @@ add('conditional',WFControlFlowMode=0,GroupingIdentifier=group,WFCondition=100,
     WFInput={'Type':'Variable','Variable':attachment(video)})
 add('gettext','影片來源',WFTextActionText=token(video))
 add('conditional',WFControlFlowMode=1,GroupingIdentifier=group)
-photo_route=match(page,r'^https://www\.instagram\.com/p/','圖片貼文')
+photo_route=match(page,r'^https://www\.(?:instagram\.com/p|threads\.com)/','圖片貼文')
 require(photo_route,'公開頁面沒有影片直連，未儲存封面。')
 image=media('image','圖片')
 add('gettext','圖片來源',WFTextActionText=token(image))
@@ -112,10 +124,10 @@ add('previewdocument',WFInput=attachment(file))
 add('alert',WFAlertActionTitle='儲存至照片？',WFAlertActionMessage='這是公開預覽，可能是封面。確認內容正確後再儲存。',WFAlertActionCancelButtonShown=True)
 add('savetocameraroll',WFInput=attachment(file))
 add("repeat.each",WFControlFlowMode=2,GroupingIdentifier=loop,UUID=uid())
-share=dict(workflow,WFWorkflowName='IG 儲存 1.2.0',WFWorkflowActions=actions,
+share=dict(workflow,WFWorkflowName='Meta Media Downloader 1.3.0',WFWorkflowActions=actions,
            WFWorkflowInputContentItemClasses=['WFURLContentItem','WFStringContentItem',
            'WFRichTextContentItem','WFAppContentItem','WFSafariWebPageContentItem'])
-dest=ROOT/'IG-Share-1.2.0-unsigned.shortcut'
+dest=ROOT/'Meta-Media-Downloader-1.3.0-unsigned.shortcut'
 dest.write_bytes(plistlib.dumps(share,fmt=plistlib.FMT_BINARY,sort_keys=False))
 assert plistlib.loads(dest.read_bytes())==share
 print('Share workflow round trip OK',len(actions))
