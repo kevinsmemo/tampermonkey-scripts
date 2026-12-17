@@ -1,0 +1,67 @@
+"""Offline simulation of the generated action graph, not an iOS runtime."""
+import re
+from build import share,actions
+
+def run(text,html):
+    values={}
+    stack=[True]
+    gets=[]
+    def read(t):
+        t=t['Value']
+        if 'string' not in t:
+            return values[t['OutputUUID']]
+        s=t['string']
+        for v in t['attachmentsByRange'].values():
+            s=s.replace('\ufffc',text if v['Type']=='ExtensionInput' else values[v['OutputUUID']])
+        return s
+    for a in actions:
+        k=a['WFWorkflowActionIdentifier'].split('actions.')[-1]
+        p=a['WFWorkflowActionParameters']
+        if k=='conditional':
+            m=p['WFControlFlowMode']
+            if m==0:
+                stack.append(stack[-1] and bool(read(p['WFInput']['Variable']))==(p['WFCondition']==100))
+            elif m==1:
+                stack[-1]=stack[-2] and not stack[-1]
+            else:
+                stack.pop()
+                if 'UUID' in p: values[p['UUID']]=result
+            continue
+        if not stack[-1]: continue
+        if k=='exit':return gets,False
+        if k=='gettext':result=read(p['WFTextActionText'])
+        elif k=='text.match':
+            pattern=p['WFMatchTextPattern']
+            if isinstance(pattern,dict): pattern=read(pattern)
+            result='\n'.join(m[0] for m in re.finditer(pattern.replace(r'\z',r'\Z'),read(p['text'])))
+        elif k=='text.replace':
+            result=re.sub(p['WFReplaceTextFind'],p['WFReplaceTextReplace'].replace('$',chr(92)),read(p['WFInput']))
+        elif k=='downloadurl':
+            gets.append(read(p['WFURL']))
+            result=html if len(gets)==1 else 'binary'
+        elif k=='savetocameraroll':
+            assert read(p['WFInput'])=='binary' and len(stack)==1
+            return gets,True
+        else:assert k in ['comment','alert','previewdocument']
+        if 'UUID' in p: values[p['UUID']]=result
+    raise AssertionError
+
+assert {'WFURLContentItem','WFStringContentItem'}<=set(share['WFWorkflowInputContentItemClasses'])
+assert 'ActionExtension' in share['WFWorkflowTypes']
+post='https://www.instagram.com/p/AbC_12/'
+reel=post.replace('/p/','/reel/')
+canonical='<meta property="og:url" content="'+post+'">'
+pic='https://s.cdninstagram.com/a.jpg?a=1&b=2'
+movie='https://v.fbcdn.net/v.mp4'
+img='<meta content="'+pic.replace('&','&amp;')+'" property="og:image">'
+vid='<meta property="og:video" content="'+movie+'">'
+for bad in ['','https://instagram.com.example.org/p/AbC_12/',post+'\n'+post,post+'other',post.replace('https','http'),post.replace('p/','stories/'),'https://example.org/?u='+post]:
+    assert run(bad,canonical+img)==([],False),bad
+for good in [post,'看這篇 '+post+'?igsh=example',post.rstrip('/'),post.replace('www.',''),post.replace('/p/','/demo/p/')]:
+    assert run(good,canonical+img)==([post,pic],True),good
+for bad in ['',img,canonical,canonical.replace('AbC','abc')+img,canonical+img.replace('.com/','.com.example.org/'),canonical+img+img,canonical+img.replace('jpg','html')]:
+    assert run(post,bad)==([post],False),bad
+assert run(reel,canonical+img)==([reel],False)
+assert run(reel,canonical+img+vid)==([reel,movie],True)
+assert run(post,canonical+vid+img)==([post,movie],True)
+print('22 offline workflow scenarios OK')
