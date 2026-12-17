@@ -18,7 +18,7 @@ def output(uuid,name):
     return {'Type':'ActionOutput','OutputUUID':uuid,'OutputName':name}
 
 workflow={
-    'WFWorkflowName':'Meta Media Downloader 1.3.1',
+    'WFWorkflowName':'Meta Media Downloader 1.4.0',
     'WFWorkflowClientVersion':'3036.0.4',
     'WFWorkflowMinimumClientVersion':900,
     'WFWorkflowMinimumClientVersionString':'900',
@@ -31,7 +31,7 @@ workflow={
 from uuid import uuid5, NAMESPACE_URL
 actions=[]
 def uid():
-    return str(uuid5(NAMESPACE_URL,'ig-share-v1.3.1/'+str(len(actions)))).upper()
+    return str(uuid5(NAMESPACE_URL,'ig-share-v1.4.0/'+str(len(actions)))).upper()
 
 def add(kind, label=None, **kw):
     key=uid()
@@ -63,7 +63,7 @@ def interpolate(prefix,value,suffix):
             'attachmentsByRange':{'{%d, 1}'%len(prefix):value}},
             'WFSerializationType':'WFTextTokenString'}
 
-add('comment',WFCommentActionText='Meta Media Downloader 1.3.1 • 公開貼文預覽，僅限有權保存的內容。')
+add('comment',WFCommentActionText='Meta Media Downloader 1.4.0 • 公開貼文預覽，僅限有權保存的內容。')
 raw=add('gettext','分享內容',WFTextActionText=token({'Type':'ExtensionInput'}))
 host=r'https://(?:(?:www|m)\.)?instagram\.com/'
 route=r'(?:[A-Za-z0-9_.]{1,30}/)?(p|reels?|tv)/([A-Za-z0-9_-]{3,64})'
@@ -124,7 +124,42 @@ add('conditional',WFControlFlowMode=1,GroupingIdentifier=group)
 photo_route=match(page,r'^https://www\.(?:instagram\.com/p|threads\.com)/','圖片貼文')
 require(photo_route,'公開頁面沒有影片直連，未儲存封面。')
 image=media('image','圖片')
-add('gettext','圖片來源',WFTextActionText=token(image))
+# Only request an embed for a single numeric Instagram photo, never a Reel or Threads.
+def when(value):
+    key=uid()
+    add('conditional',WFControlFlowMode=0,GroupingIdentifier=key,WFCondition=100,
+        WFInput={'Type':'Variable','Variable':attachment(value)})
+    return key
+
+def fallback(key,label,notice=False):
+    add('conditional',WFControlFlowMode=1,GroupingIdentifier=key)
+    if notice:
+        add('alert',WFAlertActionTitle='僅取得貼文預覽',WFAlertActionMessage='公開嵌入頁沒有可核對的照片。繼續可預覽縮圖，取消則停止。',WFAlertActionCancelButtonShown=True)
+    add('gettext',label+'預覽',WFTextActionText=token(image))
+    add('conditional',label,WFControlFlowMode=2,GroupingIdentifier=key)
+
+ig_photo=match(page,r'^https://www\.instagram\.com/p/','IG 圖片來源')
+ig_group=when(ig_photo)
+single_pattern=r"""\Ahttps://(?:[a-zA-Z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\?#]*/([0-9]{5,30}_[0-9]{5,30})_[^/\s"'<>\\?#]+\.jpg(?:\?[^\s"'<>\\#]*)?\z"""
+single=match(image,single_pattern,'單張預覽')
+single_group=when(single)
+stem=replace(single,single_pattern,'$1','媒體編號')
+embed_url=replace(page,r'/$','/embed/','公開嵌入網址')
+embed=add('downloadurl','公開嵌入頁',WFURL=token(embed_url),WFHTTPMethod='GET')
+verified=match(embed,interpolate(r"""data-permalink=["']https://www\.instagram\.com/p/""",code,r"""/(?:\?|["'])"""),'核對嵌入頁')
+verified_group=when(verified)
+# Exclude avatars, related thumbnails and srcset variants.
+photo_pattern=r"""<img\s+(?=[^>]*?\bclass=["']EmbeddedMediaImage["'])[^>]*?\bsrc=["'](https://(?:[a-zA-Z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\?#]+\.jpg(?:\?[^\s"'<>\\#]*)?)["']"""
+photos=match(embed,photo_pattern,'嵌入照片')
+direct=replace(photos,photo_pattern,'$1','公開照片網址')
+same=match(direct,interpolate(r'\Ahttps://[^\s?#]+/',stem,'_'),'核對首張照片')
+same_group=when(same)
+add('gettext','已核對的公開照片',WFTextActionText=token(direct))
+fallback(same_group,'媒體核對結果',True)
+fallback(verified_group,'貼文核對結果',True)
+fallback(single_group,'照片來源')
+fallback(ig_group,'圖片來源')
+
 chosen=add('conditional','預覽來源',WFControlFlowMode=2,GroupingIdentifier=group)
 decoded=replace(chosen,r'&(?:amp|#38|#x26);','&','還原網址')
 urls=match(decoded,r"""(?m)^https://(?:[a-zA-Z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\?#]+\.(?:jpg|jpeg|png|webp|mp4)(?:\?[^\s"'<>\\#]*)?$""",'驗證媒體')
@@ -136,13 +171,13 @@ add("repeat.each",WFControlFlowMode=0,GroupingIdentifier=loop,WFInput=attachment
 url={"Type":"Variable","VariableName":"Repeat Item"}
 file=add('downloadurl','媒體檔案',WFURL=token(url),WFHTTPMethod='GET')
 add('previewdocument',WFInput=attachment(file))
-add('alert',WFAlertActionTitle='儲存至照片？',WFAlertActionMessage='這是公開預覽，可能是封面。確認內容正確後再儲存。',WFAlertActionCancelButtonShown=True)
+add('alert',WFAlertActionTitle='儲存至照片？',WFAlertActionMessage='公開媒體可能是封面或部分輪播。確認內容正確後再儲存。',WFAlertActionCancelButtonShown=True)
 add('savetocameraroll',WFInput=attachment(file))
 add("repeat.each",WFControlFlowMode=2,GroupingIdentifier=loop,UUID=uid())
-share=dict(workflow,WFWorkflowName='Meta Media Downloader 1.3.1',WFWorkflowActions=actions,
+share=dict(workflow,WFWorkflowName='Meta Media Downloader 1.4.0',WFWorkflowActions=actions,
            WFWorkflowInputContentItemClasses=['WFURLContentItem','WFStringContentItem',
            'WFRichTextContentItem','WFAppContentItem','WFSafariWebPageContentItem'])
-dest=ROOT/'Meta-Media-Downloader-1.3.1-unsigned.shortcut'
+dest=ROOT/'Meta-Media-Downloader-1.4.0-unsigned.shortcut'
 dest.write_bytes(plistlib.dumps(share,fmt=plistlib.FMT_BINARY,sort_keys=False))
 assert plistlib.loads(dest.read_bytes())==share
 print('Share workflow round trip OK',len(actions))
