@@ -94,3 +94,12 @@ assert run(thread,meta)==([thread],False)
 for bad in [thread+' '+post,thread.replace('.com','.com.invalid'),thread.replace('@demo','..'),thread.replace('https:','http:')]:
     assert run(bad,meta+img)==([],False)
 print('18 additional Threads and cross-platform cases OK')
+def canonical_link(u):
+    return '<link href="'+u+'" rel="canonical">'
+assert run(post,canonical_link(post)+img)==([post,pic],True)
+assert run(thread,canonical_link(thread)+img)==([thread,pic],True)
+assert run(post,canonical_link(post)+meta+img)==([post],False)
+assert run(post,canonical_link(thread)+img)==([post],False)
+assert run(post,'Plain text')==([post],False)
+assert run(post,canonical.replace('/p/','/demo/p/')+img)==([post,pic],True)
+print('6 metadata cases OK')
