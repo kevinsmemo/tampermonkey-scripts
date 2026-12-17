@@ -12,9 +12,12 @@ def run(text,html):
             return values[t['OutputUUID']]
         s=t['string']
         for v in t['attachmentsByRange'].values():
-            s=s.replace('\ufffc',text if v['Type']=='ExtensionInput' else values[v['OutputUUID']])
+            s=s.replace('\ufffc',text if v['Type']=='ExtensionInput' else item if v['Type']=='Variable' else values[v['OutputUUID']])
         return s
-    for a in actions:
+    i=0
+    while i<len(actions):
+        a=actions[i]
+        i+=1
         k=a['WFWorkflowActionIdentifier'].split('actions.')[-1]
         p=a['WFWorkflowActionParameters']
         if k=='conditional':
@@ -28,6 +31,13 @@ def run(text,html):
                 if 'UUID' in p: values[p['UUID']]=result
             continue
         if not stack[-1]: continue
+        if k=='repeat.each':
+            if p['WFControlFlowMode']==0:
+                queue=read(p['WFInput']).splitlines();start=i;item=queue.pop(0)
+            elif queue:
+                i=start;item=queue.pop(0)
+            else:return gets,True
+            continue
         if k=='exit':return gets,False
         if k=='gettext':result=read(p['WFTextActionText'])
         elif k=='text.match':
@@ -41,7 +51,7 @@ def run(text,html):
             result=html if len(gets)==1 else 'binary'
         elif k=='savetocameraroll':
             assert read(p['WFInput'])=='binary' and len(stack)==1
-            return gets,True
+            continue
         else:assert k in ['comment','alert','previewdocument']
         if 'UUID' in p: values[p['UUID']]=result
     raise AssertionError
@@ -59,9 +69,13 @@ for bad in ['','https://instagram.com.example.org/p/AbC_12/',post+'\n'+post,post
     assert run(bad,canonical+img)==([],False),bad
 for good in [post,'看這篇 '+post+'?igsh=example',post.rstrip('/'),post.replace('www.',''),post.replace('/p/','/demo/p/')]:
     assert run(good,canonical+img)==([post,pic],True),good
-for bad in ['',img,canonical,canonical.replace('AbC','abc')+img,canonical+img.replace('.com/','.com.example.org/'),canonical+img+img,canonical+img.replace('jpg','html')]:
+for bad in ['',img,canonical,canonical.replace('AbC','abc')+img,canonical+img.replace('.com/','.com.example.org/'),canonical+img.replace('jpg','exe'),canonical+img.replace('jpg','html')]:
     assert run(post,bad)==([post],False),bad
 assert run(reel,canonical+img)==([reel],False)
 assert run(reel,canonical+img+vid)==([reel,movie],True)
 assert run(post,canonical+vid+img)==([post,movie],True)
-print('22 offline workflow scenarios OK')
+second=pic.replace('a.jpg','b.jpg')
+assert run(post,canonical+img+img.replace('a.jpg','b.jpg'))==([post,pic,second],True)
+assert run(post,canonical+img*21)==([post],False)
+assert run(reel,canonical+vid.replace("mp4","jpg"))==([reel],False)
+print('25 offline workflow scenarios OK')
