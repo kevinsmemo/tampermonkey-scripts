@@ -2,7 +2,7 @@
 import re
 from build import share,actions
 
-def run(text,html):
+def run(text,html,embed=''):
     values={}
     stack=[True]
     gets=[]
@@ -45,10 +45,10 @@ def run(text,html):
             if isinstance(pattern,dict): pattern=read(pattern)
             result='\n'.join(m[0] for m in re.finditer(pattern.replace(r'\z',r'\Z'),read(p['text'])))
         elif k=='text.replace':
-            result=re.sub(p['WFReplaceTextFind'],p['WFReplaceTextReplace'].replace('$',chr(92)),read(p['WFInput']))
+            result=re.sub(p['WFReplaceTextFind'].replace(chr(92)+'z',chr(92)+'Z'),p['WFReplaceTextReplace'].replace('$',chr(92)),read(p['WFInput']))
         elif k=='downloadurl':
             gets.append(read(p['WFURL']))
-            result=html if len(gets)==1 else 'binary'
+            result=html if len(gets)==1 else embed if gets[-1].endswith('/embed/') else 'binary'
         elif k=='savetocameraroll':
             assert read(p['WFInput'])=='binary' and len(stack)==1
             continue
@@ -103,3 +103,17 @@ assert run(post,canonical_link(thread)+img)==([post],False)
 assert run(post,'Plain text')==([post],False)
 assert run(post,canonical.replace('/p/','/demo/p/')+img)==([post,pic],True)
 print('6 metadata cases OK')
+base='https://s.cdninstagram.com/v/123456_7891011_a.jpg'
+preview=base+'?crop=640'
+primary=base+'?size=large'
+page_html=canonical+img.replace(pic.replace('&','&amp;'),preview)
+perma='<div data-permalink="'+post+'?utm_source=demo">'
+photo='<img class="EmbeddedMediaImage" src="'+primary+'">'
+probe=post+'embed/'
+assert run(post,page_html,perma+photo)==([post,probe,primary],True)
+for invalid in ['',perma,perma+photo.replace('123456','123457'),perma+photo.replace('EmbeddedMediaImage','Avatar'),perma+photo.replace('.com/','.com.invalid/'),perma.replace('AbC','BAD')+photo]:
+    assert run(post,page_html,invalid)==([post,probe,preview],True)
+assert run(post,page_html,perma+photo+photo.replace('123456','223456'))==([post,probe,primary,primary.replace('123456','223456')],True)
+assert run(thread,page_html.replace(post,thread),perma+photo)==([thread,preview],True)
+assert run(post,page_html+vid,perma+photo)==([post,movie],True)
+print('10 embed cases OK')
