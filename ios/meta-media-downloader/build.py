@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Build an unsigned Apple Shortcuts workflow from reviewed local JS."""
+"""Build one native Instagram share shortcut."""
 import plistlib
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parent
-JS_ID='2F8D1C03-99E9-4B7C-A991-34720409A101'
-GET_ID='2F8D1C03-99E9-4B7C-A991-34720409A102'
 
 def action(name, **params):
     return {'WFWorkflowActionIdentifier':'is.workflow.actions.'+name,'WFWorkflowActionParameters':params}
@@ -20,7 +18,7 @@ def output(uuid,name):
     return {'Type':'ActionOutput','OutputUUID':uuid,'OutputName':name}
 
 workflow={
-    'WFWorkflowName':'Meta Safari 1.1.0',
+    'WFWorkflowName':'IG 儲存 1.2.0',
     'WFWorkflowClientVersion':'3036.0.4',
     'WFWorkflowMinimumClientVersion':900,
     'WFWorkflowMinimumClientVersionString':'900',
@@ -29,26 +27,11 @@ workflow={
     'WFWorkflowTypes':['ActionExtension'],
     'WFWorkflowInputContentItemClasses':['WFSafariWebPageContentItem'],
     'WFWorkflowHasShortcutInputVariables':True,
-    'WFWorkflowActions':[
-        action('comment',WFCommentActionText='1.1.0 — Safari only. One visible authorized media per run. No third-party service, no private API. No automatic retries.'),
-        action('runjavascriptonwebpage',UUID=JS_ID,WFInput=attachment({'Type':'ExtensionInput'}),WFJavaScript=(ROOT/'extract.js').read_text()),
-        action('downloadurl',UUID=GET_ID,WFURL=token(output(JS_ID,'JavaScript Result')),WFHTTPMethod='GET'),
-        action('savetocameraroll',WFInput=attachment(output(GET_ID,'Contents of URL'))),
-    ]
 }
-path=ROOT/'Meta-Safari-1.1.0-unsigned.shortcut'
-path.write_bytes(plistlib.dumps(workflow,fmt=plistlib.FMT_BINARY,sort_keys=False))
-loaded=plistlib.loads(path.read_bytes())
-assert loaded==workflow
-assert loaded['WFWorkflowActions'][1]['WFWorkflowActionParameters']['WFJavaScript']==(ROOT/'extract.js').read_text()
-assert [a['WFWorkflowActionIdentifier'] for a in loaded['WFWorkflowActions']]==['is.workflow.actions.'+n for n in ['comment','runjavascriptonwebpage','downloadurl','savetocameraroll']]
-print('Plist round-trip, embedded source, four-action allowlist: OK')
-
-# A separate extension keeps Safari-only actions out of the Instagram route.
 from uuid import uuid5, NAMESPACE_URL
 actions=[]
 def uid():
-    return str(uuid5(NAMESPACE_URL,'ig-share-v1.1.0/'+str(len(actions)))).upper()
+    return str(uuid5(NAMESPACE_URL,'ig-share-v1.2.0/'+str(len(actions)))).upper()
 
 def add(kind, label=None, **kw):
     key=uid()
@@ -80,7 +63,7 @@ def interpolate(prefix,value,suffix):
             'attachmentsByRange':{'{%d, 1}'%len(prefix):value}},
             'WFSerializationType':'WFTextTokenString'}
 
-add('comment',WFCommentActionText='IG 儲存 1.1.0 • 公開貼文預覽，僅限有權保存的內容。')
+add('comment',WFCommentActionText='IG 儲存 1.2.0 • 公開貼文預覽，僅限有權保存的內容。')
 raw=add('gettext','分享內容',WFTextActionText=token({'Type':'ExtensionInput'}))
 host=r'https://(?:(?:www|m)\.)?instagram\.com/'
 route=r'(?:[A-Za-z0-9_.]{1,30}/)?(p|reels?|tv)/([A-Za-z0-9_-]{3,64})'
@@ -96,9 +79,11 @@ def tag(prop):
     return r"""<meta(?=\s)(?=[^>]*?\bproperty\s*=\s*["']og:"""+prop+r"""["'])[^>]*?\scontent\s*=\s*["']"""
 identity=match(html,interpolate(tag('url')+host+r'(?:[\w.]+/)?(?:p|reels?|tv)/',code,
                               r"""(?=[/?#"' ])"""),'核對貼文')
-require(identity,'無法核對公開貼文，可能需要登入。已停止，請改用 Safari 版。')
+require(identity,'無法核對公開貼文，可能需要登入。已停止，')
 def media(prop,label):
     pattern=tag(prop)+r"""(https://(?:[A-Za-z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\]+)["'][^>]*>"""
+    extensions = 'mp4' if prop.startswith('video') else '(?:jpg|jpeg|png|webp)'
+    pattern=pattern.replace(r"""[^\s"'<>\\]+""",r"""[^\s"'<>\\?#]+\."""+extensions+r"""(?:\?[^\s"'<>\\#]*)?""")
     found=match(html,pattern,label+'標籤')
     return replace(found,pattern,'$1',label+'網址')
 
@@ -110,21 +95,27 @@ add('conditional',WFControlFlowMode=0,GroupingIdentifier=group,WFCondition=100,
 add('gettext','影片來源',WFTextActionText=token(video))
 add('conditional',WFControlFlowMode=1,GroupingIdentifier=group)
 photo_route=match(page,r'^https://www\.instagram\.com/p/','圖片貼文')
-require(photo_route,'公開頁面沒有影片直連，未儲存封面。請改用 Safari 版。')
+require(photo_route,'公開頁面沒有影片直連，未儲存封面。')
 image=media('image','圖片')
 add('gettext','圖片來源',WFTextActionText=token(image))
 chosen=add('conditional','預覽來源',WFControlFlowMode=2,GroupingIdentifier=group)
 decoded=replace(chosen,r'&(?:amp|#38|#x26);','&','還原網址')
-url=match(decoded,r"""\Ahttps://(?:[a-zA-Z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\?#]+\.(?:jpg|jpeg|png|webp|mp4)(?:\?[^\s"'<>\\#]*)?\z""",'驗證媒體')
-require(url,'找不到唯一支援的媒體直連。請改用 Safari 版。')
+urls=match(decoded,r"""(?m)^https://(?:[a-zA-Z0-9-]+\.)+(?:cdninstagram\.com|fbcdn\.net)/[^\s"'<>\\?#]+\.(?:jpg|jpeg|png|webp|mp4)(?:\?[^\s"'<>\\#]*)?$""",'驗證媒體')
+require(urls,'找不到支援的媒體直連。')
+limit=match(decoded,r"\A(?:[^\r\n]+\r?\n){0,19}[^\r\n]+\z","檢查數量")
+require(limit,"媒體清單格式異常或超過 20 項，已停止。")
+loop=uid()
+add("repeat.each",WFControlFlowMode=0,GroupingIdentifier=loop,WFInput=attachment(urls))
+url={"Type":"Variable","VariableName":"Repeat Item"}
 file=add('downloadurl','媒體檔案',WFURL=token(url),WFHTTPMethod='GET')
 add('previewdocument',WFInput=attachment(file))
-add('alert',WFAlertActionTitle='儲存至照片？',WFAlertActionMessage='僅取得一個公開預覽，可能是封面。確認內容正確後再儲存。',WFAlertActionCancelButtonShown=True)
+add('alert',WFAlertActionTitle='儲存至照片？',WFAlertActionMessage='這是公開預覽，可能是封面。確認內容正確後再儲存。',WFAlertActionCancelButtonShown=True)
 add('savetocameraroll',WFInput=attachment(file))
-share=dict(workflow,WFWorkflowName='IG 儲存 1.1.0',WFWorkflowActions=actions,
+add("repeat.each",WFControlFlowMode=2,GroupingIdentifier=loop,UUID=uid())
+share=dict(workflow,WFWorkflowName='IG 儲存 1.2.0',WFWorkflowActions=actions,
            WFWorkflowInputContentItemClasses=['WFURLContentItem','WFStringContentItem',
            'WFRichTextContentItem','WFAppContentItem','WFSafariWebPageContentItem'])
-dest=ROOT/'IG-Share-1.1.0-unsigned.shortcut'
+dest=ROOT/'IG-Share-1.2.0-unsigned.shortcut'
 dest.write_bytes(plistlib.dumps(share,fmt=plistlib.FMT_BINARY,sort_keys=False))
 assert plistlib.loads(dest.read_bytes())==share
 print('Share workflow round trip OK',len(actions))
