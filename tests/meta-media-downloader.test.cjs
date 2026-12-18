@@ -15,12 +15,28 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,walkCarousel};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
   const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
   const th=api.initThreads(),ig=api.initInstagram();
+  for(const start of [0,1,3]){
+    let i=start;const read=()=>({key:String(i),file:{url:'media'+i}});
+    const arrow=d=>d==='prev'?i>0:i<3;
+    const move=async d=>{i+=d==='prev'?-1:1;return read();};
+    const result=await ig.walkCarousel(read,arrow,move,()=>true);
+    check(result.complete&&result.items.map(x=>x.url).join(',')==='media0,media1,media2,media3','carousel ordered from '+start);
+    check(i===start,'restore original slide '+start);
+  }
+  {
+    let i=0;const read=()=>({key:String(i),file:i===1?null:{url:'media'+i}});
+    const result=await ig.walkCarousel(read,d=>d==='prev'?i>0:i<2,async d=>{i+=d==='prev'?-1:1;return read();},()=>true);
+    check(result.complete&&result.items[1]===null&&i===0,'missing media retained as gap');
+    const capped=await ig.walkCarousel(read,d=>d==='prev'?i>0:i<2,async d=>{i+=d==='prev'?-1:1;return read();},()=>true,1);
+    check(!capped.complete&&i===0,'bounded traversal restores');
+  }
+
   check(api.settings.metadata===false&&api.settings.debug&&!('extra' in api.settings),'settings validation');
   check(api.normalizeSettings({metadata:'false'}).metadata===true,'settings defaults');
   check(api.mediaURL('https://s.fbcdn.net/a.mp4')!==null,'allowed media');
