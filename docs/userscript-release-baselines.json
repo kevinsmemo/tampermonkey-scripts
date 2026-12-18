@@ -20,9 +20,9 @@
     },
     {
       "script": "page-video-downloader",
-      "previousVersion": "1.4.0",
-      "version": "1.4.1",
-      "sourceCommit": "96c6fcd67b3e2ed4a2893be1805bb482c3b78f3a",
+      "previousVersion": "1.4.1",
+      "version": "3.5.0",
+      "sourceCommit": "e11f24449cf9d0f594b08b37bf7f4b6ebdf80647",
       "path": "scripts/page-video-downloader.user.js",
       "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/page-video-downloader.user.js"
     }
