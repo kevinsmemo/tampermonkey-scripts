@@ -124,7 +124,8 @@
     all:'<path d="M7 17H6a5 5 0 0 1-1-9.9A7 7 0 0 1 18 8a4.5 4.5 0 0 1 1 8.9h-2M12 11v10m-4-4 4 4 4-4"/>',
     done:'<path d="m5 12 4 4L19 6"/>',
     error:'<path d="M12 4v10m0 4v1"/>',
-    busy:'<path d="M12 3a9 9 0 1 1-9 9"/>'
+    busy:'<path d="M12 3a9 9 0 1 1-9 9"/>',
+    still:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-9 8"/>'
     };
     button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[name]+'</svg>';
   }
@@ -274,7 +275,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.4.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -517,6 +518,59 @@
           onerror:()=>done(null),ontimeout:()=>done(null),onabort:()=>done(null)});
       }catch(_){done(null);}
     });
+  }
+
+  // 8.5.0: decode one frame of a CDN video locally and return it as PNG.
+  // The page's own decoder renders the frame; PNG adds no second lossy step.
+  function videoFrame(bytes,timeout=20000){
+    return new Promise((resolve,reject)=>{
+      const url=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+      const v=document.createElement('video');
+      let timer=0,finished=false;
+      // Detach handlers first: clearing src fires error/emptied events.
+      const done=(err,blob)=>{if(finished)return;finished=true;clearTimeout(timer);v.onerror=v.onseeked=v.onloadeddata=null;
+        v.removeAttribute('src');v.load();URL.revokeObjectURL(url);err?reject(err):resolve(blob);};
+      timer=setTimeout(()=>done(new Error('Frame timed out')),timeout);
+      v.muted=true;v.playsInline=true;v.preload='auto';
+      v.onerror=()=>done(new Error('Frame decode failed'));
+      v.onloadeddata=()=>{
+        // A photo story is static; 0.5 s avoids an empty first frame on
+        // players that paint late, and stays inside even 1 s clips.
+        const t=Math.min(0.5,(v.duration||1)/2);
+        v.onseeked=()=>{
+          if(!v.videoWidth||!v.videoHeight){done(new Error('Frame has no size'));return;}
+          const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+          c.getContext('2d').drawImage(v,0,0);
+          c.toBlob(b=>b?done(null,b):done(new Error('PNG encode failed')),'image/png');
+        };
+        v.currentTime=t;
+      };
+      v.src=url;
+    });
+  }
+
+  async function saveStill(file,meta,valid=()=>true){
+    // Prefer the highest DASH video track (no audio needed for a frame).
+    const sources=[file.dash?.video,file.url].filter((u,i,a)=>u&&metadataHost(u)&&a.indexOf(u)===i);
+    if(!sources.length)throw Error('Only HTTPS Meta CDN media is allowed');
+    let png=null;
+    for(const src of sources){
+      const raw=await readMediaForMetadata(src);
+      if(!valid())return 'cancelled';
+      if(!raw)continue;
+      try{png=await videoFrame(raw);}catch(_){png=null;}
+      if(!valid())return 'cancelled';
+      if(png)break;
+    }
+    if(!png)throw new Error('Still frame failed; no automatic retry');
+    let parts=[png];
+    if(settings.metadata){
+      const result=xmpEmbed(new Uint8Array(await png.arrayBuffer()),xmpPacket(meta),true);
+      if(result?.mime==='image/png')parts=result.parts;
+    }
+    if(!valid())return 'cancelled';
+    await downloadOne(new Blob(parts,{type:'image/png'}),mediaName(file,meta,'.png'));
+    runtime.log('still','png');return 'still';
   }
 
   async function saveMedia(file,meta,valid=()=>true){

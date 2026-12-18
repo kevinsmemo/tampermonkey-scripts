@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      8.4.0
+// @version      8.5.0
 // @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -198,7 +198,8 @@
     all:'<path d="M7 17H6a5 5 0 0 1-1-9.9A7 7 0 0 1 18 8a4.5 4.5 0 0 1 1 8.9h-2M12 11v10m-4-4 4 4 4-4"/>',
     done:'<path d="m5 12 4 4L19 6"/>',
     error:'<path d="M12 4v10m0 4v1"/>',
-    busy:'<path d="M12 3a9 9 0 1 1-9 9"/>'
+    busy:'<path d="M12 3a9 9 0 1 1-9 9"/>',
+    still:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-9 8"/>'
     };
     button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[name]+'</svg>';
   }
@@ -348,7 +349,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.4.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -591,6 +592,59 @@
           onerror:()=>done(null),ontimeout:()=>done(null),onabort:()=>done(null)});
       }catch(_){done(null);}
     });
+  }
+
+  // 8.5.0: decode one frame of a CDN video locally and return it as PNG.
+  // The page's own decoder renders the frame; PNG adds no second lossy step.
+  function videoFrame(bytes,timeout=20000){
+    return new Promise((resolve,reject)=>{
+      const url=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+      const v=document.createElement('video');
+      let timer=0,finished=false;
+      // Detach handlers first: clearing src fires error/emptied events.
+      const done=(err,blob)=>{if(finished)return;finished=true;clearTimeout(timer);v.onerror=v.onseeked=v.onloadeddata=null;
+        v.removeAttribute('src');v.load();URL.revokeObjectURL(url);err?reject(err):resolve(blob);};
+      timer=setTimeout(()=>done(new Error('Frame timed out')),timeout);
+      v.muted=true;v.playsInline=true;v.preload='auto';
+      v.onerror=()=>done(new Error('Frame decode failed'));
+      v.onloadeddata=()=>{
+        // A photo story is static; 0.5 s avoids an empty first frame on
+        // players that paint late, and stays inside even 1 s clips.
+        const t=Math.min(0.5,(v.duration||1)/2);
+        v.onseeked=()=>{
+          if(!v.videoWidth||!v.videoHeight){done(new Error('Frame has no size'));return;}
+          const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+          c.getContext('2d').drawImage(v,0,0);
+          c.toBlob(b=>b?done(null,b):done(new Error('PNG encode failed')),'image/png');
+        };
+        v.currentTime=t;
+      };
+      v.src=url;
+    });
+  }
+
+  async function saveStill(file,meta,valid=()=>true){
+    // Prefer the highest DASH video track (no audio needed for a frame).
+    const sources=[file.dash?.video,file.url].filter((u,i,a)=>u&&metadataHost(u)&&a.indexOf(u)===i);
+    if(!sources.length)throw Error('Only HTTPS Meta CDN media is allowed');
+    let png=null;
+    for(const src of sources){
+      const raw=await readMediaForMetadata(src);
+      if(!valid())return 'cancelled';
+      if(!raw)continue;
+      try{png=await videoFrame(raw);}catch(_){png=null;}
+      if(!valid())return 'cancelled';
+      if(png)break;
+    }
+    if(!png)throw new Error('Still frame failed; no automatic retry');
+    let parts=[png];
+    if(settings.metadata){
+      const result=xmpEmbed(new Uint8Array(await png.arrayBuffer()),xmpPacket(meta),true);
+      if(result?.mime==='image/png')parts=result.parts;
+    }
+    if(!valid())return 'cancelled';
+    await downloadOne(new Blob(parts,{type:'image/png'}),mediaName(file,meta,'.png'));
+    runtime.log('still','png');return 'still';
   }
 
   async function saveMedia(file,meta,valid=()=>true){
@@ -1808,7 +1862,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 8.4.0 Threads loaded');
+  console.info('[Meta Media Downloader] 8.5.0 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -2473,7 +2527,16 @@
       if(parsed.files.length!==1||parsed.missing)return null;
       const dash=parsed.files[0].type==='video'?dashBest(pick[0].video_dash_manifest):null;
       const files=dash?[{...parsed.files[0],dash}]:parsed.files;
-      return {...parsed,files,owner:parsed.owner||identity.owner,total:1,missing:0};
+      return {...parsed,files,owner:parsed.owner||identity.owner,total:1,missing:0,photoWithMusic:photoWithMusic(pick[0],dash)};
+    }
+    // 8.5.0: Instagram stores "photo + music" as media_type 2 with no flag.
+    // Observed signal: the DASH video runs at 1 fps (frameRate="16384/16384")
+    // and ~25 kbps at 1080p; real stories run 24-60 fps at Mbps rates. Frame
+    // rate decides when present; bitrate counts only with a music sticker.
+    function photoWithMusic(item,dash){
+      if(!dash||Number(item?.media_type)!==2)return false;
+      if(dash.fps>0)return dash.fps<=2;
+      return dash.bandwidth>0&&dash.bandwidth<150000&&!!item.story_music_stickers?.length;
     }
     // Highest DASH video (by height, then bandwidth) plus the best audio of
     // an on-demand manifest; both must be direct CDN MP4 files.
@@ -2483,12 +2546,13 @@
       const reps=[...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m=>{
         const attr=k=>(new RegExp('\\b'+k+'="([^"]*)"').exec(m[1])||[])[1];
         const base=(/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2])||[])[1];
-        return {mime:attr('mimeType'),height:Number(attr('height'))||0,bw:Number(attr('bandwidth'))||0,
+        const rate=/^(\d+)(?:\/(\d+))?$/.exec(attr('frameRate')||''),fps=rate?Number(rate[1])/Number(rate[2]||1):0;
+        return {mime:attr('mimeType'),height:Number(attr('height'))||0,bw:Number(attr('bandwidth'))||0,fps,
           url:base?igAsset(decode(base.trim()),'video'):null};
       }).filter(r=>r.url);
       const best=(type,key)=>reps.filter(r=>r.mime===type).sort((a,b)=>key(b)-key(a))[0];
       const video=best('video/mp4',r=>r.height*1e9+r.bw),audio=best('audio/mp4',r=>r.bw);
-      return video&&audio?{video:video.url,audio:audio.url,height:video.height}:null;
+      return video&&audio?{video:video.url,audio:audio.url,height:video.height,fps:video.fps,bandwidth:video.bw}:null;
     }
     function storyJSONRoots(doc){
       const roots=[];
@@ -2498,6 +2562,16 @@
         try{roots.push(JSON.parse(str));}catch(_){}
       }
       return roots;
+    }
+    // scan() runs often; parse the page JSON at most every 3 s per story
+    // until it proves photo + music (SPA navigation may load it later).
+    let stillProbe={key:null,value:false,at:0};
+    function storyIsPhotoWithMusic(identity){
+      if(!identity)return false;
+      const now=Date.now();
+      if(stillProbe.key!==identity.key||!stillProbe.value&&now-stillProbe.at>3000)
+        stillProbe={key:identity.key,at:now,value:!!storyReelPick(storyJSONRoots(document),identity)?.photoWithMusic};
+      return stillProbe.value;
     }
     async function resolveStory(scope,identity){
       if(identity.id){
@@ -2588,7 +2662,7 @@
     }
 
     function controls(scope,key,resolver,owner,options={}){
-      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false,gridPortal=false}=options;
+      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false,gridPortal=false,stillResolver=null}=options;
       if((thumbnail||key.startsWith('avatar:'))?!settings.thumbnails:!settings.fullMedia)return;
       const mediaOverlay=!floating&&!portal&&!gridPortal&&!key.startsWith('avatar:');
       // Post buttons belong to the media, never the native header menu.
@@ -2613,6 +2687,13 @@
         all.type='button';all.dataset.action='all';all.title=titles.all;
         all.setAttribute('aria-label',titles.all);icon(all,'all');group.append(all);
       }
+      // 8.5.0: photo + music stories also offer a still image of the frame.
+      const still=stillResolver?document.createElement('button'):null;
+      if(still){
+        still.type='button';still.dataset.action='still';still.title=still.ariaLabel='存成圖片（從 1080p 畫面擷取 PNG）';
+        still.setAttribute('aria-label',still.title);icon(still,'still');group.append(still);
+      }
+      const buttons=[current,all,still].filter(Boolean);
       let busy=false;
       async function act(event,mode){
         if(!trustedDownload(event))return;
@@ -2621,17 +2702,17 @@
         if(!validate()){
           current.title='頁面已切換，請重新選取目前貼文';scheduleIG();return;
         }
-        const button=mode==='all'?all:current;
+        const button=mode==='all'?all:mode==='still'?still:current;
         if(!button)return;
-        busy=true;current.disabled=true;if(all)all.disabled=true;
+        busy=true;for(const b of buttons)b.disabled=true;
         const currentPath=location.pathname;
         const job=runtime.start(downloadJobKey('IG',key,mode,
           mode==='current'&&!floating&&!portal?captureCurrent(host):null));
-        if(!job){busy=false;current.disabled=false;if(all)all.disabled=false;button.title='已在下載中';return;}
+        if(!job){busy=false;for(const b of buttons)b.disabled=false;button.title='已在下載中';return;}
         let outcome='cancelled',message='下載已取消';
         icon(button,'busy');button.title='解析中…';
         try{
-          const data=await (mode==='all'?allResolver():resolver());
+          const data=await (mode==='all'?allResolver():mode==='still'?stillResolver():resolver());
           if(currentPath!==location.pathname||!group.isConnected||!validate())return;
           const files=data?.files||[];
           if(!files.length){
@@ -2661,7 +2742,8 @@
             if(!stillValid())return;
             runtime.progress(job,i+1,files.length);
             const ordinal=files[i].position||(common.total===1||avatar?1:null);
-            const status=await saveMedia(files[i],{...common,ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;
+            const status=await (mode==='still'?saveStill(files[i],{...common,ordinal},stillValid):saveMedia(files[i],{...common,ordinal},stillValid));
+            if(status==='cancelled')return;if(status==='original')originalOnly++;
           }
           outcome=data.missing?'partial':'done';
           const lost=data.missingPositions?.length?'第 '+data.missingPositions.join('、')+' 張':'';
@@ -2671,13 +2753,14 @@
           button.title=data.missing?message:'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
         }catch(error){outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';icon(button,'error');button.title=message;}
         finally{runtime.finish(job,outcome,message);setTimeout(()=>{
-          busy=false;current.disabled=false;if(all)all.disabled=false;
-          icon(current,'current');if(all)icon(all,'all');
+          busy=false;for(const b of buttons)b.disabled=false;
+          icon(current,'current');if(all)icon(all,'all');if(still)icon(still,'still');
         },2200);}
       }
       group.addEventListener('pointerdown',e=>e.stopPropagation());
       current.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'current');});
       if(all)all.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'all');});
+      if(still)still.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'still');});
       let row=null;
       if(gridPortal){group.hidden=true;ensureGridLayer().appendChild(group);}
       else if(floating||portal)document.body.append(group);
@@ -3153,7 +3236,12 @@
         const s=storyScope();
         const key='story:'+story.key;
         let group=document.querySelector('.'+CLASS+'[data-meta-media-key="'+CSS.escape(key)+'"]');
-        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key});
+        const stillResolver=storyIsPhotoWithMusic(story)?async()=>{
+          const data=storyReelPick(storyJSONRoots(document),story);
+          return data?.photoWithMusic?data:{files:[],missing:1};
+        }:null;
+        if(group&&!!group.querySelector('[data-action="still"]')!==!!stillResolver){group.remove();group=null;}
+        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key,stillResolver});
         if(group){
           group.classList.add(CLASS+'-story-inset');
           positionStoryToolbar(group);
@@ -3273,7 +3361,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.4.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.5.0 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();

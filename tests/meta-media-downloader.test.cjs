@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
     .replace('  registerSettings();applyMediaPreferences();','  return {mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -278,6 +278,15 @@ async function runSuite(source) {
     check(api.mergeDashTracks(file(1,90000,1000,[[0,[1]]],{trFlags:0x801}),a)===null,'reject composition offsets without edit list');
     check(api.mergeDashTracks(file(1,90000,1000,[[0,[1]]],{trFlags:0x801,edts:1000}),a)!==null,'accept composition offsets with edit list');
     check(api.mergeDashTracks(v.subarray(0,40),a)===null,'reject non-fragmented input');
+    // 8.5.0 photo + music detection.
+    const music={media_type:2,story_music_stickers:[{id:'1'}]};
+    check(ig.photoWithMusic(music,{fps:1,bandwidth:24963})===true,'1 fps DASH video is a photo with music');
+    check(ig.photoWithMusic(music,{fps:30,bandwidth:24963})===false,'real frame rate wins over low bitrate');
+    check(ig.photoWithMusic(music,{fps:0,bandwidth:30000})===true&&ig.photoWithMusic({media_type:2},{fps:0,bandwidth:30000})===false,'bitrate fallback needs a music sticker');
+    check(ig.photoWithMusic({media_type:1},{fps:1,bandwidth:1})===false&&ig.photoWithMusic(music,null)===false,'photos and no DASH are never flagged');
+    const mpd1=mpd.replace('height="1920"','height="1920" frameRate="16384/16384"');
+    const photo=ig.storyReelPick([{user:{username:'ocean'},items:[{...it,video_dash_manifest:mpd1,story_music_stickers:[{id:'1'}]}]}],{owner:'ocean',id:null,highlight:false});
+    check(photo?.photoWithMusic===true&&photo.files[0].dash.fps===1&&picked.photoWithMusic===false,'story reel reports photo with music from manifest');
   }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.

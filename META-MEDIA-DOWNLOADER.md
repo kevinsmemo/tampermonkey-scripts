@@ -1,9 +1,15 @@
-# Meta Media Downloader 8.4.0
+# Meta Media Downloader 8.5.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.5.0: save a photo-with-music story as an image
+- Instagram stores a photo story with music as a video (`media_type: 2`) and has no field marking it as a photo. Its image version is at most 640×1136.
+- Detection: the DASH video runs at 1 fps (`frameRate="16384/16384"`, about 25 kbps at 1080p). Real stories run at 24–60 fps. The frame rate decides when present; without it, a bitrate under 150 kbps counts only together with a music sticker.
+- A detected story gets a third button, 「存成圖片」. It reads the highest DASH video track anonymously from the CDN (the progressive MP4 is the fallback), decodes one frame at 0.5 s with the browser's own decoder, and saves it as a lossless PNG (1080×1920). Metadata, when enabled, is written into the PNG. The existing download button still saves the MP4 with music.
+- Live check (2026-12-18): the frame captured in Chrome was 1080×1920, 2.6 MB PNG, and its luma statistics matched an ffmpeg extract of the same frame. The toolbar button itself still needs a check in Tampermonkey.
 
 ## 8.4.0: highest-quality story video (DASH merge)
 - For a story resolved from the embedded reel, pick the highest DASH video representation (by height, then bandwidth) and the best audio from `video_dash_manifest`. Both must be direct CDN MP4 files.
