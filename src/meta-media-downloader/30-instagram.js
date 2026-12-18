@@ -471,7 +471,7 @@
       if(existing)return true;
       controls(scope,'post:'+identity.code,()=>resolveCurrent(scope,identity,frame,true),null,{
         host:frame,more:postMoreControl(scope,frame),
-        allResolver:()=>resolvePost(scope,identity,frame),
+        allResolver:()=>resolveAllPost(scope,identity,frame,()=>validDirectPostTarget(target,identity)),
         validate:()=>validDirectPostTarget(target,identity)
       });
       return true;
@@ -507,6 +507,103 @@
       const resolved=await resolvePost(scope,identity,exactFirst?frame:scope);
       file=matchCurrent(snapshot,resolved);
       return {...resolved,files:file?[file]:[],missing:file?0:1,code:identity.code};
+    }
+
+
+    // Only explicit "download all" may traverse the native carousel.
+    // Bound work, require a unique local arrow, and stop on user interaction.
+    async function walkCarousel(read,arrow,move,valid,limit=20){
+      const start=read();if(!start?.key)return null;
+      let current=start,back=0,forward=0,complete=false;
+      const visited=new Set([start.key]),items=[];
+      const collect=x=>{items.push(x.file||null);};
+      try{
+        while(valid()&&arrow('prev')&&back<limit){
+          const next=await move('prev',current);
+          if(!next||visited.has(next.key))return null;
+          current=next;visited.add(next.key);back++;
+        }
+        if(!valid()||arrow('prev'))return null;
+        visited.clear();visited.add(current.key);collect(current);
+        while(valid()&&arrow('next')&&forward<limit){
+          const next=await move('next',current);
+          if(!next||visited.has(next.key))break;
+          current=next;visited.add(next.key);forward++;collect(current);
+        }
+        complete=valid()&&!arrow('next')&&forward<limit;
+        return {items,complete};
+      }finally{
+        // Restore by the number of confirmed steps, not URL img_index.
+        let offset=forward-back;
+        while(valid()&&offset!==0){
+          const direction=offset>0?'prev':'next';
+          if(!arrow(direction))break;
+          const next=await move(direction,current);
+          if(!next||next.key===current.key)break;
+          current=next;offset+=offset>0?-1:1;
+        }
+      }
+    }
+    async function collectNativeCarousel(scope,identity,frame,valid){
+      if(identity.kind==='reel'||!valid()||!frame.isConnected)return null;
+      const path=location.pathname;
+      let cancelled=false;
+      const stop=e=>{if(e.isTrusted)cancelled=true;};
+      const events=['pointerdown','keydown','wheel','touchstart'];
+      const alive=()=>!cancelled&&location.pathname===path&&frame.isConnected&&scope.contains(frame)&&valid();
+      function arrow(direction){
+        const labels=direction==='next'?['Next','下一張','下一步']:['Previous','上一張','上一步'];
+        const matches=[...frame.querySelectorAll('button[aria-label],[role="button"][aria-label]')].filter(n=>
+          labels.includes(n.getAttribute('aria-label'))&&visible(n)&&!n.disabled&&n.getAttribute('aria-disabled')!=='true');
+        return matches.length===1?matches[0]:null;
+      }
+      // Never interpret an ambiguous arrow as a carousel boundary.
+      function ambiguous(){
+        return ['Next','下一張','下一步','Previous','上一張','上一步'].some(label=>
+          [...frame.querySelectorAll('button[aria-label],[role="button"][aria-label]')].filter(n=>n.getAttribute('aria-label')===label&&visible(n)).length>1);
+      }
+      function read(){
+        const snap=captureCurrent(frame);if(!snap)return null;
+        const key=snap.path||snap.poster;
+        if(!key)return null;
+        const exact=matchCurrent(snap,igCollect(document,identity));
+        const file=exact||(snap.url?{type:snap.type,url:snap.url}:null);
+        return {key,file};
+      }
+      if(ambiguous()||(!arrow('next')&&!arrow('prev')))return null;
+      async function move(direction,old){
+        const button=arrow(direction);if(!alive()||ambiguous()||!button)return null;
+        button.click();
+        let candidate=null,stable=0;
+        for(let i=0;i<20&&alive();i++){
+          await new Promise(resolve=>setTimeout(resolve,100));
+          if(!alive())return null;
+          const next=read();
+          if(next&&next.key!==old.key){
+            stable=next.key===candidate?.key?stable+1:1;candidate=next;
+            if(stable>=3)return next;
+          }else{candidate=null;stable=0;}
+        }
+        // Unknown position: do not issue further clicks or attempt restoration.
+        cancelled=true;return null;
+      }
+      for(const e of events)document.addEventListener(e,stop,true);
+      try{
+        const result=await walkCarousel(read,arrow,move,()=>alive()&&!ambiguous());
+        if(!result||cancelled||!alive())return null;
+        const files=result.items.flatMap((file,i)=>file?[{...file,position:i+1}]:[]);
+        const missing=result.items.length-files.length;
+        return {files,total:result.complete?result.items.length:null,missing:missing+(result.complete?0:1),code:identity.code};
+      }finally{for(const e of events)document.removeEventListener(e,stop,true);}
+    }
+    async function resolveAllPost(scope,identity,frame,valid){
+      const initial=await resolvePost(scope,identity,frame);
+      if(!initial.missing&&!initial.domOnly&&completeIGPost(initial,identity))return initial;
+      if(!valid())return {files:[],missing:1};
+      const collected=await collectNativeCarousel(scope,identity,frame,valid);
+      if(!valid())return {files:[],missing:1};
+      if(collected?.files.length)return {...initial,...collected,domOnly:false};
+      return initial;
     }
 
     async function resolvePost(scope,identity,domScope=scope){
@@ -802,10 +899,10 @@
             catch(error){if(error?.mmdDenied)throw error;failed++;runtime.log('save','failed');}
           }
           outcome=failed?'save-failed':data.missing?'partial':'done';
-          message=failed?'下載失敗 '+failed+'/'+files.length:data.missing?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+          message=failed?'下載失敗 '+failed+'/'+files.length:data.missing?'部分完成：已下載 '+files.length+' 個，仍有媒體未確認':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
           icon(button,failed||data.missing?'error':'done');
           button.title=failed?'失敗 '+failed+'/'+files.length:
-            data.missing?'部分完成：部分媒體未能辨識':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+            data.missing?'部分完成：已下載 '+files.length+' 個，仍有媒體未確認':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
         }catch(error){outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本次下載':'下載失敗';if(tab)tab.close();icon(button,'error');button.title=message;}
         finally{runtime.finish(job,outcome,message);if(batchKey)storyBatches.delete(batchKey);setTimeout(()=>{
           busy=false;current.disabled=false;if(all)all.disabled=false;
@@ -1318,7 +1415,7 @@
         const more=postMoreControl(article,frame);
         // Missing menu labels must not suppress the download controls.
         controls(article,'post:'+id.code,()=>resolveCurrent(article,id,frame),null,{
-          host:frame,more,allResolver:()=>resolvePost(article,id),
+          host:frame,more,allResolver:()=>resolveAllPost(article,id,frame,()=>article.isConnected&&frame.isConnected&&article.contains(frame)&&postIdentity(article)?.code===id.code),
           validate:()=>article.isConnected&&frame.isConnected&&article.contains(frame)&&postIdentity(article)?.code===id.code
         });
       }
@@ -1331,7 +1428,7 @@
            [...main.querySelectorAll('video')].filter(visible).length<=1){
           const frame=mediaHost(main);
           if(frame)controls(main,'post:'+route.code,()=>resolveCurrent(main,route,frame),null,{
-            host:frame,more:postMoreControl(main,frame),allResolver:()=>resolvePost(main,route),
+            host:frame,more:postMoreControl(main,frame),allResolver:()=>resolveAllPost(main,route,frame,()=>main.isConnected&&frame.isConnected&&main.contains(frame)&&igIdentity(location.href)?.code===route.code&&igURLs(main).size<=1&&(!igURLs(main).size||igURLs(main).has(route.code))),
             validate:()=>main.isConnected&&frame.isConnected&&main.contains(frame)&&igIdentity(location.href)?.code===route.code&&igURLs(main).size<=1&&(!igURLs(main).size||igURLs(main).has(route.code))
           });
         }
@@ -1372,7 +1469,7 @@
         const frame=mediaHost(scope)||scope;
         if(!id){bindUnidentifiedVideo(scope,frame);continue;}
         controls(scope,'post:'+id.code,()=>resolveCurrent(scope,id,frame),null,{
-          host:frame,more:postMoreControl(scope,frame),allResolver:()=>resolvePost(scope,id),
+          host:frame,more:postMoreControl(scope,frame),allResolver:()=>resolveAllPost(scope,id,frame,()=>scope.isConnected&&frame.isConnected&&scope.contains(frame)&&postIdentity(scope)?.code===id.code),
           validate:()=>scope.isConnected&&frame.isConnected&&scope.contains(frame)&&postIdentity(scope)?.code===id.code
         });
       }
@@ -1414,6 +1511,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.1.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 7.1.1 Instagram loaded');
   }
 
