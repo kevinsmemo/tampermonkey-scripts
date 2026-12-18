@@ -1098,6 +1098,6 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.1.0 Threads loaded');
+  console.info('[Meta Media Downloader] 7.1.1 Threads loaded');
   }
 
