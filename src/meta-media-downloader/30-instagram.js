@@ -635,6 +635,57 @@
       if(url)return {files:[{type:target.type,url}],missing:0,domOnly:true};
       return target.type==='video'?{files:[],missing:1}:null;
     }
+    // 8.3.0: a story URL without an item id still ships the owner's reel in
+    // the page JSON ({user:{username}, items:[...]}). Photo+music stories are
+    // videos played as blob:, but the item carries progressive MP4s (720p,
+    // with audio). Use it only when exactly one item matches; never guess.
+    function storyReelPick(roots,identity){
+      if(!identity||identity.highlight)return null;
+      const items=new Map();
+      for(const root of roots){
+        let count=0;
+        (function visit(x,depth){
+          if(!x||typeof x!=='object'||depth>40||++count>25000)return;
+          if(Array.isArray(x)){for(const y of x)visit(y,depth+1);return;}
+          if(Array.isArray(x.items)&&x.user?.username===identity.owner)
+            for(const item of x.items)
+              if(item&&(item.product_type==='story'||item.expiring_at))items.set(String(item.pk||item.id),item);
+          for(const [k,v] of Object.entries(x))if(k!=='video_versions'&&k!=='image_versions2')visit(v,depth+1);
+        })(root,0);
+      }
+      const all=[...items.values()];
+      const pick=identity.id?all.filter(i=>String(i.pk||i.id||'').split('_')[0]===identity.id):all;
+      if(pick.length!==1)return null;
+      const parsed=igParse(pick[0]);
+      if(parsed.files.length!==1||parsed.missing)return null;
+      const dash=parsed.files[0].type==='video'?dashBest(pick[0].video_dash_manifest):null;
+      const files=dash?[{...parsed.files[0],dash}]:parsed.files;
+      return {...parsed,files,owner:parsed.owner||identity.owner,total:1,missing:0};
+    }
+    // Highest DASH video (by height, then bandwidth) plus the best audio of
+    // an on-demand manifest; both must be direct CDN MP4 files.
+    function dashBest(manifest){
+      if(typeof manifest!=='string'||manifest.length>200000)return null;
+      const decode=s=>s.replace(/&(amp|lt|gt|quot|apos|#39);/g,(_,e)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",'#39':"'"})[e]);
+      const reps=[...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m=>{
+        const attr=k=>(new RegExp('\\b'+k+'="([^"]*)"').exec(m[1])||[])[1];
+        const base=(/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2])||[])[1];
+        return {mime:attr('mimeType'),height:Number(attr('height'))||0,bw:Number(attr('bandwidth'))||0,
+          url:base?igAsset(decode(base.trim()),'video'):null};
+      }).filter(r=>r.url);
+      const best=(type,key)=>reps.filter(r=>r.mime===type).sort((a,b)=>key(b)-key(a))[0];
+      const video=best('video/mp4',r=>r.height*1e9+r.bw),audio=best('audio/mp4',r=>r.bw);
+      return video&&audio?{video:video.url,audio:audio.url,height:video.height}:null;
+    }
+    function storyJSONRoots(doc){
+      const roots=[];
+      for(const el of doc.querySelectorAll('script[type="application/json"]')){
+        const str=el.textContent||'';
+        if(str.length>4000000||!str.includes('image_versions2'))continue;
+        try{roots.push(JSON.parse(str));}catch(_){}
+      }
+      return roots;
+    }
     async function resolveStory(scope,identity){
       if(identity.id){
         const p=igCollect(document,identity);
@@ -644,6 +695,9 @@
       // so "exactly one section/file" failed even for photos. Use the same
       // centred target the toolbar is anchored to.
       const direct=storyTargetFile(storyTarget());
+      if(direct?.files.length)return direct;
+      const reel=storyReelPick(storyJSONRoots(document),identity);
+      if(reel)return reel;
       if(direct)return direct;
       // Highlight ID is not the current story ID; never guess from unrelated items.
       if(!scope)return {files:[],missing:1};
@@ -1406,6 +1460,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.2.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.4.0 Instagram loaded');
   }
 

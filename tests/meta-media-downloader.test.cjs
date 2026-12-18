@@ -15,8 +15,8 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile};')
-    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest};')
+    .replace('  registerSettings();applyMediaPreferences();','  return {mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
   const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
@@ -221,6 +221,63 @@ async function runSuite(source) {
     check(mp4?.files[0]?.type==='video','story direct mp4 video');
     check(ig.storyTargetFile(null)===null&&ig.storyTargetFile({type:'image',node:el('IMG','https://evil.test/a.jpg')})===null,'no target or non-CDN image falls through');
     check(source.includes('const direct=storyTargetFile(storyTarget());')&&source.includes('const target=storyTarget();'),'toolbar and download share one story target');
+  }
+  // 8.3.0 embedded story reel fallback for blob: videos (photo + music).
+  {
+    const item=(pk,mp4)=>({pk,product_type:'story',expiring_at:1,media_type:2,has_audio:true,
+      image_versions2:{candidates:[{url:'https://s.cdninstagram.com/c'+pk+'.jpg',width:640,height:1136}]},
+      video_versions:[{type:101,url:'https://s.cdninstagram.com/'+mp4+'.mp4'}],user:{pk:'1'}});
+    const reel=(owner,items)=>({data:{reels:[{id:'9',user:{username:owner},items}]}});
+    const id={owner:'ocean',id:null,highlight:false};
+    const one=ig.storyReelPick([reel('ocean',[item('11','a')])],id);
+    check(one?.files.length===1&&one.files[0].type==='video'&&one.files[0].url.endsWith('a.mp4')&&!one.missing&&one.owner==='ocean','story reel single item gives MP4 with audio');
+    check(ig.storyReelPick([reel('ocean',[item('11','a'),item('12','b')])],id)===null,'story reel never guesses among several items');
+    check(ig.storyReelPick([reel('ocean',[item('11','a'),item('12','b')])],{...id,id:'12'})?.files[0].url.endsWith('b.mp4'),'story reel item chosen by URL id');
+    check(ig.storyReelPick([reel('other',[item('11','a')])],id)===null,'story reel ignores other owners');
+    check(ig.storyReelPick([reel('ocean',[item('11','a')])],{...id,highlight:true})===null,'highlights never use owner reel');
+  }
+  // 8.4.0 highest-quality story: DASH manifest selection and fMP4 merge.
+  {
+    const rep=(mime,h,bw,url)=>'<Representation mimeType="'+mime+'"'+(h?' height="'+h+'"':'')+' bandwidth="'+bw+'"><BaseURL>'+url+'</BaseURL></Representation>';
+    const mpd='<MPD>'+rep('video/mp4',640,10,'https://s.cdninstagram.com/v640.mp4?a=1&amp;b=2')+rep('video/mp4',1920,30,'https://s.cdninstagram.com/v1920.mp4?a=1&amp;b=2')+
+      rep('video/mp4',1280,20,'https://s.cdninstagram.com/v1280.mp4')+rep('audio/mp4',0,80,'https://s.cdninstagram.com/aud.mp4')+'</MPD>';
+    const best=ig.dashBest(mpd);
+    check(best?.height===1920&&best.video.endsWith('v1920.mp4?a=1&b=2')&&best.audio.endsWith('aud.mp4'),'DASH picks highest video, best audio, decodes entities');
+    check(ig.dashBest(mpd.replace(/audio\/mp4/,'text/vtt'))===null&&ig.dashBest(rep('video/mp4',1920,1,'https://evil.test/v.mp4')+rep('audio/mp4',0,1,'https://s.cdninstagram.com/a.mp4'))===null,'DASH needs CDN video and audio');
+    const it={pk:'11',product_type:'story',expiring_at:1,media_type:2,video_dash_manifest:mpd,
+      image_versions2:{candidates:[{url:'https://s.cdninstagram.com/c.jpg',width:1,height:1}]},video_versions:[{url:'https://s.cdninstagram.com/p720.mp4'}]};
+    const picked=ig.storyReelPick([{user:{username:'ocean'},items:[it]}],{owner:'ocean',id:null,highlight:false});
+    check(picked?.files[0].url.endsWith('p720.mp4')&&picked.files[0].dash?.height===1920,'story keeps progressive fallback and attaches DASH');
+    // Minimal synthetic fragmented MP4 boxes.
+    const be=(n,len=4)=>{const a=[];for(let i=len-1;i>=0;i--)a.push(Math.floor(n/2**(8*i))&255);return a;};
+    const bx=(t,...parts)=>{const body=parts.flat();return [...be(8+body.length),...[...t].map(c=>c.charCodeAt(0)),...body];};
+    const fb=(t,v,flags,...rest)=>bx(t,[v,...be(flags,3)],...rest);
+    const trak=(id,ts,edts)=>bx('trak',fb('tkhd',0,3,be(0),be(0),be(id),be(0),be(0),Array(60).fill(0)),
+      ...(edts?[bx('edts',fb('elst',0,0,be(1),be(edts),be(5),be(1<<16)))]:[]),
+      bx('mdia',fb('mdhd',0,0,be(0),be(0),be(ts),be(0),[0,0,0,0])));
+    const file=(id,ts,movieTs,frags,{edts=0,tfFlags=0x20000,trFlags=1}={})=>new Uint8Array([
+      ...bx('ftyp',[...'iso6'].map(c=>c.charCodeAt(0)),be(0)),
+      ...bx('moov',fb('mvhd',0,0,be(0),be(0),be(movieTs),be(0),Array(76).fill(0),be(id+1)),trak(id,ts,edts),
+        bx('mvex',fb('mehd',0,0,be(0)),fb('trex',0,0,be(id),be(1),be(0),be(0),be(0)))),
+      ...fb('sidx',0,0,be(1),be(ts),be(0),be(0),[0,0],[0,1],be(0),be(ts*frags.length),be(0)),
+      ...frags.flatMap(([t,payload],i)=>[...bx('moof',fb('mfhd',0,0,be(i+1)),bx('traf',fb('tfhd',0,tfFlags,be(id)),fb('tfdt',1,0,be(t,8)),fb('trun',0,trFlags,be(1),be(0)))),...bx('mdat',payload)])]);
+    const read=(b,p)=>b[p]*16777216+(b[p+1]<<16)+(b[p+2]<<8)+b[p+3];
+    const find=(b,t,from=0)=>{for(let i=from;i<b.length-4;i++)if(String.fromCharCode(b[i],b[i+1],b[i+2],b[i+3])===t)return i-4;return -1;};
+    const all=(b,t)=>{const o=[];for(let p=find(b,t);p>=0;p=find(b,t,p+8))o.push(p);return o;};
+    const v=file(1,16384,16384,[[0,[1,1,1]],[16384,[2,2]]]),a=file(1,44100,44100,[[0,[9]],[22050,[8]],[44100,[7]]],{edts:44100});
+    const m=api.mergeDashTracks(v,a);
+    check(m&&all(m,'trak').length===2&&all(m,'trex').length===2,'merge two traks and trex');
+    const tk=all(m,'tkhd').map(p=>read(m,p+20)),ids=all(m,'tfhd').map(p=>read(m,p+12)),seq=all(m,'mfhd').map(p=>read(m,p+12));
+    check(tk.join()==='1,2'&&ids.join()==='1,2,2,1,2'&&seq.join()==='1,2,3,4,5','track IDs remapped, fragments interleaved by time, renumbered');
+    const mv=find(m,'mvhd');
+    check(read(m,mv+104)===3&&read(m,mv+24)===3*16384,'mvhd next track and duration');
+    const el=find(m,'elst');check(read(m,el+16)===16384,'audio edit list rescaled to movie timescale');
+    const md=all(m,'mdat').map(p=>[...m.subarray(p+8,p+read(m,p))].join('')).join('|');
+    check(md==='111|9|8|22|7'&&find(m,'sidx')<0,'mdat payloads unchanged, sidx dropped');
+    check(api.mergeDashTracks(file(1,90000,1000,[[0,[1]]],{tfFlags:0x20001}),a)===null,'reject absolute base data offset');
+    check(api.mergeDashTracks(file(1,90000,1000,[[0,[1]]],{trFlags:0x801}),a)===null,'reject composition offsets without edit list');
+    check(api.mergeDashTracks(file(1,90000,1000,[[0,[1]]],{trFlags:0x801,edts:1000}),a)!==null,'accept composition offsets with edit list');
+    check(api.mergeDashTracks(v.subarray(0,40),a)===null,'reject non-fragmented input');
   }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      8.2.0
+// @version      8.4.0
 // @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -348,7 +348,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.2.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.4.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -443,6 +443,134 @@
     return null;
   }
 
+  // Merge one video-only and one audio-only fragmented MP4 (DASH on-demand,
+  // one track each, default-base-is-moof) into a single two-track fMP4.
+  // Fragments are moved byte-for-byte (no re-encoding); only track IDs,
+  // fragment sequence numbers, durations and the audio edit-list timescale
+  // are rewritten. Returns null for any layout it cannot prove safe.
+  function mergeDashTracks(videoBytes,audioBytes){
+    const u32=(b,p)=>((b[p]<<24)>>>0)+(b[p+1]<<16)+(b[p+2]<<8)+b[p+3];
+    const u64=(b,p)=>u32(b,p)*4294967296+u32(b,p+4);
+    const w32=(b,p,v)=>{b[p]=v>>>24&255;b[p+1]=v>>>16&255;b[p+2]=v>>>8&255;b[p+3]=v&255;};
+    const w64=(b,p,v)=>{w32(b,p,Math.floor(v/4294967296));w32(b,p+4,v%4294967296);};
+    const type=(b,p)=>String.fromCharCode(b[p+4],b[p+5],b[p+6],b[p+7]);
+    function list(b,s,e){
+      const out=[];
+      for(let p=s;p<e;){
+        if(p+8>e)return null;
+        let size=u32(b,p),hdr=8;
+        if(size===1){if(p+16>e)return null;size=u64(b,p+8);hdr=16;}else if(size===0)size=e-p;
+        if(size<hdr||p+size>e)return null;
+        out.push({type:type(b,p),start:p,end:p+size,body:p+hdr});p+=size;
+      }
+      return out;
+    }
+    const kids=(b,x)=>list(b,x.body,x.end)||[];
+    const one=(arr,t)=>{const hit=(arr||[]).filter(x=>x.type===t);return hit.length===1?hit[0]:null;};
+    const bytes=(b,x)=>b.slice(x.start,x.end);
+    function box(t,parts){
+      const len=8+parts.reduce((n,p)=>n+p.length,0),out=new Uint8Array(len);
+      w32(out,0,len);for(let i=0;i<4;i++)out[4+i]=t.charCodeAt(i);
+      let o=8;for(const p of parts){out.set(p,o);o+=p.length;}
+      return out;
+    }
+    function parse(b){
+      const top=list(b,0,b.length);if(!top)return null;
+      const ftyp=one(top,'ftyp'),moov=one(top,'moov');if(!ftyp||!moov)return null;
+      const mk=kids(b,moov),mvhd=one(mk,'mvhd'),trak=one(mk,'trak'),mvex=one(mk,'mvex');
+      if(!mvhd||!trak||!mvex||mk.filter(x=>x.type==='trak').length!==1)return null;
+      const mdia=one(kids(b,trak),'mdia'),mdhd=mdia&&one(kids(b,mdia),'mdhd');if(!mdhd)return null;
+      const edited=!!one(kids(b,trak),'edts');
+      const ts=(x)=>u32(b,x.body+(b[x.body]?20:12));
+      const frags=[];
+      for(let i=0;i<top.length;i++){
+        const x=top[i];
+        if(x.type!=='moof')continue;
+        const mdat=top[i+1];if(!mdat||mdat.type!=='mdat')return null;
+        const traf=one(kids(b,x),'traf'),tf=traf&&kids(b,traf),tfhd=one(tf,'tfhd'),tfdt=one(tf,'tfdt');
+        if(!tfhd||!tfdt||kids(b,x).filter(y=>y.type==='traf').length!==1)return null;
+        const flags=u32(b,tfhd.body)&0xffffff;
+        // An absolute base-data-offset would break once fragments move.
+        if(flags&1||!(flags&0x20000))return null;
+        // Composition offsets (B-frames) without an edit list rely on the
+        // dropped sidx for the start time; merging would shift A/V sync.
+        for(const run of tf.filter(y=>y.type==='trun'))if((u32(b,run.body)&0x800)&&!edited)return null;
+        const base=b[tfdt.body]?u64(b,tfdt.body+4):u32(b,tfdt.body+4);
+        frags.push({moof:x,mdat,tfhd,base});
+      }
+      if(!frags.length)return null;
+      let duration=0;
+      const sidx=one(top,'sidx');
+      if(sidx){
+        // version/flags, reference_ID, timescale, earliest time + first offset
+        // (32 or 64 bit), reserved, reference_count, then 12-byte references.
+        const v=b[sidx.body],sts=u32(b,sidx.body+8),q=sidx.body+(v?32:24),n=(b[q-2]<<8)+b[q-1];
+        for(let i=0;i<n;i++)duration+=u32(b,q+i*12+4);
+        duration=sts?duration/sts:0;
+      }
+      return {b,ftyp,moov,mk,mvhd,trak,mvex,movieTs:ts(mvhd),trackTs:ts(mdhd),frags,duration};
+    }
+    const v=parse(videoBytes),a=parse(audioBytes);
+    if(!v||!a||!v.movieTs||!v.trackTs||!a.movieTs||!a.trackTs)return null;
+    const vb=v.b,ab=a.b;
+    const vTrak=one(kids(vb,v.trak),'tkhd');
+    const vid=u32(vb,vTrak.body+(vb[vTrak.body]?20:12)),aid=vid===1?2:1;
+    const total=Math.max(v.duration,a.duration);
+    // Movie header: next_track_ID and total duration in the video movie timescale.
+    const mvhd=bytes(vb,v.mvhd),mv0=v.mvhd.body-v.mvhd.start,mvv=mvhd[mv0];
+    if(mvv)w64(mvhd,mv0+24,Math.round(total*v.movieTs));else w32(mvhd,mv0+16,Math.round(total*v.movieTs));
+    w32(mvhd,mvhd.length-4,Math.max(vid,aid)+1);
+    // Audio trak: new track ID; edit-list segment durations use the movie timescale.
+    const aTrak=bytes(ab,a.trak),off=a.trak.start;
+    for(const x of kids(ab,a.trak)){
+      if(x.type==='tkhd'){const p=x.body-off;w32(aTrak,p+(aTrak[p]?20:12),aid);}
+      if(x.type==='edts'){
+        const elst=one(kids(ab,x),'elst');
+        if(elst){
+          const p=elst.body-off,ver=aTrak[p],n=u32(aTrak,p+4);
+          for(let i=0;i<n;i++){
+            const q=p+8+i*(ver?20:12),d=ver?u64(aTrak,q):u32(aTrak,q),r=Math.round(d*v.movieTs/a.movieTs);
+            if(ver)w64(aTrak,q,r);else w32(aTrak,q,r);
+          }
+        }
+      }
+    }
+    // Movie extends: patched mehd, both trex boxes.
+    const vMvex=kids(vb,v.mvex),aTrex=one(kids(ab,a.mvex),'trex'),vTrex=one(vMvex,'trex');
+    if(!aTrex||!vTrex)return null;
+    const trexA=bytes(ab,aTrex);w32(trexA,aTrex.body-aTrex.start+4,aid);
+    const mvexParts=[];
+    for(const x of vMvex){
+      if(x.type==='mehd'){
+        const m=bytes(vb,x),p=x.body-x.start;
+        if(m[p])w64(m,p+4,Math.round(total*v.movieTs));else w32(m,p+4,Math.round(total*v.movieTs));
+        mvexParts.push(m);
+      }else if(x.type==='trex')mvexParts.push(bytes(vb,x),trexA);
+      else mvexParts.push(bytes(vb,x));
+    }
+    const moovParts=[];
+    for(const x of v.mk){
+      if(x.type==='mvhd')moovParts.push(mvhd);
+      else if(x.type==='trak')moovParts.push(bytes(vb,x),aTrak);
+      else if(x.type==='mvex')moovParts.push(box('mvex',mvexParts));
+      else moovParts.push(bytes(vb,x));
+    }
+    // Interleave fragments by decode time; renumber mfhd sequence numbers.
+    const frags=[...v.frags.map(f=>({...f,src:vb,t:f.base/v.trackTs,k:0})),
+      ...a.frags.map(f=>({...f,src:ab,t:f.base/a.trackTs,k:1}))].sort((x,y)=>x.t-y.t||x.k-y.k);
+    const out=[bytes(vb,v.ftyp),box('moov',moovParts)];
+    frags.forEach((f,i)=>{
+      const moof=bytes(f.src,f.moof),mfhd=one(list(moof,8,moof.length),'mfhd');
+      if(!mfhd)throw Error('mfhd');
+      w32(moof,mfhd.body+4,i+1);
+      if(f.k)w32(moof,f.tfhd.body-f.moof.start+4,aid);
+      out.push(moof,f.src.subarray(f.mdat.start,f.mdat.end));
+    });
+    const len=out.reduce((n,p)=>n+p.length,0),result=new Uint8Array(len);
+    let o=0;for(const p of out){result.set(p,o);o+=p.length;}
+    return result;
+  }
+
   function metadataHost(raw){
     try{const u=new URL(raw);return u.protocol==='https:'&&/(?:^|\.)(?:fbcdn\.net|cdninstagram\.com)$/i.test(u.hostname);}catch(_){return false;}
   }
@@ -469,6 +597,24 @@
     if(!metadataHost(file.url))throw Error('Only HTTPS Meta CDN media is allowed');
     const ext=mediaExtension(file.url,file.type);
     if(!valid())return 'cancelled';
+    // Highest quality (8.4.0): separate DASH video/audio from the same CDN,
+    // read anonymously and merged locally without re-encoding. Any read or
+    // merge failure falls back to the progressive file (a 401/403/429 still
+    // stops the job). Two reads, the same files the native player loads.
+    if(file.dash&&metadataHost(file.dash.video)&&metadataHost(file.dash.audio)){
+      const video=await readMediaForMetadata(file.dash.video);
+      if(!valid())return 'cancelled';
+      const audio=video&&await readMediaForMetadata(file.dash.audio);
+      if(!valid())return 'cancelled';
+      const merged=video&&audio?mergeDashTracks(video,audio):null;
+      if(merged&&merged.length<=metadataLimit){
+        const result=settings.metadata?xmpEmbed(merged,xmpPacket(meta),true):null;
+        const ok=result&&result.mime==='video/mp4';
+        await downloadOne(new Blob(ok?result.parts:[merged],{type:'video/mp4'}),mediaName(file,meta,'.mp4'));
+        runtime.log('dash','merged-'+(file.dash.height||'?'));return 'merged';
+      }
+      runtime.log('dash','fallback-progressive');
+    }
     // Metadata is explicit opt-in. Save the bytes already read; never retry over the network.
     if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)){
       const raw=await readMediaForMetadata(file.url);
@@ -1662,7 +1808,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 8.2.0 Threads loaded');
+  console.info('[Meta Media Downloader] 8.4.0 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -2302,6 +2448,57 @@
       if(url)return {files:[{type:target.type,url}],missing:0,domOnly:true};
       return target.type==='video'?{files:[],missing:1}:null;
     }
+    // 8.3.0: a story URL without an item id still ships the owner's reel in
+    // the page JSON ({user:{username}, items:[...]}). Photo+music stories are
+    // videos played as blob:, but the item carries progressive MP4s (720p,
+    // with audio). Use it only when exactly one item matches; never guess.
+    function storyReelPick(roots,identity){
+      if(!identity||identity.highlight)return null;
+      const items=new Map();
+      for(const root of roots){
+        let count=0;
+        (function visit(x,depth){
+          if(!x||typeof x!=='object'||depth>40||++count>25000)return;
+          if(Array.isArray(x)){for(const y of x)visit(y,depth+1);return;}
+          if(Array.isArray(x.items)&&x.user?.username===identity.owner)
+            for(const item of x.items)
+              if(item&&(item.product_type==='story'||item.expiring_at))items.set(String(item.pk||item.id),item);
+          for(const [k,v] of Object.entries(x))if(k!=='video_versions'&&k!=='image_versions2')visit(v,depth+1);
+        })(root,0);
+      }
+      const all=[...items.values()];
+      const pick=identity.id?all.filter(i=>String(i.pk||i.id||'').split('_')[0]===identity.id):all;
+      if(pick.length!==1)return null;
+      const parsed=igParse(pick[0]);
+      if(parsed.files.length!==1||parsed.missing)return null;
+      const dash=parsed.files[0].type==='video'?dashBest(pick[0].video_dash_manifest):null;
+      const files=dash?[{...parsed.files[0],dash}]:parsed.files;
+      return {...parsed,files,owner:parsed.owner||identity.owner,total:1,missing:0};
+    }
+    // Highest DASH video (by height, then bandwidth) plus the best audio of
+    // an on-demand manifest; both must be direct CDN MP4 files.
+    function dashBest(manifest){
+      if(typeof manifest!=='string'||manifest.length>200000)return null;
+      const decode=s=>s.replace(/&(amp|lt|gt|quot|apos|#39);/g,(_,e)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",'#39':"'"})[e]);
+      const reps=[...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m=>{
+        const attr=k=>(new RegExp('\\b'+k+'="([^"]*)"').exec(m[1])||[])[1];
+        const base=(/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2])||[])[1];
+        return {mime:attr('mimeType'),height:Number(attr('height'))||0,bw:Number(attr('bandwidth'))||0,
+          url:base?igAsset(decode(base.trim()),'video'):null};
+      }).filter(r=>r.url);
+      const best=(type,key)=>reps.filter(r=>r.mime===type).sort((a,b)=>key(b)-key(a))[0];
+      const video=best('video/mp4',r=>r.height*1e9+r.bw),audio=best('audio/mp4',r=>r.bw);
+      return video&&audio?{video:video.url,audio:audio.url,height:video.height}:null;
+    }
+    function storyJSONRoots(doc){
+      const roots=[];
+      for(const el of doc.querySelectorAll('script[type="application/json"]')){
+        const str=el.textContent||'';
+        if(str.length>4000000||!str.includes('image_versions2'))continue;
+        try{roots.push(JSON.parse(str));}catch(_){}
+      }
+      return roots;
+    }
     async function resolveStory(scope,identity){
       if(identity.id){
         const p=igCollect(document,identity);
@@ -2311,6 +2508,9 @@
       // so "exactly one section/file" failed even for photos. Use the same
       // centred target the toolbar is anchored to.
       const direct=storyTargetFile(storyTarget());
+      if(direct?.files.length)return direct;
+      const reel=storyReelPick(storyJSONRoots(document),identity);
+      if(reel)return reel;
       if(direct)return direct;
       // Highlight ID is not the current story ID; never guess from unrelated items.
       if(!scope)return {files:[],missing:1};
@@ -3073,7 +3273,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.2.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.4.0 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();

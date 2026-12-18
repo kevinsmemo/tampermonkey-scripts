@@ -1,9 +1,20 @@
-# Meta Media Downloader 8.2.0
+# Meta Media Downloader 8.4.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.4.0: highest-quality story video (DASH merge)
+- For a story resolved from the embedded reel, pick the highest DASH video representation (by height, then bandwidth) and the best audio from `video_dash_manifest`. Both must be direct CDN MP4 files.
+- On download, read both anonymously from the CDN (the files the native player loads; 64 MiB cap, 25 s timeout; 401/403/429 stops the job) and merge them locally into one two-track MP4 without re-encoding: fragments are copied byte-for-byte; only track IDs, fragment sequence numbers, durations and the audio edit-list timescale are rewritten; `sidx` is dropped. Any read or merge failure falls back to the progressive MP4.
+- The merger refuses layouts it cannot prove safe: absolute base data offsets, more than one track per file, non-fragmented input, and composition offsets without an edit list (B-frame H.264 would otherwise shift A/V sync).
+- Live check (signed-in, 2026-12-18): 1080×1920 VP9 + HE-AAC story merged to 592,879 bytes; ffmpeg packet MD5s and timestamps identical to both sources; Chrome decoded audio and video. Output is VP9 in MP4: plays in Chrome, VLC and current browsers; some players (for example older Apple Photos/QuickTime) may not play VP9.
+
+## 8.3.0: story video from the embedded reel
+- Photo+music stories are played as `blob:` video. When the visible target has no direct URL, use the owner's reel already embedded in the page JSON (`{user.username, items}`) and its progressive MP4 (720p, with audio). Only an exact single match is used: one item, or the item whose pk equals the story id in the URL; several items without an id stay unresolved. Highlights never use the owner reel.
+- Live check (signed-in, 2026-12-18): the story page embedded one item with original 1080×1920, cover up to 640×1136, three progressive MP4 versions tagged 720 and DASH up to 1080p with a separate audio track. DASH merging is not implemented.
+- Still passive: no requests; reached from the feed (SPA) the reel may not be embedded and the story stays unresolved.
 
 ## 8.2.0: story download follows the toolbar target
 - Story "download" now resolves the same centred media the button is anchored to. Before, it required exactly one large section and one image on the page, so desktop side previews of other stories made even photo stories fail.
