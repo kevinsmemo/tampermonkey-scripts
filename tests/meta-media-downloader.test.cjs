@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -194,6 +194,21 @@ async function runSuite(source) {
     try{await a.saveMedia(file,meta);}catch(_){failed=true;}
     check(reads===(scenario==='direct'?0:1)&&saves===(scenario==='read-error'?0:1)&&failed===['read-error','blob-error'].includes(scenario),'one transport path '+scenario);
     if(scenario==='raw-blob')check(last instanceof B&&last.parts[0][0]===1,'preserve original bytes when metadata unsupported');
+  }
+  // 8.1.0 carousel auto-advance: pure merge of ordered slide snapshots.
+  {
+    const img=n=>({type:'image',url:'https://s.cdninstagram.com/'+n+'.jpg',path:'/'+n+'.jpg',poster:null});
+    const all=ig.mergeCarouselSlides([img('a'),img('b'),img('c')],{files:[],total:0,missing:0},true);
+    check(all.files.length===3&&all.total===3&&!all.missing&&!all.domOnly&&all.files.map(f=>f.position).join()==='1,2,3','carousel complete ordered');
+    const blob={type:'video',url:null,path:null,poster:'/v.jpg'};
+    const rec={files:[{type:'video',url:'https://s.cdninstagram.com/v.mp4',aliases:['/v.mp4'],posters:['/v.jpg'],position:7}],total:3,missing:2,owner:'o'};
+    const mixed=ig.mergeCarouselSlides([img('a'),blob,img('c')],rec,true);
+    check(mixed.files.length===3&&!mixed.missing&&mixed.files[1].url.endsWith('v.mp4')&&mixed.files[1].position===2&&mixed.owner==='o','carousel blob video recovered from partial record');
+    const lost=ig.mergeCarouselSlides([img('a'),blob,img('c')],{files:[],total:0,missing:0},true);
+    check(lost.files.length===2&&lost.missing===1&&lost.missingPositions.join()==='2'&&!lost.carouselIncomplete,'carousel unresolved video reported by slide');
+    const cut=ig.mergeCarouselSlides([img('a'),img('b')],null,false);
+    check(cut.missing===1&&cut.carouselIncomplete&&cut.files.length===2,'carousel not reaching end stays partial');
+    check(source.includes('if(carouselBusy)return;')&&source.includes("if(frame&&identity.kind!=='reel')"),'carousel pauses rescans; current download never advances');
   }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.

@@ -215,6 +215,79 @@
       return a;
     }
 
+    // Carousel auto-advance (8.1.0). Instagram mounts only ~3 slides at a
+    // time, so "download all" steps through the post's own Next control and
+    // records each visible slide. The script still sends no requests; the
+    // clicks only trigger Instagram's own lazy loading. Completeness is proved
+    // by reaching the end (Next gone), never by guessing from mounted slides.
+    const CAROUSEL_NEXT='[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"],[aria-label="下一個"]';
+    const CAROUSEL_PREV='[aria-label="Go back"],[aria-label="Go Back"],[aria-label="Previous"],[aria-label="上一步"],[aria-label="上一張"],[aria-label="上一個"],[aria-label="返回"]';
+    const CAROUSEL_MAX=20;
+    let carouselBusy=0;
+    function carouselControl(frame,scope,selector){
+      // Search outward from the media frame, but stay inside this post.
+      for(let p=frame;p&&(p===scope||scope.contains(p));p=p.parentElement){
+        const hit=[...p.querySelectorAll(selector)].find(b=>visible(b)&&!b.disabled&&!b.closest('.'+CLASS));
+        if(hit)return hit;
+        if(p===scope)break;
+      }
+      return null;
+    }
+    function slideKey(s){return s?s.path||s.poster||s.node:null;}
+    async function carouselStep(frame,scope,selector){
+      const button=carouselControl(frame,scope,selector);
+      if(!button)return false;
+      const before=captureCurrent(frame);
+      button.click();
+      for(let t=0;t<30;t++){
+        await new Promise(r=>setTimeout(r,100));
+        const now=captureCurrent(frame);
+        if(now&&(slideKey(now)!==slideKey(before)||now.node!==before?.node)){
+          // Give the newly mounted image a moment to settle its src.
+          if(now.type==='image'&&!now.node.complete)continue;
+          return true;
+        }
+      }
+      return false;
+    }
+    // Pure merge: ordered slide snapshots + (possibly partial) embedded record.
+    function mergeCarouselSlides(slides,embedded,complete){
+      const files=[],missingPositions=[];
+      slides.forEach((s,i)=>{
+        const exact=embedded?.files?.length?matchCurrent(s,embedded):null;
+        if(exact)files.push({...exact,position:i+1});
+        else if(s?.url)files.push({type:s.type,url:s.url,position:i+1});
+        else missingPositions.push(i+1);
+      });
+      const missing=missingPositions.length+(complete?0:1);
+      return {...(embedded||{}),files,total:slides.length,missing,missingPositions,
+        carouselIncomplete:!complete,domOnly:false};
+    }
+    async function collectCarousel(scope,frame,embedded){
+      if(!frame?.isConnected)return null;
+      if(!carouselControl(frame,scope,CAROUSEL_NEXT)&&!carouselControl(frame,scope,CAROUSEL_PREV))return null;
+      carouselBusy++;
+      let back=0,slides=[],complete=false;
+      try{
+        // Rewind to the first slide so positions are real ordinals.
+        while(back<CAROUSEL_MAX&&await carouselStep(frame,scope,CAROUSEL_PREV))back++;
+        if(carouselControl(frame,scope,CAROUSEL_PREV))return null;
+        for(;;){
+          const snap=captureCurrent(frame);
+          if(!snap)break;
+          slides.push({type:snap.type,url:snap.url,path:snap.path,poster:snap.poster});
+          // Decide completeness before restoring the user's position.
+          if(!carouselControl(frame,scope,CAROUSEL_NEXT)){complete=true;break;}
+          if(slides.length>=CAROUSEL_MAX)break;
+          if(!await carouselStep(frame,scope,CAROUSEL_NEXT))break;
+        }
+        // Return to the slide the user was viewing.
+        for(let i=slides.length-1;i>back;i--)if(!await carouselStep(frame,scope,CAROUSEL_PREV))break;
+      }finally{carouselBusy--;scheduleIG();}
+      if(settings.debug)runtime.log('ig-carousel',(complete?'complete':'incomplete')+':'+slides.length);
+      return slides.length?mergeCarouselSlides(slides,embedded,complete):null;
+    }
+
     // Anchor the controls to the stable media viewport, not an individual slide.
     function mediaNodes(scope){
       return [...scope.querySelectorAll('img,video')].filter(n=>{
@@ -471,7 +544,7 @@
       if(existing)return true;
       controls(scope,'post:'+identity.code,()=>resolveCurrent(scope,identity,frame,true),null,{
         host:frame,more:postMoreControl(scope,frame),
-        allResolver:()=>resolvePost(scope,identity,frame),
+        allResolver:()=>resolvePost(scope,identity,frame,frame),
         validate:()=>validDirectPostTarget(target,identity)
       });
       return true;
@@ -509,7 +582,7 @@
       return {...resolved,files:file?[file]:[],missing:file?0:1,code:identity.code};
     }
 
-    async function resolvePost(scope,identity,domScope=scope){
+    async function resolvePost(scope,identity,domScope=scope,frame=null){
       if(identity.kind==='reel'){
         const active=activeRouteReel();
         if(active?.identity.code===identity.code&&scope.contains(active.node)){
@@ -525,6 +598,14 @@
          embedded.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
          (identity.kind!=='reel'||embedded.files.some(f=>f.type==='video')))
         return embedded;
+      // Incomplete record on a carousel: step through the slides instead of
+      // reporting a partial result from the ~3 mounted slides. Only the
+      // explicit "download all" callers pass a frame; the current-media
+      // fallback must never move the user's carousel.
+      if(frame&&identity.kind!=='reel'){
+        const carousel=await collectCarousel(scope,frame,embedded);
+        if(carousel?.files.length)return carousel;
+      }
       best=better(best,embedded);
       // Incomplete local records stay incomplete; no remote fallback.
       // DOM cannot prove that hidden carousel slides were captured.
@@ -703,9 +784,11 @@
             const status=await saveMedia(files[i],{...common,ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;
           }
           outcome=data.missing?'partial':'done';
-          message=data.missing?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+          const lost=data.missingPositions?.length?'第 '+data.missingPositions.join('、')+' 張':'';
+          message=data.missing?(data.carouselIncomplete?'部分完成：輪播未能翻到最後一張'+(lost?'，'+lost+'無法取得':''):
+            lost?'部分完成：'+lost+'無法取得':'部分完成：部分媒體無法取得'):'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
           icon(button,data.missing?'error':'done');
-          button.title=data.missing?'部分完成：部分媒體未能辨識':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+          button.title=data.missing?message:'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
         }catch(error){outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';icon(button,'error');button.title=message;}
         finally{runtime.finish(job,outcome,message);setTimeout(()=>{
           busy=false;current.disabled=false;if(all)all.disabled=false;
@@ -1217,7 +1300,7 @@
         const more=postMoreControl(article,frame);
         // Missing menu labels must not suppress the download controls.
         controls(article,'post:'+id.code,()=>resolveCurrent(article,id,frame),null,{
-          host:frame,more,allResolver:()=>resolvePost(article,id),
+          host:frame,more,allResolver:()=>resolvePost(article,id,article,frame),
           validate:()=>article.isConnected&&frame.isConnected&&article.contains(frame)&&postIdentity(article)?.code===id.code
         });
       }
@@ -1230,7 +1313,7 @@
            [...main.querySelectorAll('video')].filter(visible).length<=1){
           const frame=mediaHost(main);
           if(frame)controls(main,'post:'+route.code,()=>resolveCurrent(main,route,frame),null,{
-            host:frame,more:postMoreControl(main,frame),allResolver:()=>resolvePost(main,route),
+            host:frame,more:postMoreControl(main,frame),allResolver:()=>resolvePost(main,route,main,frame),
             validate:()=>main.isConnected&&frame.isConnected&&main.contains(frame)&&igIdentity(location.href)?.code===route.code&&igURLs(main).size<=1&&(!igURLs(main).size||igURLs(main).has(route.code))
           });
         }
@@ -1271,12 +1354,15 @@
         const frame=mediaHost(scope)||scope;
         if(!id){bindUnidentifiedVideo(scope,frame);continue;}
         controls(scope,'post:'+id.code,()=>resolveCurrent(scope,id,frame),null,{
-          host:frame,more:postMoreControl(scope,frame),allResolver:()=>resolvePost(scope,id),
+          host:frame,more:postMoreControl(scope,frame),allResolver:()=>resolvePost(scope,id,scope,frame),
           validate:()=>scope.isConnected&&frame.isConnected&&scope.contains(frame)&&postIdentity(scope)?.code===id.code
         });
       }
     }
     function scheduleIG(){
+      // Slide changes during carousel collection must not rebuild the toolbar
+      // (a rebuilt group fails the isConnected check and silently aborts).
+      if(carouselBusy)return;
       scheduleVideoFallbacks();
       if(scanPending)return;
       scanPending=true;setTimeout(()=>{try{scan();}finally{scheduleVideoFallbacks();}},250);
@@ -1302,6 +1388,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.0.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.1.0 Instagram loaded');
   }
 
