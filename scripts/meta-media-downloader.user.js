@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.5
-// @description  Download photos and videos from Threads and Instagram with isolated site adapters.
+// @version      8.1.0
+// @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
 // @match        https://www.threads.com/*
@@ -55,19 +55,17 @@
   'use strict';
 
   const CONFIG = Object.freeze({
-    autoLikeAfterDownload: false,
-    autoRevealSpoilers: false,
     scanDelayMs: 170,
   });
   const BTN = 'tm-threads-v5-download';
   const POST_LINK = 'a[href*="/post/"]';
   const MEDIA_SELECTOR = 'picture img, a[href*="/media"] img, video';
-  const ALLOWED_HOSTS = ['fbcdn.net', 'cdninstagram.com', 'threads.com', 'threads.net'];
+  const ALLOWED_HOSTS = ['fbcdn.net', 'cdninstagram.com'];
   const installed = new WeakMap();
   const MORE_GAP = 8;
   const VIEWER='tm-threads-media-viewer',THUMB='tm-threads-media-thumb';
   const thumbnailEntries=new Map();
-  const THUMB_ANCHOR='tm-threads-thumbnail-anchor';
+  const THUMB_LAYER='mmd-threads-thumb-layer';
   let scrollDiscovery=null;
   const watchedThreadAnchors=new Set(),pendingThreadAnchors=new Set();
   const threadCardCache=new WeakMap(),threadEntriesByCard=new WeakMap();
@@ -75,12 +73,14 @@
   let viewerEntry=null, viewerOrigin=null, viewerTimer=null;
   let viewerResizeObserver=null, observedViewerMedia=null;
   // Private per-script Tampermonkey settings.
-  const SETTING_DEFAULTS=Object.freeze({metadata:true,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
+  const SETTING_DEFAULTS=Object.freeze({metadata:false,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
   const SETTINGS_KEY='mmd-settings-v1';
   function normalizeSettings(value){
     const out={...SETTING_DEFAULTS};
     if(value&&typeof value==='object')for(const key of Object.keys(out))
-      if(typeof value[key]==='boolean')out[key]=value[key];
+      if(key!=='metadata'&&typeof value[key]==='boolean')out[key]=value[key];
+    // Legacy metadata=true was the default, not explicit consent.
+    out.metadata=value?.metadataOptIn===true;
     return Object.freeze(out);
   }
   function loadSettings(){
@@ -94,7 +94,7 @@
       progress:'下載進度通知',debug:'Debug Mode',hoverOnly:'縮圖滑鼠懸停顯示',largeIcons:'大型下載圖示'};
     for(const [key,label] of Object.entries(labels)){
       GM_registerMenuCommand(label+'：'+(settings[key]?'開啟':'關閉'),()=>{
-        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,next);
+        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,{...next,metadataOptIn:next.metadata});
         alert(label+' 已'+(next[key]?'開啟':'關閉')+'。重新整理頁面後生效。');
       });
     }
@@ -123,7 +123,7 @@
   const runtime=(()=>{
     const cache=new Map(),inflight=new Map(),jobs=new Map(),diagnostics=[];
     const ttl=30000,maxCache=32,maxLog=60;
-    let notice=null,hideTimer=null;
+    let notice=null,hideTimer=null,restricted=false;
     function log(stage,status){
       diagnostics.push({time:new Date().toISOString(),stage,status});
       if(diagnostics.length>maxLog)diagnostics.shift();
@@ -154,17 +154,18 @@
       }
       if(!notice.isConnected)document.body.appendChild(notice);
       if(hideTimer!==null)clearTimeout(hideTimer);
-      notice.textContent=jobs.size>1?message+'（'+jobs.size+' 項工作進行中）':message;
+      notice.textContent=message;
       if(!jobs.size)hideTimer=setTimeout(()=>{notice?.remove();hideTimer=null;},3500);
     }
     function start(key){
-      if(jobs.has(key))return null;
+      if(restricted){render('媒體存取受限，已停止本頁下載');return null;}
+      if(jobs.size){render('已有下載工作進行中');return null;}
       const id={key};jobs.set(key,id);log('resolve','started');render('正在解析媒體…');return id;
     }
     function progress(id,index,total){if(id&&jobs.get(id.key)===id)render('下載中 '+index+' / '+total);}
     function finish(id,status,message){
       if(!id||jobs.get(id.key)!==id)return;
-      jobs.delete(id.key);log('download',status);render(message);
+      jobs.delete(id.key);if(status==='media-restricted')restricted=true;log('download',status);render(message);
     }
     return {resolve,log,start,progress,finish,report:()=>diagnostics.map(x=>({...x}))};
   })();
@@ -181,6 +182,9 @@
   }
 
   const metadataLimit = 64 * 1024 * 1024;
+  const MAX_POST_FILES = 20;
+  function trustedDownload(event){return event?.isTrusted===true;}
+  function withinDownloadLimit(files){return Array.isArray(files)&&files.length<=MAX_POST_FILES;}
   let scanTimer = null;
   let captureMode = false;
   let captureStartedAt = 0;
@@ -281,7 +285,11 @@
       try {
         GM_download({
           url, name: filename, saveAs: false,
-          onload: resolve, onerror: reject,
+          onload: resolve, onerror: error=>{
+            // Some managers expose HTTP status, others only a generic error.
+            const status=Number(error?.status||error?.details?.status||error?.response?.status);
+            reject([401,403,429].includes(status)?Object.assign(new Error('Media access restricted'),{mmdDenied:true}):new Error('Download failed'));
+          },
           ontimeout: () => reject(new Error('Download timed out')),
         });
       } catch (error) { reject(error); }
@@ -340,7 +348,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.5',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.1.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -440,41 +448,39 @@
   }
 
   function readMediaForMetadata(url){
-    return new Promise(resolve=>{
+    return new Promise((resolve,reject)=>{
       if(typeof GM_xmlhttpRequest!=='function'||!metadataHost(url)){resolve(null);return;}
       let request,finished=false;
       const done=v=>{if(!finished){finished=true;resolve(v);}};
       try{
         request=GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',anonymous:true,timeout:25000,
           onprogress:e=>{if(e.loaded>metadataLimit||(e.lengthComputable&&e.total>metadataLimit)){done(null);try{request?.abort();}catch(_){}}},
-          onload:r=>done(r.status===200&&metadataHost(r.finalUrl||url)&&r.response instanceof ArrayBuffer&&r.response.byteLength<=metadataLimit?new Uint8Array(r.response):null),
+          onload:r=>{
+            if(finished)return;
+            if([401,403,429].includes(r.status)){finished=true;reject(Object.assign(new Error('Media access restricted'),{mmdDenied:true}));return;}
+            done(r.status===200&&metadataHost(r.finalUrl||url)&&r.response instanceof ArrayBuffer&&r.response.byteLength<=metadataLimit?new Uint8Array(r.response):null);
+          },
           onerror:()=>done(null),ontimeout:()=>done(null),onabort:()=>done(null)});
       }catch(_){done(null);}
     });
   }
 
   async function saveMedia(file,meta,valid=()=>true){
+    if(!metadataHost(file.url))throw Error('Only HTTPS Meta CDN media is allowed');
     const ext=mediaExtension(file.url,file.type);
-    // No extra read for formats this version cannot safely rewrite.
-    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)&&metadataHost(file.url)){
-      let blob=null,finalExt=ext;
-      try{
-        const raw=await readMediaForMetadata(file.url);
-        if(!valid())return 'cancelled';
-        if(raw){
-          const result=xmpEmbed(raw,xmpPacket(meta),true);
-          if(result&&((file.type==='video')===(result.mime==='video/mp4'))){
-            blob=new Blob(result.parts,{type:result.mime});finalExt=result.ext;
-          }
-        }
-      }catch(_){}
-      if(blob&&valid()){
-        // A failed Blob save may be an older Tampermonkey build. Retry once
-        // via the original proven download path; do not alter original bytes.
-        try{await downloadOne(blob,mediaName(file,meta,finalExt));runtime.log('metadata','embedded');return 'metadata';}catch(_){runtime.log('metadata','blob-fallback');}
-      }
-    }
     if(!valid())return 'cancelled';
+    // Metadata is explicit opt-in. Save the bytes already read; never retry over the network.
+    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)){
+      const raw=await readMediaForMetadata(file.url);
+      if(!valid())return 'cancelled';
+      if(!raw)throw new Error('Metadata read failed; no automatic retry');
+      const result=xmpEmbed(raw,xmpPacket(meta),true);
+      const embedded=result&&((file.type==='video')===(result.mime==='video/mp4'));
+      const mime=ext==='.mp4'?'video/mp4':ext==='.png'?'image/png':'image/jpeg';
+      const blob=new Blob(embedded?result.parts:[raw],{type:embedded?result.mime:mime});
+      await downloadOne(blob,mediaName(file,meta,embedded?result.ext:ext));
+      runtime.log('metadata',embedded?'embedded':'original');return embedded?'metadata':'original';
+    }
     await downloadOne(file.url,mediaName(file,meta,ext));
     runtime.log('metadata',settings.metadata?'original':'disabled');return 'original';
   }
@@ -505,8 +511,59 @@
     return threadsIntersection(box,{left,top,right:left+w,bottom:top+h});
   }
 
+  // Expanded viewers only: use the painted media edge, not the browser
+  // corner. Do not resize the player or modify the native layout.
+  // The original media corner must remain visible. Never turn a clipped
+  // media rectangle into a new anchor at the viewport's top edge.
+  function mediaTopVisible(media,clip,viewport){
+    return media.width>0&&media.height>0&&clip.width>0&&clip.height>0&&
+      media.top>=viewport.top&&media.top<viewport.bottom&&
+      clip.top<=media.top+1&&clip.right>=media.right-1;
+  }
+  // One shared top-right inset for both expanded viewers and regular
+  // Instagram media. Use the original painted edge, never a viewport edge.
+  // Only a native close/menu control may shift the toolbar down the same
+  // right edge. If the complete toolbar cannot fit, hide it.
+  function mediaInsetPosition(media,clip,w,h,menu=null){
+    if(!media||!clip||![media.left,media.top,media.right,media.bottom,clip.left,clip.top,clip.right,clip.bottom,w,h].every(Number.isFinite)||
+       w<=0||h<=0||media.width<w||media.height<h||clip.width<=0||clip.height<=0||
+       clip.top>media.top+1||clip.right<media.right-1)return null;
+    const gx=Math.min(12,(media.width-w)/2),gy=Math.min(12,(media.height-h)/2);
+    const left=Math.round(media.right-w-gx);
+    let top=Math.round(media.top+gy);
+    if(menu){
+      const hit=threadsIntersection({left:left-4,right:left+w+4,top:top-4,bottom:top+h+4},menu);
+      if(hit.width&&hit.height)top=Math.ceil(menu.bottom+8);
+    }
+    if(left<Math.max(media.left,clip.left)||left+w>Math.min(media.right,clip.right)||
+       top<Math.max(media.top,clip.top)||top+h>Math.min(media.bottom,clip.bottom))return null;
+    return {left,top};
+  }
+  function viewerToolbarSizes(group){
+    const st=getComputedStyle(group),px=v=>parseFloat(v)||0;
+    const buttons=[...group.querySelectorAll('button')];
+    const widths=buttons.map(n=>n.offsetWidth),heights=buttons.map(n=>n.offsetHeight);
+    const padX=px(st.paddingLeft)+px(st.paddingRight)+px(st.borderLeftWidth)+px(st.borderRightWidth);
+    const padY=px(st.paddingTop)+px(st.paddingBottom)+px(st.borderTopWidth)+px(st.borderBottomWidth);
+    const gap=px(st.gap)*Math.max(0,buttons.length-1);
+    return {w:widths.reduce((a,b)=>a+b,0)+gap+padX,h:Math.max(0,...heights)+padY};
+  }
+  // Shared Instagram/Threads thumbnail readiness and original-corner geometry.
+  function readyGridNode(node){
+    if(!node?.isConnected)return false;
+    if(node.tagName==='IMG')return node.complete===true&&node.naturalWidth>0&&node.naturalHeight>0;
+    if(node.tagName==='VIDEO')return node.readyState>=1&&node.videoWidth>0&&node.videoHeight>0;
+    return false;
+  }
+  function gridCorner(rect,visible,w,h){
+    if(rect.width<w+8||rect.height<h+8)return null;
+    const x=rect.right-w-12,y=rect.top+12;
+    if(x<visible.left||y<visible.top||x+w>visible.right||y+h>visible.bottom)return null;
+    return {left:Math.round(x),top:Math.round(y)};
+  }
   // Threads adapter.
   function initThreads(){
+  let thumbLayer=null,thumbFrame=null,thumbScrolling=false;
   const style = document.createElement('style');
   style.textContent = [
     '.'+BTN+'{position:absolute!important;display:inline-flex!important;flex-direction:row;align-items:center;justify-content:center;gap:8px;z-index:100;margin:0!important;padding:0;border:0;background:transparent;box-shadow:none;box-sizing:border-box;line-height:0;white-space:nowrap;right:12px;top:8px}',
@@ -516,13 +573,15 @@
     '.'+BTN+' button:focus-visible{outline:2px solid currentColor;outline-offset:2px}',
     '.'+BTN+' svg{display:block;width:22px;height:22px;flex:none}',
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
-    '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;backdrop-filter:blur(8px);pointer-events:auto}',
+    '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
     '.'+VIEWER+'[hidden]{display:none!important}',
-    '.'+THUMB_ANCHOR+'{position:relative}',
-    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
-    'body.tm-threads-viewer-open .'+THUMB+'{display:none!important}',
+    '.'+THUMB_LAYER+'{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
+    '.'+BTN+'.'+THUMB+'{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;color:white;pointer-events:auto;backdrop-filter:none}',
     '.'+THUMB+'[hidden]{display:none!important}',
-    '.'+THUMB+' button:hover{background:rgba(255,255,255,.22)}'
+    'body.tm-threads-viewer-open .'+THUMB_LAYER+',.'+THUMB_LAYER+'.mmd-threads-scrolling{visibility:hidden}',
+    '.'+THUMB+' button:hover{background:rgba(255,255,255,.25)}',
+    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',
+    '@media(hover:hover){.mmd-hover-thumbs .'+THUMB_LAYER+' .'+THUMB+'{opacity:1}.mmd-hover-thumbs .'+THUMB_LAYER+' .'+THUMB+':not(.mmd-grid-hover):not(:focus-within){opacity:0;pointer-events:none}}'
   ].join('');
   (document.head || document.documentElement).appendChild(style);
 
@@ -669,48 +728,7 @@
     return best;
   }
 
-  // Canonical post pages may expose one original MP4 in Open Graph metadata
-  // even when the dynamic player uses a blob: URL. This stays on the same
-  // Threads origin and only accepts permitted HTTPS media hosts.
-
-
-  function permalinkPostMedia(identity){
-    return runtime.resolve(location.origin+':threads:'+identity.user+':'+identity.code,
-      ()=>fetchPermalinkPostMedia(identity),completeMediaRecord);
-  }
-  async function fetchPermalinkPostMedia(identity) {
-    // Same-origin, explicit-click GET. No proxy or third-party downloader.
-    try {
-      const path = '/@' + encodeURIComponent(identity.user) + '/post/' +
-        encodeURIComponent(identity.code);
-      const response = await fetch(new URL(path, location.origin), {
-        method: 'GET', credentials: 'same-origin',
-        redirect: 'error', cache: 'no-store', headers: { Accept: 'text/html' }
-      });
-      if (!response.ok) return null;
-      const html = await response.text();
-      if (html.length > 8000000) return null;
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      const structured = collectStructuredPost(doc, identity.code);
-      if (structured.carousel || structured.files.some(file => file.type === 'video'))
-        return structured;
-      // Use og:video only on the explicitly requested canonical post page,
-      // never from the current feed or an unrelated suggested post.
-      const mp4 = videoFromCanonicalMeta(doc);
-      return mp4 ? {
-        files: [{ type: 'video', url: mp4 }],
-        total: 1, unavailableVideos: 0, carousel: false, linked: structured.linked, postMeta:structured.postMeta
-      } : structured;
-    } catch (_) {
-      return null;
-    }
-  }
-
-
-
-
-
-
+  // Passive safety mode: use only media already exposed by the current page.
 
   function belongsToPost(element, identity, card) {
     if (!card.contains(element)) return false;
@@ -772,26 +790,13 @@
       domFiles.push({ type, url });
     }
 
-    let structured = collectStructuredPost(document, identity.code);
+    const structured = collectStructuredPost(document, identity.code);
     const carouselControls = !!card.querySelector(
       '[aria-roledescription="carousel"],button[aria-label*="Next"],' +
       'button[aria-label*="next"],button[aria-label*="下一"],'+
       '[data-testid*="carousel"]'
     );
-    // Embedded players may have no video element until playback begins.
-    // In that case the previous version skipped the permalink fallback.
-    if (!domFiles.length || instagram || structured.linked ||
-        ((videoCount > 0 || carouselControls) && (!structured.carousel ||
-         structured.unavailableVideos || structured.total < videoCount))) {
-      const remote = await permalinkPostMedia(identity);
-      if (remote) {
-        const rank = p => (p.carousel ? 1000 : 0) + p.files.length * 20 + p.total;
-        const videos = p => p.files.filter(f=>f.type==='video').length;
-        if (videos(remote)>videos(structured) ||
-            (videos(remote)===videos(structured) && rank(remote)>rank(structured)) ||
-            (!structured.files.length && remote.linked)) structured = remote;
-      }
-    }
+    // No permalink requests: preserve only verified locally available records.
     // Carousel record preserves order and off-screen attachments. With only a
     // single structured item, use DOM instead when it exposes more actual URLs.
     const structuredVideos = structured.files.filter(f => f.type === 'video').length;
@@ -890,6 +895,7 @@
 
 
   async function downloadPost(event,card,identity,group,button,mode,viewer=null,thumb=null) {
+    if(!trustedDownload(event))return;
     event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
     const buttons=[...group.querySelectorAll('button')];
     if(buttons.some(b=>b.disabled)||captureMode||(!viewer&&viewerEntry))return;
@@ -908,7 +914,7 @@
     const job=runtime.start(downloadJobKey('Threads',identity.code,mode,snapshot));
     if(!job)return;
     buttons.forEach(b=>b.disabled=true);
-    let failures=0,outcome='cancelled',message='下載已取消';
+    let outcome='cancelled',message='下載已取消';
     try{
       downloadIcon(button,'busy');button.title='解析中…';
       const data=viewer?await viewerData(viewer,snapshot):await mediaInPost(card,identity);
@@ -929,34 +935,34 @@
         downloadIcon(button,'error');
         button.title=data.embedded?'轉貼影片沒有可辨識的直連':
           mode==='current'?'無法安全辨識目前媒體，請播放影片或切換輪播後重試':
-          '找不到可下載的媒體直連，請開啟原始貼文再試';
+          '安全模式：找不到已載入的媒體，請手動開啟原始貼文或播放影片';
         return;
       }
       const published=data.postMeta?.published||(validCard(card,identity)?metadataTime(card):null);
       const common={platform:'Threads',account:identity.user,code:identity.code,
         source:'https://www.threads.com/@'+encodeURIComponent(identity.user)+'/post/'+encodeURIComponent(identity.code),
         published,caption:data.postMeta?.caption||null,total:data.total,kind:'post',downloadedAt:new Date().toISOString()};
+      if(!withinDownloadLimit(files)){outcome='limit';message='單次下載超過 20 個檔案，請逐一下載';button.title=message;downloadIcon(button,'error');return;}
       let originalOnly=0;
       for(let i=0;i<files.length;i++){
         if(!valid())return;
         const file=files[i];
         button.title='下載 '+(i+1)+'/'+files.length;
         runtime.progress(job,i+1,files.length);
-        try{
+        {
           const status=await saveMedia(file,{...common,ordinal:file.position||file.ordinal||
             (data.total===1?1:null)},valid);
           if(status==='cancelled')return;
           if(status==='original')originalOnly++;
-        }catch(_){failures++;runtime.log('save','failed');}
+        }
       }
       const partial=mode==='all'&&(data.unavailableVideos||data.partial);
-      outcome=failures?'save-failed':partial?'partial':'done';
-      message=failures?'下載失敗 '+failures+'/'+files.length:partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
-      downloadIcon(button,failures||partial?'error':'done');
-      button.title=failures?'下載失敗 '+failures+'/'+files.length:
-        partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
-    }catch(_){
-      outcome='unexpected-error';message='下載失敗';downloadIcon(button,'error');button.title=message;
+      outcome=partial?'partial':'done';
+      message=partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+      downloadIcon(button,partial?'error':'done');
+      button.title=partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+    }catch(error){
+      outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';downloadIcon(button,'error');button.title=message;
     }finally{
       runtime.finish(job,outcome,message);
       setTimeout(()=>{
@@ -1136,7 +1142,7 @@
     // screenshots even if the renderer ignores external stylesheets.
     document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
     stopViewerObservation();
-    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    clearThumbLayer();
     viewerEntry=null;viewerOrigin=null;document.body.classList.remove('tm-threads-viewer-open');
     checkCopyCapture();
   }
@@ -1181,55 +1187,91 @@
       return r.width*r.height>=Math.min(x.rect.width*x.rect.height,v.rect.width*v.rect.height)*.75;
     })).map(x=>x.node);
   }
-  function sameThumbBox(a,b){
-    const dx=Math.max(3,a.width*.015),dy=Math.max(3,a.height*.015);
-    return Math.abs(a.left-b.left)<=dx&&Math.abs(a.right-b.right)<=dx&&
-      Math.abs(a.top-b.top)<=dy&&Math.abs(a.bottom-b.bottom)<=dy;
-  }
-  function safeStaticThumbHost(host){
-    // Only a small single-media wrapper can be made relative. Never change
-    // an entire post or a wrapper that positions native overlay controls
-    // against some outside containing block.
-    if(!host.matches('div,span,li,figure')||host.matches('[role="button"],[role="link"]'))return false;
-    for(const child of host.querySelectorAll('*')){
-      if(child.closest('.'+BTN))continue;
-      const style=getComputedStyle(child);
-      if(style.position==='fixed'||style.position==='sticky')return false;
-      if(style.position==='absolute'&&(!child.offsetParent||!host.contains(child.offsetParent)))return false;
-    }
-    return true;
-  }
-  function thumbHost(node,card){
-    const full=thumbFullRect(node);
-    if(!full)return null;
-    let fallback=null;
-    // Do not place buttons in <picture>, <video> or the whole card.
-    // Prefer an already positioned native container of exactly one slide.
-    for(let host=node.parentElement,depth=0;host&&host!==card&&depth<10;host=host.parentElement,depth++){
-      if(!host.matches('div,span,li,figure,a'))continue;
-      if(!sameThumbBox(full,host.getBoundingClientRect()))continue;
-      const other=[...host.querySelectorAll('img,video')].some(n=>{
-        if(n===node)return false;
-        const r=thumbFullRect(n);
-        return r&&!sameThumbBox(full,r);
-      });
-      if(other)continue;
-      const css=getComputedStyle(host);
-      if(css.display==='contents'||css.display==='inline')continue;
-      if(css.position!=='static')return {host,owned:host.classList.contains(THUMB_ANCHOR)};
-      if(!fallback&&safeStaticThumbHost(host))fallback={host,owned:true};
-    }
-    return fallback;
+  // Same isolated portal architecture as the Instagram profile grid.
+  // Buttons are siblings of the site application, not nested in native
+  // media links or React carousel hit surfaces. Only their own click
+  // handlers can request downloads.
+  function ensureThumbLayer(){
+    if(thumbLayer?.isConnected)return thumbLayer;
+    thumbLayer=document.createElement('div');
+    thumbLayer.className=THUMB_LAYER;
+    document.body.appendChild(thumbLayer);
+    if(thumbScrolling)thumbLayer.classList.add('mmd-threads-scrolling');
+    return thumbLayer;
   }
   function removeThumb(entry){
     entry.group.remove();thumbnailEntries.delete(entry.node);
     threadEntriesByCard.get(entry.card)?.delete(entry);
-    if(entry.owned&&!entry.host.querySelector('.'+THUMB))entry.host.classList.remove(THUMB_ANCHOR);
+  }
+  function clearThumbLayer(){
+    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    thumbLayer?.remove();thumbLayer=null;
   }
   function thumbEntryValid(entry,card,identity){
-    return entry?.group.isConnected&&entry.node.isConnected&&entry.host.isConnected&&
-      entry.host.contains(entry.node)&&entry.group.parentElement===entry.host&&
-      entry.card===card&&samePost(entry.identity,identity);
+    return !!(entry?.group.isConnected&&entry.node.isConnected&&entry.card.isConnected&&
+      entry.card.contains(entry.node)&&entry.group.parentElement===thumbLayer&&
+      entry.card===card&&samePost(entry.identity,identity));
+  }
+  function thumbVisiblePosition(entry,viewport){
+    const {node,card}=entry;
+    const css=getComputedStyle(node);
+    if(css.display==='none'||css.visibility==='hidden'||Number(css.opacity)===0)return null;
+    const full=node.getBoundingClientRect(),video=node.tagName==='VIDEO';
+    const rect=paintedMediaRect(full,video?node.videoWidth:node.naturalWidth,
+      video?node.videoHeight:node.naturalHeight,css.objectFit,css.objectPosition);
+    let clip=threadsIntersection(threadsIntersection(rect,card.getBoundingClientRect()),viewport);
+    for(let n=node.parentElement;n&&n!==document.body;n=n.parentElement){
+      const st=getComputedStyle(n),r=n.getBoundingClientRect();
+      const x=/hidden|clip|auto|scroll/.test(st.overflowX),y=/hidden|clip|auto|scroll/.test(st.overflowY);
+      if(x||y)clip=threadsIntersection(clip,{left:x?r.left:clip.left,right:x?r.right:clip.right,top:y?r.top:clip.top,bottom:y?r.bottom:clip.bottom});
+    }
+    const w=settings.largeIcons?48:40,h=settings.largeIcons?44:36;
+    const pos=gridCorner(rect,clip,w,h);
+    if(!pos)return null;
+    // As on IG, hit testing is a layout visibility check, never a way to
+    // intercept another control's click. Do not cover sticky headers,
+    // another post, a native menu, or an actual action button.
+    const stack=document.elementsFromPoint(pos.left+w/2,pos.top+h/2);
+    const top=stack.find(el=>!el.closest('.'+THUMB_LAYER));
+    if(!top||!card.contains(top)||top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]'))return null;
+    const control=top.closest('button,[role="button"],a[href]');
+    if(control&&!control.contains(node)&&!node.contains(control))return null;
+    // The image/video may have a native transparent click layer above it.
+    // Require its own media to be in the hit stack or contain the hit.
+    if(!stack.includes(node)&&!node.contains(top)&&!top.contains(node))return null;
+    return pos;
+  }
+  function thumbGeometry(entry){
+    if(!thumbEntryValid(entry,entry.card,entry.identity))return {remove:true};
+    if(thumbScrolling||captureMode||viewerEntry||
+       !readyGridNode(entry.node)||!nearViewport(entry.node))return null;
+    if(document.querySelector('[role="dialog"],[aria-modal="true"]'))return null;
+    if(!validCard(entry.card,entry.identity)||!belongsToPost(entry.node,entry.identity,entry.card))return {remove:true};
+    return thumbVisiblePosition(entry,{left:0,top:0,right:innerWidth,bottom:innerHeight});
+  }
+  function layoutThumbs(){
+    thumbFrame=null;
+    const plans=[...thumbnailEntries.values()].map(entry=>({entry,pos:thumbGeometry(entry)}));
+    for(const {entry,pos} of plans){
+      if(pos?.remove){removeThumb(entry);continue;}
+      const group=entry.group;
+      if(group.hidden!==!pos)group.hidden=!pos;
+      if(!pos)continue;
+      const transform='translate3d('+pos.left+'px,'+pos.top+'px,0)';
+      if(group.style.transform!==transform)group.style.transform=transform;
+    }
+    if(!thumbnailEntries.size){thumbLayer?.remove();thumbLayer=null;}
+  }
+  function scheduleThumbLayout(){
+    if(!thumbnailEntries.size||thumbFrame!==null)return;
+    thumbFrame=requestAnimationFrame(layoutThumbs);
+  }
+  function bindThumbAction(group,button,activate){
+    group.addEventListener('pointerdown',e=>e.stopPropagation());
+    button.addEventListener('click',e=>{
+      e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
+      if(trustedDownload(e)&&!button.disabled&&!group.hidden&&group.isConnected)activate(e);
+    });
   }
   function attach(anchor,visited){
     if(!settings.thumbnails||captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
@@ -1242,8 +1284,7 @@
     }
     if(!validCard(card,identity)||visited.has(card))return;
     visited.add(card);
-    const nodes=threadThumbNodes(card,identity);
-    // Clean recycled or replaced nodes before adding a new local button.
+    const nodes=threadThumbNodes(card,identity).filter(readyGridNode);
     let cardEntries=threadEntriesByCard.get(card);
     if(!cardEntries){cardEntries=new Set();threadEntriesByCard.set(card,cardEntries);}
     for(const entry of cardEntries){
@@ -1253,23 +1294,16 @@
       const existing=thumbnailEntries.get(node);
       if(thumbEntryValid(existing,card,identity))continue;
       if(existing)removeThumb(existing);
-      const slot=thumbHost(node,card);
-      // If there is no safe one-media containing block, omit the thumbnail
-      // button rather than reintroduce a drifting viewport overlay. The
-      // full media viewer remains available.
-      if(!slot||slot.host.querySelector('.'+THUMB))continue;
-      const {host,owned}=slot;
-      if(owned)host.classList.add(THUMB_ANCHOR);
-      const group=document.createElement('div');group.className=BTN+' '+THUMB;
-      group.addEventListener('pointerdown',e=>e.stopPropagation());
+      const group=document.createElement('div');group.className=BTN+' '+THUMB;group.hidden=true;
       const button=document.createElement('button');button.type='button';button.dataset.action='current';
       button.title='下載此圖片／影片';button.setAttribute('aria-label',button.title);downloadIcon(button,'current');
-      button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node),true);
+      bindThumbAction(group,button,e=>downloadPost(e,card,identity,group,button,'current',null,node));
       group.appendChild(button);
-      host.appendChild(group);
-      const entry={node,card,identity,group,host,owned};
+      ensureThumbLayer().appendChild(group);
+      const entry={node,card,identity,group};
       thumbnailEntries.set(node,entry);cardEntries.add(entry);
     }
+    scheduleThumbLayout();
   }
 
   // Separate viewer controls from feed controls. Resolve identity only from
@@ -1414,13 +1448,8 @@
       if(!data.ambiguous&&data.total===data.result.length&&data.total>0&&!data.unavailableVideos&&
         (!snapshot||selectThreadCurrent(snapshot,data.result,data)?.ordinal))return data;
     }
-    let exact=collectStructuredPost(document,id.code);
-    const exactComplete=exact.files.length>0&&exact.total===exact.files.length&&!exact.unavailableVideos;
-    const knownCurrent=!snapshot||!!selectThreadCurrent(snapshot,exact.files,exact)?.ordinal;
-    if(!exactComplete||!knownCurrent||(!snapshot&&!exact.carousel)){
-      const remote=await permalinkPostMedia(id);
-      exact=preferViewerRecord(exact,remote);
-    }
+    const exact=collectStructuredPost(document,id.code);
+    // Do not re-request the permalink for an incomplete viewer record.
     const active=snapshot||viewerSnapshot(entry.root);
     if(exact.files.length){
       // A visible video player proves a still-only record is insufficient.
@@ -1454,32 +1483,7 @@
     const n=snapshot.node,box=n.getBoundingClientRect(),st=getComputedStyle(n);
     const isVideo=n.tagName==='VIDEO';
     const iw=isVideo?n.videoWidth:n.naturalWidth,ih=isVideo?n.videoHeight:n.naturalHeight;
-    // Keep positioning within the visible clipped media bounds.
-    const painted=paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
-    const visible=threadsIntersection(painted,snapshot.rect);
-    return visible.width>0&&visible.height>0?visible:snapshot.rect;
-  }
-  function viewerToolbarPosition(media,viewport,w,h,close=null){
-    // Always keep the entire toolbar within the painted visible media.
-    // Adapt the inset for small images without moving into the black margin.
-    const r=threadsIntersection(media,viewport);
-    const gx=Math.min(12,Math.max(0,(r.width-w)/2));
-    const gy=Math.min(12,Math.max(0,(r.height-h)/2));
-    const right=r.right-w-gx,left=r.left+gx,top=r.top+gy;
-    const candidates=[
-      {left:right,top},
-      {left:left,top},
-      {left:right,top:Math.min(r.bottom-h-gy,top+h+12)},
-      {left:left,top:Math.min(r.bottom-h-gy,top+h+12)}
-    ];
-    const fits=p=>p.left>=r.left&&p.top>=r.top&&p.left+w<=r.right&&p.top+h<=r.bottom;
-    const avoids=p=>{
-      if(!close)return true;
-      const overlap=threadsIntersection({left:p.left-4,top:p.top-4,right:p.left+w+4,bottom:p.top+h+4},close);
-      return !overlap.width||!overlap.height;
-    };
-    return candidates.find(p=>fits(p)&&avoids(p))||
-      candidates.find(fits)||{left:r.left,top:r.top};
+    return paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
   }
   function positionViewer(entry,candidate){
     const node=candidate.snapshot.node;
@@ -1490,10 +1494,14 @@
       if(candidate.root!==node)viewerResizeObserver.observe(candidate.root);
       observedViewerMedia=node;
     }
-    const close=candidate.close?.getBoundingClientRect(),w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
     const media=actualViewerBounds(candidate.snapshot);
     const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-    const pos=viewerToolbarPosition(media,viewport,w,h,close);
+    const clip=threadsIntersection(threadsIntersection(media,candidate.snapshot.rect),viewport);
+    if(!mediaTopVisible(media,clip,viewport)){entry.group.hidden=true;return;}
+    entry.group.hidden=false;
+    const close=candidate.close?.getBoundingClientRect(),{w,h}=viewerToolbarSizes(entry.group);
+    const pos=mediaInsetPosition(media,clip,w,h,close);
+    if(!pos){entry.group.hidden=true;return;}
     entry.group.style.right='auto';entry.group.style.left=Math.round(pos.left)+'px';
     entry.group.style.top=Math.round(pos.top)+'px';
   }
@@ -1531,16 +1539,23 @@
   }
   function scheduleViewer(){
     if(viewerTimer!==null||!viewerMayBeOpen())return;
-    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();},90);
+    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();scheduleThumbLayout();},90);
   }
   function onThreadScroll(){
     scheduleViewer();
-    // Discover new cards once scrolling settles; local CSS moves existing buttons natively.
+    // Match IG: hide portal during scrolling rather than let the button
+    // lag behind its own original media corner.
+    if(!thumbScrolling){thumbScrolling=true;thumbLayer?.classList.add('mmd-threads-scrolling');}
     if(scrollDiscovery!==null)clearTimeout(scrollDiscovery);
-    if(!threadObserver)scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;fullThreadDiscovery=true;schedule();},180);
+    scrollDiscovery=setTimeout(()=>{
+      scrollDiscovery=null;thumbScrolling=false;
+      // Keep layer hidden until the next layout has committed its positions.
+      layoutThumbs();thumbLayer?.classList.remove('mmd-threads-scrolling');
+      if(!threadObserver){fullThreadDiscovery=true;schedule();}
+    },180);
   }
   function ownThreadNode(node){
-    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice');
+    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice,.'+THUMB_LAYER);
   }
   function relevantThreadMutation(records){
     return records.some(r=>!ownThreadNode(r.target)&&
@@ -1589,12 +1604,12 @@
       if(!anchor.isConnected){threadObserver?.unobserve(anchor);watchedThreadAnchors.delete(anchor);pendingThreadAnchors.delete(anchor);}
     }
     for(const entry of thumbnailEntries.values()){
-      if(!entry.node.isConnected||!entry.card.isConnected||!entry.group.isConnected||
-         !entry.host.contains(entry.node)||!entry.card.contains(entry.host))removeThumb(entry);
+      if(!thumbEntryValid(entry,entry.card,entry.identity))removeThumb(entry);
     }
     const visited=new Set(),pending=[...pendingThreadAnchors];pendingThreadAnchors.clear();
     for(const anchor of pending)if(anchor.isConnected)attach(anchor,visited);
     if(viewerMayBeOpen())syncViewer();
+    scheduleThumbLayout();
   }
 
   function schedule() {
@@ -1620,7 +1635,7 @@
     },true);
     document.addEventListener('scroll',onThreadScroll,{passive:true,capture:true});
     document.addEventListener('transitionend',e=>{
-      if(!ownThreadNode(e.target)&&viewerMayBeOpen())scheduleViewer();
+      if(!ownThreadNode(e.target)){scheduleViewer();scheduleThumbLayout();}
     },true);
     document.addEventListener('loadedmetadata',e=>{
       if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){dirtyThreadMedia(e.target);scheduleViewer();schedule();}
@@ -1632,19 +1647,30 @@
       if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)){dirtyThreadMedia(event.target);schedule();}
     }, true);
     window.addEventListener('popstate',()=>{fullThreadDiscovery=true;schedule();});
-    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleViewer();schedule();},{passive:true});
+    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleThumbLayout();scheduleViewer();schedule();},{passive:true});
+    document.addEventListener('pointerover',e=>{
+      if(!settings.hoverOnly||!thumbnailEntries.size)return;
+      for(const entry of thumbnailEntries.values()){
+        const hovered=entry.group.contains(e.target)||entry.node.contains(e.target)||
+          (entry.card.contains(e.target)&&(()=>{
+            const r=entry.node.getBoundingClientRect();
+            return e.clientX>=r.left&&e.clientX<r.right&&e.clientY>=r.top&&e.clientY<r.bottom;
+          })());
+        entry.group.classList.toggle('mmd-grid-hover',hovered);
+      }
+    },{passive:true});
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.5 Threads loaded');
+  console.info('[Meta Media Downloader] 8.1.0 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
   // Implements the download workflow independently; no imported IG Helper
   // or Instagram Download Button implementation, resources or runtime libraries.
   function initInstagram() {
-    const CLASS='meta-media-ig-tools',bound=new WeakMap(),groupActions=new WeakMap();
-    const videoFallbacks=new Map(),mediaToolbars=new Map(),storyBatches=new Set();
+    const CLASS='meta-media-ig-tools',bound=new WeakMap();
+    const videoFallbacks=new Map(),mediaToolbars=new Map();
     let fallbackLayoutPending=false;
     const gridEntries=new Map();let gridLayer=null,gridFrame=null,gridScrolling=false;
     const css=document.createElement('style');
@@ -1819,43 +1845,7 @@
       return best;
     }
 
-    function igAppId(){
-      for(const script of document.querySelectorAll('script:not([src])')){
-        const m=/"(?:X-IG-App-ID|appId|app_id)"\s*:\s*"?(\d{8,20})"?/.exec(script.textContent||'');
-        if(m)return m[1];
-      }
-      return null;
-    }
-
-    async function igFetch(path,headers={}){
-      const url=new URL(path,location.origin);
-      if(url.origin!==location.origin)return null;
-      const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),10000);
-      try{
-        const response=await fetch(url,{method:'GET',credentials:'same-origin',redirect:'error',cache:'no-store',headers,signal:ctrl.signal});
-        if(!response.ok){if(settings.debug)runtime.log('ig-fetch','http-'+response.status);return null;}
-        const content=await response.text();
-        return content.length<=8000000?content:null;
-      }catch(_){if(settings.debug)runtime.log('ig-fetch','network-or-timeout');return null;}finally{clearTimeout(timer);}
-    }
-
-    function igInfo(identity){
-      const id=identity.id||igMediaId(identity.code||'');
-      if(!id)return Promise.resolve(null);
-      return runtime.resolve(location.origin+':ig-info:'+id,()=>fetchIGInfo(identity),data=>completeIGPost(data,identity));
-    }
-    async function fetchIGInfo(identity){
-      const id=identity.id||igMediaId(identity.code||'');
-      const appId=igAppId()||'936619743392459';
-      if(!id||!/^\d{1,30}$/.test(id))return null;
-      const raw=await igFetch('/api/v1/media/'+id+'/info/',{'X-IG-App-ID':appId,Accept:'application/json'});
-      if(!raw)return null;
-      try{
-        const response=JSON.parse(raw);
-        const item=(response.items||[]).find(x=>igRecordMatches(x,identity.code,id));
-        return item?igParse(item):null;
-      }catch(_){return null;}
-    }
+    // Passive safety mode: never issue authenticated web/API requests.
 
     function igDom(scope,onlyVisible=false){
       const result=[],seen=new Set();
@@ -1890,6 +1880,79 @@
       if(bv>av||b.files.length>a.files.length)return b;
       if(b.files.length===a.files.length&&a.domOnly&&!b.domOnly)return b;
       return a;
+    }
+
+    // Carousel auto-advance (8.1.0). Instagram mounts only ~3 slides at a
+    // time, so "download all" steps through the post's own Next control and
+    // records each visible slide. The script still sends no requests; the
+    // clicks only trigger Instagram's own lazy loading. Completeness is proved
+    // by reaching the end (Next gone), never by guessing from mounted slides.
+    const CAROUSEL_NEXT='[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"],[aria-label="下一個"]';
+    const CAROUSEL_PREV='[aria-label="Go back"],[aria-label="Go Back"],[aria-label="Previous"],[aria-label="上一步"],[aria-label="上一張"],[aria-label="上一個"],[aria-label="返回"]';
+    const CAROUSEL_MAX=20;
+    let carouselBusy=0;
+    function carouselControl(frame,scope,selector){
+      // Search outward from the media frame, but stay inside this post.
+      for(let p=frame;p&&(p===scope||scope.contains(p));p=p.parentElement){
+        const hit=[...p.querySelectorAll(selector)].find(b=>visible(b)&&!b.disabled&&!b.closest('.'+CLASS));
+        if(hit)return hit;
+        if(p===scope)break;
+      }
+      return null;
+    }
+    function slideKey(s){return s?s.path||s.poster||s.node:null;}
+    async function carouselStep(frame,scope,selector){
+      const button=carouselControl(frame,scope,selector);
+      if(!button)return false;
+      const before=captureCurrent(frame);
+      button.click();
+      for(let t=0;t<30;t++){
+        await new Promise(r=>setTimeout(r,100));
+        const now=captureCurrent(frame);
+        if(now&&(slideKey(now)!==slideKey(before)||now.node!==before?.node)){
+          // Give the newly mounted image a moment to settle its src.
+          if(now.type==='image'&&!now.node.complete)continue;
+          return true;
+        }
+      }
+      return false;
+    }
+    // Pure merge: ordered slide snapshots + (possibly partial) embedded record.
+    function mergeCarouselSlides(slides,embedded,complete){
+      const files=[],missingPositions=[];
+      slides.forEach((s,i)=>{
+        const exact=embedded?.files?.length?matchCurrent(s,embedded):null;
+        if(exact)files.push({...exact,position:i+1});
+        else if(s?.url)files.push({type:s.type,url:s.url,position:i+1});
+        else missingPositions.push(i+1);
+      });
+      const missing=missingPositions.length+(complete?0:1);
+      return {...(embedded||{}),files,total:slides.length,missing,missingPositions,
+        carouselIncomplete:!complete,domOnly:false};
+    }
+    async function collectCarousel(scope,frame,embedded){
+      if(!frame?.isConnected)return null;
+      if(!carouselControl(frame,scope,CAROUSEL_NEXT)&&!carouselControl(frame,scope,CAROUSEL_PREV))return null;
+      carouselBusy++;
+      let back=0,slides=[],complete=false;
+      try{
+        // Rewind to the first slide so positions are real ordinals.
+        while(back<CAROUSEL_MAX&&await carouselStep(frame,scope,CAROUSEL_PREV))back++;
+        if(carouselControl(frame,scope,CAROUSEL_PREV))return null;
+        for(;;){
+          const snap=captureCurrent(frame);
+          if(!snap)break;
+          slides.push({type:snap.type,url:snap.url,path:snap.path,poster:snap.poster});
+          // Decide completeness before restoring the user's position.
+          if(!carouselControl(frame,scope,CAROUSEL_NEXT)){complete=true;break;}
+          if(slides.length>=CAROUSEL_MAX)break;
+          if(!await carouselStep(frame,scope,CAROUSEL_NEXT))break;
+        }
+        // Return to the slide the user was viewing.
+        for(let i=slides.length-1;i>back;i--)if(!await carouselStep(frame,scope,CAROUSEL_PREV))break;
+      }finally{carouselBusy--;scheduleIG();}
+      if(settings.debug)runtime.log('ig-carousel',(complete?'complete':'incomplete')+':'+slides.length);
+      return slides.length?mergeCarouselSlides(slides,embedded,complete):null;
     }
 
     // Anchor the controls to the stable media viewport, not an individual slide.
@@ -2148,7 +2211,7 @@
       if(existing)return true;
       controls(scope,'post:'+identity.code,()=>resolveCurrent(scope,identity,frame,true),null,{
         host:frame,more:postMoreControl(scope,frame),
-        allResolver:()=>resolvePost(scope,identity,frame),
+        allResolver:()=>resolvePost(scope,identity,frame,frame),
         validate:()=>validDirectPostTarget(target,identity)
       });
       return true;
@@ -2169,7 +2232,7 @@
       }
       const embedded=igCollect(document,identity);
       let file=matchCurrent(snapshot,embedded),record=embedded;
-      // On direct carousel pages, fetch the exact record before falling
+      // On direct carousel pages, check the loaded exact record before falling
       // back to the displayed URL, so the original quality and ordinal
       // can be recovered. img_index is only a navigation hint; never
       // use it as proof of which image the user is currently viewing.
@@ -2186,7 +2249,7 @@
       return {...resolved,files:file?[file]:[],missing:file?0:1,code:identity.code};
     }
 
-    async function resolvePost(scope,identity,domScope=scope){
+    async function resolvePost(scope,identity,domScope=scope,frame=null){
       if(identity.kind==='reel'){
         const active=activeRouteReel();
         if(active?.identity.code===identity.code&&scope.contains(active.node)){
@@ -2197,35 +2260,21 @@
       if(best.missing&&best.files.every(f=>f.type==='image'))best={...best,files:[]};
       const embedded=igCollect(document,identity);
       // Prefer the verified complete exact-post record to DOM heuristics.
-      // Avoid API requests entirely when the page already exposes all items.
+      // Only use the records already exposed by the current page.
       if(embedded.files.length&&embedded.total===embedded.files.length&&!embedded.missing&&
          embedded.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
          (identity.kind!=='reel'||embedded.files.some(f=>f.type==='video')))
         return embedded;
-      best=better(best,embedded);
-      const info=await igInfo(identity);
-      if(info?.files?.length&&info.total===info.files.length&&!info.missing&&
-         info.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
-         (identity.kind!=='reel'||info.files.some(f=>f.type==='video')))
-        return info;
-      best=better(best,info);
-      // A response can be missing carousel data or no longer accessible.
-      // Fetch only the exact clicked post, never another account or service.
-      if(!info?.files?.length||info.missing||identity.kind==='reel'&&!exactReelFile(info)){
-        const html=await igFetch(identity.path,{Accept:'text/html'});
-        if(html){
-          const doc=new DOMParser().parseFromString(html,'text/html');
-          best=better(best,igCollect(doc,identity));
-          const meta=videoFromCanonicalMeta(doc);
-          const canonical=doc.querySelector('link[rel="canonical"]')?.getAttribute('href')||
-            doc.querySelector('meta[property="og:url"]')?.getAttribute('content');
-          if(meta&&igIdentity(canonical)?.code===identity.code&&
-              !best.files.some(f=>f.type==='video')){
-            const url=igAsset(meta,'video');
-            if(url)best={files:[{type:'video',url}],total:1,missing:0};
-          }
-        }
+      // Incomplete record on a carousel: step through the slides instead of
+      // reporting a partial result from the ~3 mounted slides. Only the
+      // explicit "download all" callers pass a frame; the current-media
+      // fallback must never move the user's carousel.
+      if(frame&&identity.kind!=='reel'){
+        const carousel=await collectCarousel(scope,frame,embedded);
+        if(carousel?.files.length)return carousel;
       }
+      best=better(best,embedded);
+      // Incomplete local records stay incomplete; no remote fallback.
       // DOM cannot prove that hidden carousel slides were captured.
       if(best.domOnly&&domScope.querySelector('button[aria-label="Next"],[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"]'))
         best={...best,missing:Math.max(1,best.missing)};
@@ -2247,7 +2296,7 @@
 
     async function resolveStory(scope,identity){
       if(identity.id){
-        let p=better(igCollect(document,identity),await igInfo(identity));
+        const p=igCollect(document,identity);
         if(p.files.length===1)return p;
       }
       // Highlight ID is not the current story ID; never guess from unrelated items.
@@ -2257,121 +2306,6 @@
       if(vids.length===1)return {files:vids,missing:0,domOnly:true};
       if(d.missing||d.files.length!==1)return {files:[],missing:1};
       return d;
-    }
-
-    // Resolve one explicit story group only. Do not combine neighbouring
-    // reels, expired stories or other highlight collections.
-    function storyNumericId(value){
-      const id=typeof value==='string'?value:typeof value==='number'&&Number.isSafeInteger(value)?String(value):'';
-      return /^\d{1,30}$/.test(id)?id:null;
-    }
-    function storyItemId(item){
-      const raw=item?.pk||item?.id;
-      return typeof raw==='number'?storyNumericId(raw):storyNumericId(String(raw||'').split('_')[0]);
-    }
-    function storyGroupData(group,identity){
-      if(!group||typeof group!=='object')return null;
-      const raw=group.items||group.edges;
-      if(!Array.isArray(raw)||!raw.length)return null;
-      const items=raw.map(x=>x?.node||x);
-      const owner=group.user?.username||group.owner?.username||null;
-      const userId=storyNumericId(group.user?.pk||group.user?.id||group.owner?.id);
-      const key=String(group.id||group.reel_id||group.pk||'');
-      const isHighlight=key.startsWith('highlight:')||group.reel_type==='highlight_reel'||group.reel_type==='highlight'||group.is_highlight===true;
-      if(identity.highlight){
-        if(!identity.groupId||!(key==='highlight:'+identity.groupId||(isHighlight&&key===identity.groupId)))return null;
-      }else{
-        if(isHighlight||!owner||owner.toLowerCase()!==identity.owner.toLowerCase())return null;
-        if(identity.id&&!items.some(item=>storyItemId(item)===identity.id))return null;
-        if(key&&userId&&key!==userId)return null;
-      }
-      // Reject conflicting item ownership; never trust just the containing key.
-      if(items.some(item=>{
-        const name=item?.user?.username||item?.owner?.username;
-        const uid=storyNumericId(item?.user?.pk||item?.user?.id||item?.owner?.id);
-        return (name&&owner&&name.toLowerCase()!==owner.toLowerCase())||(uid&&userId&&uid!==userId);
-      }))return null;
-      const files=[],seen=new Set();let missing=0;
-      for(const [i,item] of items.slice(0,200).entries()){
-        const id=storyItemId(item);
-        if(!id||seen.has(id)){missing++;continue;}seen.add(id);
-        const p=igParse(item);
-        if(p.files.length!==1||p.missing){missing++;continue;}
-        const account=owner||p.owner||(!identity.highlight?identity.owner:null);
-        files.push({...p.files[0],position:i+1,storyMeta:{
-          account,published:postDate(p.taken),caption:p.caption||null,code:id,
-          source:identity.highlight?'https://www.instagram.com/stories/highlights/'+identity.groupId+'/':
-            'https://www.instagram.com/stories/'+encodeURIComponent(identity.owner)+'/'+id+'/'
-        }});
-      }
-      const declared=Number(group.media_count||group.story_count||group.count||0);
-      const total=Number.isSafeInteger(declared)&&declared>items.length?declared:items.length;
-      return {files,total,missing:missing+Math.max(0,total- Math.min(items.length,200))+(group.page_info?.has_next_page?1:0),
-        owner,userId,groupKey:key};
-    }
-    function storyGroupsFromJSON(root,identity){
-      let best=null,count=0;
-      function walk(x,depth){
-        if(!x||typeof x!=='object'||depth>34||++count>50000)return;
-        if(Array.isArray(x)){for(const y of x)walk(y,depth+1);return;}
-        if(Array.isArray(x.items)||Array.isArray(x.edges)){
-          const p=storyGroupData(x,identity);
-          if(p&&(!best||p.files.length>best.files.length))best=p;
-        }
-        // Some REST responses put the reel ID in the map key only.
-        if(x.reels&&typeof x.reels==='object'&&!Array.isArray(x.reels)){
-          for(const [key,value] of Object.entries(x.reels)){
-            if(!value||typeof value!=='object')continue;
-            const p=storyGroupData({...value,id:value.id||key},identity);
-            if(p&&(!best||p.files.length>best.files.length))best=p;
-          }
-        }
-        for(const [k,v] of Object.entries(x))if(!['video_versions','image_versions2','display_resources'].includes(k))walk(v,depth+1);
-      }
-      walk(root,0);return best;
-    }
-    function storyGroupsFromDocument(doc,identity){
-      let best=null;
-      for(const el of doc.querySelectorAll('script[type="application/json"],script[type="application/ld+json"]')){
-        const raw=el.textContent||'';
-        if(raw.length>8000000||!(identity.highlight?raw.includes(identity.groupId||'__missing__'):raw.toLowerCase().includes(identity.owner.toLowerCase())))continue;
-        let parsed;try{parsed=JSON.parse(raw);}catch(_){continue;}
-        const p=storyGroupsFromJSON(parsed,identity);
-        if(p&&(!best||p.files.length>best.files.length))best=p;
-      }
-      return best;
-    }
-    async function resolveAllStories(identity){
-      let best=storyGroupsFromDocument(document,identity);
-      if(best?.files.length===best?.total&&!best?.missing&&best?.total>0)return best;
-      // Exact same-origin page data may contain a complete group not present
-      // in the hydrated document. Only requested on an explicit button click.
-      const html=await igFetch(identity.key,{Accept:'text/html'});
-      if(html){
-        const doc=new DOMParser().parseFromString(html,'text/html');
-        const p=storyGroupsFromDocument(doc,identity);
-        if(p&&(!best||p.files.length>best.files.length))best=p;
-      }
-      if(best?.files.length===best?.total&&!best?.missing&&best?.total>0)return best;
-      const appId=igAppId()||'936619743392459';
-      const headers={'X-IG-App-ID':appId,Accept:'application/json'};
-      let reel=identity.highlight&&identity.groupId?'highlight:'+identity.groupId:best?.userId;
-      if(!reel&&!identity.highlight&&/^[A-Za-z0-9._]{1,30}$/.test(identity.owner)){
-        const raw=await igFetch('/api/v1/users/web_profile_info/?username='+encodeURIComponent(identity.owner),headers);
-        try{
-          const u=JSON.parse(raw||'null')?.data?.user;
-          if(u?.username?.toLowerCase()===identity.owner.toLowerCase())reel=storyNumericId(u.id||u.pk);
-        }catch(_){}
-      }
-      if(reel){
-        const raw=await igFetch('/api/v1/feed/reels_media/?reel_ids='+encodeURIComponent(reel),headers);
-        try{
-          const p=storyGroupsFromJSON(JSON.parse(raw||'null'),identity);
-          if(p&&(!best||p.files.length>best.files.length))best=p;
-        }catch(_){}
-      }
-      // Do not pretend that a single displayed item is a complete group.
-      return best||{files:[],total:0,missing:1};
     }
 
     function profileScope(){
@@ -2458,8 +2392,8 @@
       if(thumbnail)group.classList.add('meta-media-ig-grid-thumb');
       const current=document.createElement('button');
       current.type='button';current.dataset.action='current';
-      const all=allResolver?document.createElement('button'):null;
-      const titles={current:key.startsWith('story:')?'下載目前限時動態':'下載當前圖片／影片',all:key.startsWith('story:')?'下載目前帳號的全部限時動態／目前精選組合':'下載此貼文全部圖片／影片'};
+      const all=allResolver&&!key.startsWith('story:')?document.createElement('button'):null;
+      const titles={current:key.startsWith('story:')?'下載目前限時動態':'下載當前圖片／影片',all:'下載此貼文全部圖片／影片'};
       current.title=titles.current;current.setAttribute('aria-label',titles.current);
       icon(current,'current');group.append(current);
       if(all){
@@ -2468,6 +2402,7 @@
       }
       let busy=false;
       async function act(event,mode){
+        if(!trustedDownload(event))return;
         event.preventDefault();event.stopPropagation();
         if(busy)return;
         if(!validate()){
@@ -2475,35 +2410,22 @@
         }
         const button=mode==='all'?all:current;
         if(!button)return;
-        const tab=mode==='open'?window.open('about:blank','_blank'):null;
-        if(tab)try{tab.opener=null}catch(_){}
-        if(mode==='open'&&!tab){current.title='瀏覽器封鎖新視窗';return;}
         busy=true;current.disabled=true;if(all)all.disabled=true;
         const currentPath=location.pathname;
-        // An explicitly requested story batch owns a frozen group; native
-        // autoplay can change the visible story or unmount the toolbar.
-        const batch=mode==='all'&&key.startsWith('story:')?storyIdentity():null;
-        const batchKey=batch?(batch.highlight?'highlight:'+batch.groupId:'owner:'+batch.owner.toLowerCase()):null;
-        if(batchKey&&storyBatches.has(batchKey)){
-          busy=false;current.disabled=false;if(all)all.disabled=false;
-          button.title='此限時動態組合正在下載';return;
-        }
-        const job=runtime.start(downloadJobKey('IG',batchKey||key,mode,
+        const job=runtime.start(downloadJobKey('IG',key,mode,
           mode==='current'&&!floating&&!portal?captureCurrent(host):null));
-        if(!job){busy=false;current.disabled=false;if(all)all.disabled=false;button.title='已在下載中';if(tab)tab.close();return;}
+        if(!job){busy=false;current.disabled=false;if(all)all.disabled=false;button.title='已在下載中';return;}
         let outcome='cancelled',message='下載已取消';
-        if(batchKey)storyBatches.add(batchKey);
         icon(button,'busy');button.title='解析中…';
         try{
           const data=await (mode==='all'?allResolver():resolver());
-          if(!batchKey&&(currentPath!==location.pathname||!group.isConnected||!validate())){if(tab)tab.close();return;}
+          if(currentPath!==location.pathname||!group.isConnected||!validate())return;
           const files=data?.files||[];
           if(!files.length){
             outcome='resolve-failed';message='無法辨識可下載的媒體';
-            if(tab)tab.close();icon(button,'error');
-            button.title='無法安全辨識目前媒體；請切換至完整畫面或播放影片再試。';return;
+            icon(button,'error');
+            button.title='安全模式：目前頁面未載入可辨識媒體，請手動開啟貼文或播放影片再試。';return;
           }
-          if(mode==='open'){tab.location.replace(files[0].url);icon(button,'done');button.title='已開啟原始媒體';outcome='done';message=button.title;return;}
           const known=key.startsWith('post:')?key.slice(5):null;
           const code=known||data.code||null;
           const story=key.startsWith('story:'),avatar=key.startsWith('avatar:');
@@ -2518,23 +2440,24 @@
             caption:data.caption||null,total:data.domOnly?null:data.total,
             kind:story?(currentPath.startsWith('/stories/highlights/')?'highlight':'story'):avatar?'avatar':'post',
             downloadedAt:new Date().toISOString()};
-          const stillValid=()=>!!batchKey||(currentPath===location.pathname&&group.isConnected&&validate());
-          let failed=0,originalOnly=0;
+          const stillValid=()=>currentPath===location.pathname&&group.isConnected&&validate();
+          if(!withinDownloadLimit(files)){outcome='limit';message='單次下載超過 20 個檔案，請逐一下載';button.title=message;icon(button,'error');return;}
+          let originalOnly=0;
           for(let i=0;i<files.length;i++){
             button.title='下載 '+(i+1)+'/'+files.length;
             if(!stillValid())return;
             runtime.progress(job,i+1,files.length);
             const ordinal=files[i].position||(common.total===1||avatar?1:null);
-            try{const status=await saveMedia(files[i],{...common,...(files[i].storyMeta||{}),ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;}
-            catch(_){failed++;runtime.log('save','failed');}
+            const status=await saveMedia(files[i],{...common,ordinal},stillValid);if(status==='cancelled')return;if(status==='original')originalOnly++;
           }
-          outcome=failed?'save-failed':data.missing?'partial':'done';
-          message=failed?'下載失敗 '+failed+'/'+files.length:data.missing?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
-          icon(button,failed||data.missing?'error':'done');
-          button.title=failed?'失敗 '+failed+'/'+files.length:
-            data.missing?'部分完成：部分媒體未能辨識':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
-        }catch(_){outcome='unexpected-error';message='下載失敗';if(tab)tab.close();icon(button,'error');button.title='下載失敗';}
-        finally{runtime.finish(job,outcome,message);if(batchKey)storyBatches.delete(batchKey);setTimeout(()=>{
+          outcome=data.missing?'partial':'done';
+          const lost=data.missingPositions?.length?'第 '+data.missingPositions.join('、')+' 張':'';
+          message=data.missing?(data.carouselIncomplete?'部分完成：輪播未能翻到最後一張'+(lost?'，'+lost+'無法取得':''):
+            lost?'部分完成：'+lost+'無法取得':'部分完成：部分媒體無法取得'):'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+          icon(button,data.missing?'error':'done');
+          button.title=data.missing?message:'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+        }catch(error){outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';icon(button,'error');button.title=message;}
+        finally{runtime.finish(job,outcome,message);setTimeout(()=>{
           busy=false;current.disabled=false;if(all)all.disabled=false;
           icon(current,'current');if(all)icon(all,'all');
         },2200);}
@@ -2542,7 +2465,6 @@
       group.addEventListener('pointerdown',e=>e.stopPropagation());
       current.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'current');});
       if(all)all.addEventListener('click',e=>{e.stopImmediatePropagation();act(e,'all');});
-      groupActions.set(group,{act,all:!!all});
       let row=null;
       if(gridPortal){group.hidden=true;ensureGridLayer().appendChild(group);}
       else if(floating||portal)document.body.append(group);
@@ -2711,7 +2633,10 @@
       for(let p=video.parentElement;p&&p!==document.body;p=p.parentElement){
         const entry=bound.get(p);
         if(entry?.group.isConnected&&!entry.group.classList.contains(CLASS+'-video-portal')&&
-           entry.host?.contains(video)&&visible(entry.group)){
+           entry.host?.contains(video)){
+          const overlay=mediaToolbars.get(entry.group);
+          if(overlay?.anchorHidden&&overlay.validate())return true;
+          if(!visible(entry.group))continue;
           const r=entry.group.getBoundingClientRect();
           const x=r.left+r.width/2,y=r.top+r.height/2;
           const top=document.elementFromPoint(x,y);
@@ -2727,18 +2652,6 @@
         video?node.videoHeight:node.naturalHeight,st.objectFit,st.objectPosition);
       return intersection(painted,clip);
     }
-    function igInsetPosition(media,w,h,menu=null){
-      // The right corner remains the preferred location, even for video
-      // overlays. If the native menu occupies it, move below that menu.
-      const gx=Math.min(12,Math.max(0,(media.width-w)/2)),gy=Math.min(12,Math.max(0,(media.height-h)/2));
-      const left=media.right-w-gx;
-      let top=media.top+gy;
-      if(menu){
-        const hit=intersection({left:left-4,right:left+w+4,top:top-4,bottom:top+h+4},menu);
-        if(hit.width&&hit.height&&menu.bottom+8+h<=media.bottom)top=menu.bottom+8;
-      }
-      return {left,top};
-    }
     function positionMediaOverlay(entry){
       const {scope,host,group}=entry;
       if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
@@ -2751,13 +2664,18 @@
           .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
       }
       if(!selected){group.hidden=true;return;}
-      const media=igPaintedBounds(selected.node,selected.rect);
-      if(media.width<80||media.height<45){group.hidden=true;return;}
+      const media=igPaintedBounds(selected.node,selected.node.getBoundingClientRect());
+      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      const clip=intersection(intersection(media,selected.rect),viewport);
+      entry.anchorHidden=!mediaTopVisible(media,clip,viewport);
+      if(entry.anchorHidden||media.width<80||media.height<45){group.hidden=true;return;}
       group.hidden=false;
-      const w=group.offsetWidth||76,h=group.offsetHeight||36;
+      const {w,h}=viewerToolbarSizes(group);
       if(media.width<w||media.height<h){group.hidden=true;return;}
       const menu=postMoreControl(scope,host)?.getBoundingClientRect();
-      const pos=igInsetPosition(media,w,h,menu);
+      const pos=mediaInsetPosition(media,clip,w,h,menu);
+      if(!pos){group.hidden=true;return;}
+      // Keep the ordinary Instagram media host; no reparenting on scroll.
       const parent=group.offsetParent||host,box=parent.getBoundingClientRect();
       // Absolute coordinates are relative to the actual containing block,
       // not the article header or the full media wrapper.
@@ -2771,14 +2689,16 @@
       const r=playableRect(video);
       if(!r||normalVideoToolbar(video)){entry.group.hidden=true;return;}
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-      const media=igPaintedBounds(video,intersection(r,viewport));
-      if(media.width<80||media.height<45){entry.group.hidden=true;return;}
+      const media=igPaintedBounds(video,r);
+      const clip=intersection(intersection(media,clippedRect(video,document.body)),viewport);
+      if(!mediaTopVisible(media,clip,viewport)||media.width<80||media.height<45){entry.group.hidden=true;return;}
       entry.group.hidden=false;
-      const w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
+      const {w,h}=viewerToolbarSizes(entry.group);
       if(media.width<w||media.height<h){entry.group.hidden=true;return;}
       const menu=localVideoTarget(video).menu?.getBoundingClientRect();
-      const pos=igInsetPosition(media,w,h,menu);
-      const hit=document.elementFromPoint(media.left+media.width/2,media.top+media.height/2);
+      const pos=mediaInsetPosition(media,clip,w,h,menu);
+      if(!pos){entry.group.hidden=true;return;}
+      const hit=document.elementFromPoint(clip.left+clip.width/2,clip.top+clip.height/2);
       const dialog=hit?.closest('[role="dialog"],[aria-modal="true"]');
       if(dialog&&!dialog.contains(video)){entry.group.hidden=true;return;}
       entry.group.style.right='auto';
@@ -2844,6 +2764,7 @@
           mediaToolbars.delete(entry.group);entry.group.remove();continue;
         }
         if(nearViewport(entry.host,innerHeight*.5))positionMediaOverlay(entry);
+        else{entry.anchorHidden=true;entry.group.hidden=true;}
       }
       if(storyIdentity()){
         for(const entry of videoFallbacks.values())entry.group.remove();
@@ -2883,28 +2804,19 @@
     }
 
     function gridPostData(identity){
-      return runtime.resolve(location.origin+':ig-grid:'+identity.code,()=>fetchGridPostData(identity),data=>completeIGPost(data,identity));
+      return runtime.resolve(location.origin+':ig-grid:'+identity.code,()=>localGridPostData(identity),data=>completeIGPost(data,identity));
     }
-    async function fetchGridPostData(identity){
+    async function localGridPostData(identity){
       let best=igCollect(document,identity);
       if(completeIGPost(best,identity))return {...best,code:identity.code};
-      const api=await igInfo(identity);
-      best=preferIGRecord(best,api,identity);
-      if(completeIGPost(best,identity))return {...best,code:identity.code};
-      const html=await igFetch(identity.path,{Accept:'text/html'});
-      if(html){
-        const doc=new DOMParser().parseFromString(html,'text/html');
-        best=preferIGRecord(best,igCollect(doc,identity),identity);
-        const canonical=doc.querySelector('link[rel="canonical"]')?.getAttribute('href')||
-          doc.querySelector('meta[property="og:url"]')?.getAttribute('content');
-        const mp4=videoFromCanonicalMeta(doc);
-        // A cover-only record must not block an exact canonical MP4.
-        // For carousel posts retain the verified attachments unchanged.
-        if((!best.files.length||identity.kind==='reel'&&!best.files.some(f=>f.type==='video'))&&
-           igIdentity(canonical)?.code===identity.code&&mp4){
-          const url=igAsset(mp4,'video');
-          if(url)best={...best,files:[{type:'video',url,position:1}],total:1,missing:0,postKind:'reel'};
-        }
+      // Canonical metadata is usable only from the currently loaded exact post.
+      const canonical=document.querySelector('link[rel="canonical"]')?.getAttribute('href')||
+        document.querySelector('meta[property="og:url"]')?.getAttribute('content');
+      const mp4=videoFromCanonicalMeta(document);
+      if((!best.files.length||identity.kind==='reel'&&!best.files.some(f=>f.type==='video'))&&
+         igIdentity(location.href)?.code===identity.code&&igIdentity(canonical)?.code===identity.code&&mp4){
+        const url=igAsset(mp4,'video');
+        if(url)best={files:[{type:'video',url,position:1}],total:1,missing:0,postKind:'reel'};
       }
       if(identity.kind==='reel'&&!exactReelFile(best)){
         if(settings.debug)runtime.log('reel-record','no-complete-mp4');
@@ -2930,18 +2842,6 @@
       if(gridLayer?.isConnected)return gridLayer;
       gridLayer=document.createElement('div');gridLayer.className='mmd-ig-grid-layer';
       document.body.appendChild(gridLayer);return gridLayer;
-    }
-    function readyGridNode(node){
-      if(!node?.isConnected)return false;
-      if(node.tagName==='IMG')return node.complete===true&&node.naturalWidth>0&&node.naturalHeight>0;
-      if(node.tagName==='VIDEO')return node.readyState>=1&&node.videoWidth>0&&node.videoHeight>0;
-      return false;
-    }
-    function gridCorner(rect,visible,w,h){
-      if(rect.width<w+8||rect.height<h+8)return null;
-      const x=rect.right-w-12,y=rect.top+12;
-      if(x<visible.left||y<visible.top||x+w>visible.right||y+h>visible.bottom)return null;
-      return {left:Math.round(x),top:Math.round(y)};
     }
     function removeGridEntry(entry){
       entry.group.remove();gridEntries.delete(entry.scope);
@@ -3035,7 +2935,7 @@
         const s=storyScope();
         const key='story:'+story.key;
         let group=document.querySelector('.'+CLASS+'[data-meta-media-key="'+CSS.escape(key)+'"]');
-        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,allResolver:()=>resolveAllStories(story),validate:()=>storyIdentity()?.key===story.key});
+        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key});
         if(group){
           group.classList.add(CLASS+'-story-inset');
           positionStoryToolbar(group);
@@ -3067,7 +2967,7 @@
         const more=postMoreControl(article,frame);
         // Missing menu labels must not suppress the download controls.
         controls(article,'post:'+id.code,()=>resolveCurrent(article,id,frame),null,{
-          host:frame,more,allResolver:()=>resolvePost(article,id),
+          host:frame,more,allResolver:()=>resolvePost(article,id,article,frame),
           validate:()=>article.isConnected&&frame.isConnected&&article.contains(frame)&&postIdentity(article)?.code===id.code
         });
       }
@@ -3080,7 +2980,7 @@
            [...main.querySelectorAll('video')].filter(visible).length<=1){
           const frame=mediaHost(main);
           if(frame)controls(main,'post:'+route.code,()=>resolveCurrent(main,route,frame),null,{
-            host:frame,more:postMoreControl(main,frame),allResolver:()=>resolvePost(main,route),
+            host:frame,more:postMoreControl(main,frame),allResolver:()=>resolvePost(main,route,main,frame),
             validate:()=>main.isConnected&&frame.isConnected&&main.contains(frame)&&igIdentity(location.href)?.code===route.code&&igURLs(main).size<=1&&(!igURLs(main).size||igURLs(main).has(route.code))
           });
         }
@@ -3121,27 +3021,19 @@
         const frame=mediaHost(scope)||scope;
         if(!id){bindUnidentifiedVideo(scope,frame);continue;}
         controls(scope,'post:'+id.code,()=>resolveCurrent(scope,id,frame),null,{
-          host:frame,more:postMoreControl(scope,frame),allResolver:()=>resolvePost(scope,id),
+          host:frame,more:postMoreControl(scope,frame),allResolver:()=>resolvePost(scope,id,scope,frame),
           validate:()=>scope.isConnected&&frame.isConnected&&scope.contains(frame)&&postIdentity(scope)?.code===id.code
         });
       }
     }
     function scheduleIG(){
+      // Slide changes during carousel collection must not rebuild the toolbar
+      // (a rebuilt group fails the isConnected check and silently aborts).
+      if(carouselBusy)return;
       scheduleVideoFallbacks();
       if(scanPending)return;
       scanPending=true;setTimeout(()=>{try{scan();}finally{scheduleVideoFallbacks();}},250);
     }
-    document.addEventListener('keydown',e=>{
-      if(!e.altKey||e.ctrlKey||e.metaKey||e.repeat||e.target?.closest?.('input,textarea,[contenteditable="true"]'))return;
-      if(!['KeyK','KeyI'].includes(e.code))return;
-      const groups=[...document.querySelectorAll('.'+CLASS)].filter(visible);
-      const focused=e.target?.closest?.('article')?.querySelector('.'+CLASS);
-      const group=focused||(groups.length===1?groups[0]:null);
-      if(!group)return;
-      const actions=groupActions.get(group);
-      if(!actions)return;
-      actions.act(e,e.code==='KeyI'?'open':e.shiftKey||!actions.all?'current':'all');
-    });
     let igScrollTimer=null;
     const ownIG=n=>n?.nodeType===1&&!!n.closest('.'+CLASS+',.mmd-runtime-notice,.mmd-ig-grid-layer');
     new MutationObserver(records=>{
@@ -3163,7 +3055,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 7.0.5 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.1.0 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();

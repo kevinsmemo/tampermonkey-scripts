@@ -1,5 +1,6 @@
   // Threads adapter.
   function initThreads(){
+  let thumbLayer=null,thumbFrame=null,thumbScrolling=false;
   const style = document.createElement('style');
   style.textContent = [
     '.'+BTN+'{position:absolute!important;display:inline-flex!important;flex-direction:row;align-items:center;justify-content:center;gap:8px;z-index:100;margin:0!important;padding:0;border:0;background:transparent;box-shadow:none;box-sizing:border-box;line-height:0;white-space:nowrap;right:12px;top:8px}',
@@ -9,13 +10,15 @@
     '.'+BTN+' button:focus-visible{outline:2px solid currentColor;outline-offset:2px}',
     '.'+BTN+' svg{display:block;width:22px;height:22px;flex:none}',
     '[role="dialog"] .'+BTN+':not(.'+VIEWER+'),[aria-modal="true"] .'+BTN+':not(.'+VIEWER+'){display:none!important}',
-    '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;backdrop-filter:blur(8px);pointer-events:auto}',
+    '.'+BTN+'.'+VIEWER+'{position:fixed!important;top:18px;right:18px;z-index:2147483000;color:white;background:rgba(0,0,0,.45);padding:4px 6px;border-radius:9px;pointer-events:auto}',
     '.'+VIEWER+'[hidden]{display:none!important}',
-    '.'+THUMB_ANCHOR+'{position:relative}',
-    '.'+BTN+'.'+THUMB+'{position:absolute!important;right:12px;left:auto;top:12px;z-index:2;width:40px;height:36px;color:white;background:rgba(0,0,0,.55);padding:4px 6px;border-radius:9px;pointer-events:auto}',
-    'body.tm-threads-viewer-open .'+THUMB+'{display:none!important}',
+    '.'+THUMB_LAYER+'{position:fixed;inset:0;z-index:1000;pointer-events:none;contain:layout style paint;overflow:hidden}',
+    '.'+BTN+'.'+THUMB+'{position:absolute!important;left:0;right:auto;top:0;width:40px;height:36px;padding:4px 6px;gap:0;border:0;border-radius:9px;background:rgba(0,0,0,.55);box-shadow:none;color:white;pointer-events:auto;backdrop-filter:none}',
     '.'+THUMB+'[hidden]{display:none!important}',
-    '.'+THUMB+' button:hover{background:rgba(255,255,255,.22)}'
+    'body.tm-threads-viewer-open .'+THUMB_LAYER+',.'+THUMB_LAYER+'.mmd-threads-scrolling{visibility:hidden}',
+    '.'+THUMB+' button:hover{background:rgba(255,255,255,.25)}',
+    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',
+    '@media(hover:hover){.mmd-hover-thumbs .'+THUMB_LAYER+' .'+THUMB+'{opacity:1}.mmd-hover-thumbs .'+THUMB_LAYER+' .'+THUMB+':not(.mmd-grid-hover):not(:focus-within){opacity:0;pointer-events:none}}'
   ].join('');
   (document.head || document.documentElement).appendChild(style);
 
@@ -162,48 +165,7 @@
     return best;
   }
 
-  // Canonical post pages may expose one original MP4 in Open Graph metadata
-  // even when the dynamic player uses a blob: URL. This stays on the same
-  // Threads origin and only accepts permitted HTTPS media hosts.
-
-
-  function permalinkPostMedia(identity){
-    return runtime.resolve(location.origin+':threads:'+identity.user+':'+identity.code,
-      ()=>fetchPermalinkPostMedia(identity),completeMediaRecord);
-  }
-  async function fetchPermalinkPostMedia(identity) {
-    // Same-origin, explicit-click GET. No proxy or third-party downloader.
-    try {
-      const path = '/@' + encodeURIComponent(identity.user) + '/post/' +
-        encodeURIComponent(identity.code);
-      const response = await fetch(new URL(path, location.origin), {
-        method: 'GET', credentials: 'same-origin',
-        redirect: 'error', cache: 'no-store', headers: { Accept: 'text/html' }
-      });
-      if (!response.ok) return null;
-      const html = await response.text();
-      if (html.length > 8000000) return null;
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      const structured = collectStructuredPost(doc, identity.code);
-      if (structured.carousel || structured.files.some(file => file.type === 'video'))
-        return structured;
-      // Use og:video only on the explicitly requested canonical post page,
-      // never from the current feed or an unrelated suggested post.
-      const mp4 = videoFromCanonicalMeta(doc);
-      return mp4 ? {
-        files: [{ type: 'video', url: mp4 }],
-        total: 1, unavailableVideos: 0, carousel: false, linked: structured.linked, postMeta:structured.postMeta
-      } : structured;
-    } catch (_) {
-      return null;
-    }
-  }
-
-
-
-
-
-
+  // Passive safety mode: use only media already exposed by the current page.
 
   function belongsToPost(element, identity, card) {
     if (!card.contains(element)) return false;
@@ -265,26 +227,13 @@
       domFiles.push({ type, url });
     }
 
-    let structured = collectStructuredPost(document, identity.code);
+    const structured = collectStructuredPost(document, identity.code);
     const carouselControls = !!card.querySelector(
       '[aria-roledescription="carousel"],button[aria-label*="Next"],' +
       'button[aria-label*="next"],button[aria-label*="下一"],'+
       '[data-testid*="carousel"]'
     );
-    // Embedded players may have no video element until playback begins.
-    // In that case the previous version skipped the permalink fallback.
-    if (!domFiles.length || instagram || structured.linked ||
-        ((videoCount > 0 || carouselControls) && (!structured.carousel ||
-         structured.unavailableVideos || structured.total < videoCount))) {
-      const remote = await permalinkPostMedia(identity);
-      if (remote) {
-        const rank = p => (p.carousel ? 1000 : 0) + p.files.length * 20 + p.total;
-        const videos = p => p.files.filter(f=>f.type==='video').length;
-        if (videos(remote)>videos(structured) ||
-            (videos(remote)===videos(structured) && rank(remote)>rank(structured)) ||
-            (!structured.files.length && remote.linked)) structured = remote;
-      }
-    }
+    // No permalink requests: preserve only verified locally available records.
     // Carousel record preserves order and off-screen attachments. With only a
     // single structured item, use DOM instead when it exposes more actual URLs.
     const structuredVideos = structured.files.filter(f => f.type === 'video').length;
@@ -383,6 +332,7 @@
 
 
   async function downloadPost(event,card,identity,group,button,mode,viewer=null,thumb=null) {
+    if(!trustedDownload(event))return;
     event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
     const buttons=[...group.querySelectorAll('button')];
     if(buttons.some(b=>b.disabled)||captureMode||(!viewer&&viewerEntry))return;
@@ -401,7 +351,7 @@
     const job=runtime.start(downloadJobKey('Threads',identity.code,mode,snapshot));
     if(!job)return;
     buttons.forEach(b=>b.disabled=true);
-    let failures=0,outcome='cancelled',message='下載已取消';
+    let outcome='cancelled',message='下載已取消';
     try{
       downloadIcon(button,'busy');button.title='解析中…';
       const data=viewer?await viewerData(viewer,snapshot):await mediaInPost(card,identity);
@@ -422,34 +372,34 @@
         downloadIcon(button,'error');
         button.title=data.embedded?'轉貼影片沒有可辨識的直連':
           mode==='current'?'無法安全辨識目前媒體，請播放影片或切換輪播後重試':
-          '找不到可下載的媒體直連，請開啟原始貼文再試';
+          '安全模式：找不到已載入的媒體，請手動開啟原始貼文或播放影片';
         return;
       }
       const published=data.postMeta?.published||(validCard(card,identity)?metadataTime(card):null);
       const common={platform:'Threads',account:identity.user,code:identity.code,
         source:'https://www.threads.com/@'+encodeURIComponent(identity.user)+'/post/'+encodeURIComponent(identity.code),
         published,caption:data.postMeta?.caption||null,total:data.total,kind:'post',downloadedAt:new Date().toISOString()};
+      if(!withinDownloadLimit(files)){outcome='limit';message='單次下載超過 20 個檔案，請逐一下載';button.title=message;downloadIcon(button,'error');return;}
       let originalOnly=0;
       for(let i=0;i<files.length;i++){
         if(!valid())return;
         const file=files[i];
         button.title='下載 '+(i+1)+'/'+files.length;
         runtime.progress(job,i+1,files.length);
-        try{
+        {
           const status=await saveMedia(file,{...common,ordinal:file.position||file.ordinal||
             (data.total===1?1:null)},valid);
           if(status==='cancelled')return;
           if(status==='original')originalOnly++;
-        }catch(_){failures++;runtime.log('save','failed');}
+        }
       }
       const partial=mode==='all'&&(data.unavailableVideos||data.partial);
-      outcome=failures?'save-failed':partial?'partial':'done';
-      message=failures?'下載失敗 '+failures+'/'+files.length:partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
-      downloadIcon(button,failures||partial?'error':'done');
-      button.title=failures?'下載失敗 '+failures+'/'+files.length:
-        partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
-    }catch(_){
-      outcome='unexpected-error';message='下載失敗';downloadIcon(button,'error');button.title=message;
+      outcome=partial?'partial':'done';
+      message=partial?'部分完成：部分媒體無法取得':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個原檔）':'');
+      downloadIcon(button,partial?'error':'done');
+      button.title=partial?'部分完成：未能確認全部媒體':'已下載 '+files.length+' 個媒體'+(originalOnly?'（'+originalOnly+' 個保留原檔，未寫入新中繼資料）':'');
+    }catch(error){
+      outcome=error?.mmdDenied?'media-restricted':'unexpected-error';message=error?.mmdDenied?'媒體存取受限，已停止本頁下載':'下載失敗，已停止本次工作（Metadata 可在選單關閉）';downloadIcon(button,'error');button.title=message;
     }finally{
       runtime.finish(job,outcome,message);
       setTimeout(()=>{
@@ -629,7 +579,7 @@
     // screenshots even if the renderer ignores external stylesheets.
     document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
     stopViewerObservation();
-    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    clearThumbLayer();
     viewerEntry=null;viewerOrigin=null;document.body.classList.remove('tm-threads-viewer-open');
     checkCopyCapture();
   }
@@ -674,55 +624,91 @@
       return r.width*r.height>=Math.min(x.rect.width*x.rect.height,v.rect.width*v.rect.height)*.75;
     })).map(x=>x.node);
   }
-  function sameThumbBox(a,b){
-    const dx=Math.max(3,a.width*.015),dy=Math.max(3,a.height*.015);
-    return Math.abs(a.left-b.left)<=dx&&Math.abs(a.right-b.right)<=dx&&
-      Math.abs(a.top-b.top)<=dy&&Math.abs(a.bottom-b.bottom)<=dy;
-  }
-  function safeStaticThumbHost(host){
-    // Only a small single-media wrapper can be made relative. Never change
-    // an entire post or a wrapper that positions native overlay controls
-    // against some outside containing block.
-    if(!host.matches('div,span,li,figure')||host.matches('[role="button"],[role="link"]'))return false;
-    for(const child of host.querySelectorAll('*')){
-      if(child.closest('.'+BTN))continue;
-      const style=getComputedStyle(child);
-      if(style.position==='fixed'||style.position==='sticky')return false;
-      if(style.position==='absolute'&&(!child.offsetParent||!host.contains(child.offsetParent)))return false;
-    }
-    return true;
-  }
-  function thumbHost(node,card){
-    const full=thumbFullRect(node);
-    if(!full)return null;
-    let fallback=null;
-    // Do not place buttons in <picture>, <video> or the whole card.
-    // Prefer an already positioned native container of exactly one slide.
-    for(let host=node.parentElement,depth=0;host&&host!==card&&depth<10;host=host.parentElement,depth++){
-      if(!host.matches('div,span,li,figure,a'))continue;
-      if(!sameThumbBox(full,host.getBoundingClientRect()))continue;
-      const other=[...host.querySelectorAll('img,video')].some(n=>{
-        if(n===node)return false;
-        const r=thumbFullRect(n);
-        return r&&!sameThumbBox(full,r);
-      });
-      if(other)continue;
-      const css=getComputedStyle(host);
-      if(css.display==='contents'||css.display==='inline')continue;
-      if(css.position!=='static')return {host,owned:host.classList.contains(THUMB_ANCHOR)};
-      if(!fallback&&safeStaticThumbHost(host))fallback={host,owned:true};
-    }
-    return fallback;
+  // Same isolated portal architecture as the Instagram profile grid.
+  // Buttons are siblings of the site application, not nested in native
+  // media links or React carousel hit surfaces. Only their own click
+  // handlers can request downloads.
+  function ensureThumbLayer(){
+    if(thumbLayer?.isConnected)return thumbLayer;
+    thumbLayer=document.createElement('div');
+    thumbLayer.className=THUMB_LAYER;
+    document.body.appendChild(thumbLayer);
+    if(thumbScrolling)thumbLayer.classList.add('mmd-threads-scrolling');
+    return thumbLayer;
   }
   function removeThumb(entry){
     entry.group.remove();thumbnailEntries.delete(entry.node);
     threadEntriesByCard.get(entry.card)?.delete(entry);
-    if(entry.owned&&!entry.host.querySelector('.'+THUMB))entry.host.classList.remove(THUMB_ANCHOR);
+  }
+  function clearThumbLayer(){
+    for(const entry of thumbnailEntries.values())removeThumb(entry);
+    thumbLayer?.remove();thumbLayer=null;
   }
   function thumbEntryValid(entry,card,identity){
-    return entry?.group.isConnected&&entry.node.isConnected&&entry.host.isConnected&&
-      entry.host.contains(entry.node)&&entry.group.parentElement===entry.host&&
-      entry.card===card&&samePost(entry.identity,identity);
+    return !!(entry?.group.isConnected&&entry.node.isConnected&&entry.card.isConnected&&
+      entry.card.contains(entry.node)&&entry.group.parentElement===thumbLayer&&
+      entry.card===card&&samePost(entry.identity,identity));
+  }
+  function thumbVisiblePosition(entry,viewport){
+    const {node,card}=entry;
+    const css=getComputedStyle(node);
+    if(css.display==='none'||css.visibility==='hidden'||Number(css.opacity)===0)return null;
+    const full=node.getBoundingClientRect(),video=node.tagName==='VIDEO';
+    const rect=paintedMediaRect(full,video?node.videoWidth:node.naturalWidth,
+      video?node.videoHeight:node.naturalHeight,css.objectFit,css.objectPosition);
+    let clip=threadsIntersection(threadsIntersection(rect,card.getBoundingClientRect()),viewport);
+    for(let n=node.parentElement;n&&n!==document.body;n=n.parentElement){
+      const st=getComputedStyle(n),r=n.getBoundingClientRect();
+      const x=/hidden|clip|auto|scroll/.test(st.overflowX),y=/hidden|clip|auto|scroll/.test(st.overflowY);
+      if(x||y)clip=threadsIntersection(clip,{left:x?r.left:clip.left,right:x?r.right:clip.right,top:y?r.top:clip.top,bottom:y?r.bottom:clip.bottom});
+    }
+    const w=settings.largeIcons?48:40,h=settings.largeIcons?44:36;
+    const pos=gridCorner(rect,clip,w,h);
+    if(!pos)return null;
+    // As on IG, hit testing is a layout visibility check, never a way to
+    // intercept another control's click. Do not cover sticky headers,
+    // another post, a native menu, or an actual action button.
+    const stack=document.elementsFromPoint(pos.left+w/2,pos.top+h/2);
+    const top=stack.find(el=>!el.closest('.'+THUMB_LAYER));
+    if(!top||!card.contains(top)||top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]'))return null;
+    const control=top.closest('button,[role="button"],a[href]');
+    if(control&&!control.contains(node)&&!node.contains(control))return null;
+    // The image/video may have a native transparent click layer above it.
+    // Require its own media to be in the hit stack or contain the hit.
+    if(!stack.includes(node)&&!node.contains(top)&&!top.contains(node))return null;
+    return pos;
+  }
+  function thumbGeometry(entry){
+    if(!thumbEntryValid(entry,entry.card,entry.identity))return {remove:true};
+    if(thumbScrolling||captureMode||viewerEntry||
+       !readyGridNode(entry.node)||!nearViewport(entry.node))return null;
+    if(document.querySelector('[role="dialog"],[aria-modal="true"]'))return null;
+    if(!validCard(entry.card,entry.identity)||!belongsToPost(entry.node,entry.identity,entry.card))return {remove:true};
+    return thumbVisiblePosition(entry,{left:0,top:0,right:innerWidth,bottom:innerHeight});
+  }
+  function layoutThumbs(){
+    thumbFrame=null;
+    const plans=[...thumbnailEntries.values()].map(entry=>({entry,pos:thumbGeometry(entry)}));
+    for(const {entry,pos} of plans){
+      if(pos?.remove){removeThumb(entry);continue;}
+      const group=entry.group;
+      if(group.hidden!==!pos)group.hidden=!pos;
+      if(!pos)continue;
+      const transform='translate3d('+pos.left+'px,'+pos.top+'px,0)';
+      if(group.style.transform!==transform)group.style.transform=transform;
+    }
+    if(!thumbnailEntries.size){thumbLayer?.remove();thumbLayer=null;}
+  }
+  function scheduleThumbLayout(){
+    if(!thumbnailEntries.size||thumbFrame!==null)return;
+    thumbFrame=requestAnimationFrame(layoutThumbs);
+  }
+  function bindThumbAction(group,button,activate){
+    group.addEventListener('pointerdown',e=>e.stopPropagation());
+    button.addEventListener('click',e=>{
+      e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
+      if(trustedDownload(e)&&!button.disabled&&!group.hidden&&group.isConnected)activate(e);
+    });
   }
   function attach(anchor,visited){
     if(!settings.thumbnails||captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
@@ -735,8 +721,7 @@
     }
     if(!validCard(card,identity)||visited.has(card))return;
     visited.add(card);
-    const nodes=threadThumbNodes(card,identity);
-    // Clean recycled or replaced nodes before adding a new local button.
+    const nodes=threadThumbNodes(card,identity).filter(readyGridNode);
     let cardEntries=threadEntriesByCard.get(card);
     if(!cardEntries){cardEntries=new Set();threadEntriesByCard.set(card,cardEntries);}
     for(const entry of cardEntries){
@@ -746,23 +731,16 @@
       const existing=thumbnailEntries.get(node);
       if(thumbEntryValid(existing,card,identity))continue;
       if(existing)removeThumb(existing);
-      const slot=thumbHost(node,card);
-      // If there is no safe one-media containing block, omit the thumbnail
-      // button rather than reintroduce a drifting viewport overlay. The
-      // full media viewer remains available.
-      if(!slot||slot.host.querySelector('.'+THUMB))continue;
-      const {host,owned}=slot;
-      if(owned)host.classList.add(THUMB_ANCHOR);
-      const group=document.createElement('div');group.className=BTN+' '+THUMB;
-      group.addEventListener('pointerdown',e=>e.stopPropagation());
+      const group=document.createElement('div');group.className=BTN+' '+THUMB;group.hidden=true;
       const button=document.createElement('button');button.type='button';button.dataset.action='current';
       button.title='下載此圖片／影片';button.setAttribute('aria-label',button.title);downloadIcon(button,'current');
-      button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,'current',null,node),true);
+      bindThumbAction(group,button,e=>downloadPost(e,card,identity,group,button,'current',null,node));
       group.appendChild(button);
-      host.appendChild(group);
-      const entry={node,card,identity,group,host,owned};
+      ensureThumbLayer().appendChild(group);
+      const entry={node,card,identity,group};
       thumbnailEntries.set(node,entry);cardEntries.add(entry);
     }
+    scheduleThumbLayout();
   }
 
   // Separate viewer controls from feed controls. Resolve identity only from
@@ -907,13 +885,8 @@
       if(!data.ambiguous&&data.total===data.result.length&&data.total>0&&!data.unavailableVideos&&
         (!snapshot||selectThreadCurrent(snapshot,data.result,data)?.ordinal))return data;
     }
-    let exact=collectStructuredPost(document,id.code);
-    const exactComplete=exact.files.length>0&&exact.total===exact.files.length&&!exact.unavailableVideos;
-    const knownCurrent=!snapshot||!!selectThreadCurrent(snapshot,exact.files,exact)?.ordinal;
-    if(!exactComplete||!knownCurrent||(!snapshot&&!exact.carousel)){
-      const remote=await permalinkPostMedia(id);
-      exact=preferViewerRecord(exact,remote);
-    }
+    const exact=collectStructuredPost(document,id.code);
+    // Do not re-request the permalink for an incomplete viewer record.
     const active=snapshot||viewerSnapshot(entry.root);
     if(exact.files.length){
       // A visible video player proves a still-only record is insufficient.
@@ -947,32 +920,7 @@
     const n=snapshot.node,box=n.getBoundingClientRect(),st=getComputedStyle(n);
     const isVideo=n.tagName==='VIDEO';
     const iw=isVideo?n.videoWidth:n.naturalWidth,ih=isVideo?n.videoHeight:n.naturalHeight;
-    // Keep positioning within the visible clipped media bounds.
-    const painted=paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
-    const visible=threadsIntersection(painted,snapshot.rect);
-    return visible.width>0&&visible.height>0?visible:snapshot.rect;
-  }
-  function viewerToolbarPosition(media,viewport,w,h,close=null){
-    // Always keep the entire toolbar within the painted visible media.
-    // Adapt the inset for small images without moving into the black margin.
-    const r=threadsIntersection(media,viewport);
-    const gx=Math.min(12,Math.max(0,(r.width-w)/2));
-    const gy=Math.min(12,Math.max(0,(r.height-h)/2));
-    const right=r.right-w-gx,left=r.left+gx,top=r.top+gy;
-    const candidates=[
-      {left:right,top},
-      {left:left,top},
-      {left:right,top:Math.min(r.bottom-h-gy,top+h+12)},
-      {left:left,top:Math.min(r.bottom-h-gy,top+h+12)}
-    ];
-    const fits=p=>p.left>=r.left&&p.top>=r.top&&p.left+w<=r.right&&p.top+h<=r.bottom;
-    const avoids=p=>{
-      if(!close)return true;
-      const overlap=threadsIntersection({left:p.left-4,top:p.top-4,right:p.left+w+4,bottom:p.top+h+4},close);
-      return !overlap.width||!overlap.height;
-    };
-    return candidates.find(p=>fits(p)&&avoids(p))||
-      candidates.find(fits)||{left:r.left,top:r.top};
+    return paintedMediaRect(box,iw,ih,st.objectFit,st.objectPosition);
   }
   function positionViewer(entry,candidate){
     const node=candidate.snapshot.node;
@@ -983,10 +931,14 @@
       if(candidate.root!==node)viewerResizeObserver.observe(candidate.root);
       observedViewerMedia=node;
     }
-    const close=candidate.close?.getBoundingClientRect(),w=entry.group.offsetWidth||76,h=entry.group.offsetHeight||36;
     const media=actualViewerBounds(candidate.snapshot);
     const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
-    const pos=viewerToolbarPosition(media,viewport,w,h,close);
+    const clip=threadsIntersection(threadsIntersection(media,candidate.snapshot.rect),viewport);
+    if(!mediaTopVisible(media,clip,viewport)){entry.group.hidden=true;return;}
+    entry.group.hidden=false;
+    const close=candidate.close?.getBoundingClientRect(),{w,h}=viewerToolbarSizes(entry.group);
+    const pos=mediaInsetPosition(media,clip,w,h,close);
+    if(!pos){entry.group.hidden=true;return;}
     entry.group.style.right='auto';entry.group.style.left=Math.round(pos.left)+'px';
     entry.group.style.top=Math.round(pos.top)+'px';
   }
@@ -1024,16 +976,23 @@
   }
   function scheduleViewer(){
     if(viewerTimer!==null||!viewerMayBeOpen())return;
-    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();},90);
+    viewerTimer=setTimeout(()=>{viewerTimer=null;syncViewer();scheduleThumbLayout();},90);
   }
   function onThreadScroll(){
     scheduleViewer();
-    // Discover new cards once scrolling settles; local CSS moves existing buttons natively.
+    // Match IG: hide portal during scrolling rather than let the button
+    // lag behind its own original media corner.
+    if(!thumbScrolling){thumbScrolling=true;thumbLayer?.classList.add('mmd-threads-scrolling');}
     if(scrollDiscovery!==null)clearTimeout(scrollDiscovery);
-    if(!threadObserver)scrollDiscovery=setTimeout(()=>{scrollDiscovery=null;fullThreadDiscovery=true;schedule();},180);
+    scrollDiscovery=setTimeout(()=>{
+      scrollDiscovery=null;thumbScrolling=false;
+      // Keep layer hidden until the next layout has committed its positions.
+      layoutThumbs();thumbLayer?.classList.remove('mmd-threads-scrolling');
+      if(!threadObserver){fullThreadDiscovery=true;schedule();}
+    },180);
   }
   function ownThreadNode(node){
-    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice');
+    return node?.nodeType===1&&!!node.closest('.'+BTN+',.mmd-runtime-notice,.'+THUMB_LAYER);
   }
   function relevantThreadMutation(records){
     return records.some(r=>!ownThreadNode(r.target)&&
@@ -1082,12 +1041,12 @@
       if(!anchor.isConnected){threadObserver?.unobserve(anchor);watchedThreadAnchors.delete(anchor);pendingThreadAnchors.delete(anchor);}
     }
     for(const entry of thumbnailEntries.values()){
-      if(!entry.node.isConnected||!entry.card.isConnected||!entry.group.isConnected||
-         !entry.host.contains(entry.node)||!entry.card.contains(entry.host))removeThumb(entry);
+      if(!thumbEntryValid(entry,entry.card,entry.identity))removeThumb(entry);
     }
     const visited=new Set(),pending=[...pendingThreadAnchors];pendingThreadAnchors.clear();
     for(const anchor of pending)if(anchor.isConnected)attach(anchor,visited);
     if(viewerMayBeOpen())syncViewer();
+    scheduleThumbLayout();
   }
 
   function schedule() {
@@ -1113,7 +1072,7 @@
     },true);
     document.addEventListener('scroll',onThreadScroll,{passive:true,capture:true});
     document.addEventListener('transitionend',e=>{
-      if(!ownThreadNode(e.target)&&viewerMayBeOpen())scheduleViewer();
+      if(!ownThreadNode(e.target)){scheduleViewer();scheduleThumbLayout();}
     },true);
     document.addEventListener('loadedmetadata',e=>{
       if(e.target?.tagName==='VIDEO'&&nearViewport(e.target,innerHeight)){dirtyThreadMedia(e.target);scheduleViewer();schedule();}
@@ -1125,10 +1084,21 @@
       if ((event.target?.tagName === 'IMG' || event.target?.tagName === 'VIDEO')&&nearViewport(event.target,innerHeight)){dirtyThreadMedia(event.target);schedule();}
     }, true);
     window.addEventListener('popstate',()=>{fullThreadDiscovery=true;schedule();});
-    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleViewer();schedule();},{passive:true});
+    window.addEventListener('resize',()=>{fullThreadDiscovery=true;scheduleThumbLayout();scheduleViewer();schedule();},{passive:true});
+    document.addEventListener('pointerover',e=>{
+      if(!settings.hoverOnly||!thumbnailEntries.size)return;
+      for(const entry of thumbnailEntries.values()){
+        const hovered=entry.group.contains(e.target)||entry.node.contains(e.target)||
+          (entry.card.contains(e.target)&&(()=>{
+            const r=entry.node.getBoundingClientRect();
+            return e.clientX>=r.left&&e.clientX<r.right&&e.clientY>=r.top&&e.clientY<r.bottom;
+          })());
+        entry.group.classList.toggle('mmd-grid-hover',hovered);
+      }
+    },{passive:true});
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 7.0.5 Threads loaded');
+  console.info('[Meta Media Downloader] 8.1.0 Threads loaded');
   }
 

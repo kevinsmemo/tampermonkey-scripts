@@ -1,10 +1,12 @@
   // Private per-script Tampermonkey settings.
-  const SETTING_DEFAULTS=Object.freeze({metadata:true,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
+  const SETTING_DEFAULTS=Object.freeze({metadata:false,thumbnails:true,fullMedia:true,progress:true,debug:false,hoverOnly:false,largeIcons:false});
   const SETTINGS_KEY='mmd-settings-v1';
   function normalizeSettings(value){
     const out={...SETTING_DEFAULTS};
     if(value&&typeof value==='object')for(const key of Object.keys(out))
-      if(typeof value[key]==='boolean')out[key]=value[key];
+      if(key!=='metadata'&&typeof value[key]==='boolean')out[key]=value[key];
+    // Legacy metadata=true was the default, not explicit consent.
+    out.metadata=value?.metadataOptIn===true;
     return Object.freeze(out);
   }
   function loadSettings(){
@@ -18,7 +20,7 @@
       progress:'下載進度通知',debug:'Debug Mode',hoverOnly:'縮圖滑鼠懸停顯示',largeIcons:'大型下載圖示'};
     for(const [key,label] of Object.entries(labels)){
       GM_registerMenuCommand(label+'：'+(settings[key]?'開啟':'關閉'),()=>{
-        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,next);
+        const next={...loadSettings()};next[key]=!next[key];GM_setValue(SETTINGS_KEY,{...next,metadataOptIn:next.metadata});
         alert(label+' 已'+(next[key]?'開啟':'關閉')+'。重新整理頁面後生效。');
       });
     }
@@ -47,7 +49,7 @@
   const runtime=(()=>{
     const cache=new Map(),inflight=new Map(),jobs=new Map(),diagnostics=[];
     const ttl=30000,maxCache=32,maxLog=60;
-    let notice=null,hideTimer=null;
+    let notice=null,hideTimer=null,restricted=false;
     function log(stage,status){
       diagnostics.push({time:new Date().toISOString(),stage,status});
       if(diagnostics.length>maxLog)diagnostics.shift();
@@ -78,17 +80,18 @@
       }
       if(!notice.isConnected)document.body.appendChild(notice);
       if(hideTimer!==null)clearTimeout(hideTimer);
-      notice.textContent=jobs.size>1?message+'（'+jobs.size+' 項工作進行中）':message;
+      notice.textContent=message;
       if(!jobs.size)hideTimer=setTimeout(()=>{notice?.remove();hideTimer=null;},3500);
     }
     function start(key){
-      if(jobs.has(key))return null;
+      if(restricted){render('媒體存取受限，已停止本頁下載');return null;}
+      if(jobs.size){render('已有下載工作進行中');return null;}
       const id={key};jobs.set(key,id);log('resolve','started');render('正在解析媒體…');return id;
     }
     function progress(id,index,total){if(id&&jobs.get(id.key)===id)render('下載中 '+index+' / '+total);}
     function finish(id,status,message){
       if(!id||jobs.get(id.key)!==id)return;
-      jobs.delete(id.key);log('download',status);render(message);
+      jobs.delete(id.key);if(status==='media-restricted')restricted=true;log('download',status);render(message);
     }
     return {resolve,log,start,progress,finish,report:()=>diagnostics.map(x=>({...x}))};
   })();
@@ -105,6 +108,9 @@
   }
 
   const metadataLimit = 64 * 1024 * 1024;
+  const MAX_POST_FILES = 20;
+  function trustedDownload(event){return event?.isTrusted===true;}
+  function withinDownloadLimit(files){return Array.isArray(files)&&files.length<=MAX_POST_FILES;}
   let scanTimer = null;
   let captureMode = false;
   let captureStartedAt = 0;
@@ -205,7 +211,11 @@
       try {
         GM_download({
           url, name: filename, saveAs: false,
-          onload: resolve, onerror: reject,
+          onload: resolve, onerror: error=>{
+            // Some managers expose HTTP status, others only a generic error.
+            const status=Number(error?.status||error?.details?.status||error?.response?.status);
+            reject([401,403,429].includes(status)?Object.assign(new Error('Media access restricted'),{mmdDenied:true}):new Error('Download failed'));
+          },
           ontimeout: () => reject(new Error('Download timed out')),
         });
       } catch (error) { reject(error); }
@@ -264,7 +274,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'7.0.5',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.1.0',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -364,41 +374,39 @@
   }
 
   function readMediaForMetadata(url){
-    return new Promise(resolve=>{
+    return new Promise((resolve,reject)=>{
       if(typeof GM_xmlhttpRequest!=='function'||!metadataHost(url)){resolve(null);return;}
       let request,finished=false;
       const done=v=>{if(!finished){finished=true;resolve(v);}};
       try{
         request=GM_xmlhttpRequest({method:'GET',url,responseType:'arraybuffer',anonymous:true,timeout:25000,
           onprogress:e=>{if(e.loaded>metadataLimit||(e.lengthComputable&&e.total>metadataLimit)){done(null);try{request?.abort();}catch(_){}}},
-          onload:r=>done(r.status===200&&metadataHost(r.finalUrl||url)&&r.response instanceof ArrayBuffer&&r.response.byteLength<=metadataLimit?new Uint8Array(r.response):null),
+          onload:r=>{
+            if(finished)return;
+            if([401,403,429].includes(r.status)){finished=true;reject(Object.assign(new Error('Media access restricted'),{mmdDenied:true}));return;}
+            done(r.status===200&&metadataHost(r.finalUrl||url)&&r.response instanceof ArrayBuffer&&r.response.byteLength<=metadataLimit?new Uint8Array(r.response):null);
+          },
           onerror:()=>done(null),ontimeout:()=>done(null),onabort:()=>done(null)});
       }catch(_){done(null);}
     });
   }
 
   async function saveMedia(file,meta,valid=()=>true){
+    if(!metadataHost(file.url))throw Error('Only HTTPS Meta CDN media is allowed');
     const ext=mediaExtension(file.url,file.type);
-    // No extra read for formats this version cannot safely rewrite.
-    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)&&metadataHost(file.url)){
-      let blob=null,finalExt=ext;
-      try{
-        const raw=await readMediaForMetadata(file.url);
-        if(!valid())return 'cancelled';
-        if(raw){
-          const result=xmpEmbed(raw,xmpPacket(meta),true);
-          if(result&&((file.type==='video')===(result.mime==='video/mp4'))){
-            blob=new Blob(result.parts,{type:result.mime});finalExt=result.ext;
-          }
-        }
-      }catch(_){}
-      if(blob&&valid()){
-        // A failed Blob save may be an older Tampermonkey build. Retry once
-        // via the original proven download path; do not alter original bytes.
-        try{await downloadOne(blob,mediaName(file,meta,finalExt));runtime.log('metadata','embedded');return 'metadata';}catch(_){runtime.log('metadata','blob-fallback');}
-      }
-    }
     if(!valid())return 'cancelled';
+    // Metadata is explicit opt-in. Save the bytes already read; never retry over the network.
+    if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)){
+      const raw=await readMediaForMetadata(file.url);
+      if(!valid())return 'cancelled';
+      if(!raw)throw new Error('Metadata read failed; no automatic retry');
+      const result=xmpEmbed(raw,xmpPacket(meta),true);
+      const embedded=result&&((file.type==='video')===(result.mime==='video/mp4'));
+      const mime=ext==='.mp4'?'video/mp4':ext==='.png'?'image/png':'image/jpeg';
+      const blob=new Blob(embedded?result.parts:[raw],{type:embedded?result.mime:mime});
+      await downloadOne(blob,mediaName(file,meta,embedded?result.ext:ext));
+      runtime.log('metadata',embedded?'embedded':'original');return embedded?'metadata':'original';
+    }
     await downloadOne(file.url,mediaName(file,meta,ext));
     runtime.log('metadata',settings.metadata?'original':'disabled');return 'original';
   }
@@ -429,3 +437,53 @@
     return threadsIntersection(box,{left,top,right:left+w,bottom:top+h});
   }
 
+  // Expanded viewers only: use the painted media edge, not the browser
+  // corner. Do not resize the player or modify the native layout.
+  // The original media corner must remain visible. Never turn a clipped
+  // media rectangle into a new anchor at the viewport's top edge.
+  function mediaTopVisible(media,clip,viewport){
+    return media.width>0&&media.height>0&&clip.width>0&&clip.height>0&&
+      media.top>=viewport.top&&media.top<viewport.bottom&&
+      clip.top<=media.top+1&&clip.right>=media.right-1;
+  }
+  // One shared top-right inset for both expanded viewers and regular
+  // Instagram media. Use the original painted edge, never a viewport edge.
+  // Only a native close/menu control may shift the toolbar down the same
+  // right edge. If the complete toolbar cannot fit, hide it.
+  function mediaInsetPosition(media,clip,w,h,menu=null){
+    if(!media||!clip||![media.left,media.top,media.right,media.bottom,clip.left,clip.top,clip.right,clip.bottom,w,h].every(Number.isFinite)||
+       w<=0||h<=0||media.width<w||media.height<h||clip.width<=0||clip.height<=0||
+       clip.top>media.top+1||clip.right<media.right-1)return null;
+    const gx=Math.min(12,(media.width-w)/2),gy=Math.min(12,(media.height-h)/2);
+    const left=Math.round(media.right-w-gx);
+    let top=Math.round(media.top+gy);
+    if(menu){
+      const hit=threadsIntersection({left:left-4,right:left+w+4,top:top-4,bottom:top+h+4},menu);
+      if(hit.width&&hit.height)top=Math.ceil(menu.bottom+8);
+    }
+    if(left<Math.max(media.left,clip.left)||left+w>Math.min(media.right,clip.right)||
+       top<Math.max(media.top,clip.top)||top+h>Math.min(media.bottom,clip.bottom))return null;
+    return {left,top};
+  }
+  function viewerToolbarSizes(group){
+    const st=getComputedStyle(group),px=v=>parseFloat(v)||0;
+    const buttons=[...group.querySelectorAll('button')];
+    const widths=buttons.map(n=>n.offsetWidth),heights=buttons.map(n=>n.offsetHeight);
+    const padX=px(st.paddingLeft)+px(st.paddingRight)+px(st.borderLeftWidth)+px(st.borderRightWidth);
+    const padY=px(st.paddingTop)+px(st.paddingBottom)+px(st.borderTopWidth)+px(st.borderBottomWidth);
+    const gap=px(st.gap)*Math.max(0,buttons.length-1);
+    return {w:widths.reduce((a,b)=>a+b,0)+gap+padX,h:Math.max(0,...heights)+padY};
+  }
+  // Shared Instagram/Threads thumbnail readiness and original-corner geometry.
+  function readyGridNode(node){
+    if(!node?.isConnected)return false;
+    if(node.tagName==='IMG')return node.complete===true&&node.naturalWidth>0&&node.naturalHeight>0;
+    if(node.tagName==='VIDEO')return node.readyState>=1&&node.videoWidth>0&&node.videoHeight>0;
+    return false;
+  }
+  function gridCorner(rect,visible,w,h){
+    if(rect.width<w+8||rect.height<h+8)return null;
+    const x=rect.right-w-12,y=rect.top+12;
+    if(x<visible.left||y<visible.top||x+w>visible.right||y+h>visible.bottom)return null;
+    return {left:Math.round(x),top:Math.round(y)};
+  }

@@ -14,18 +14,27 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,sameThumbBox,viewerToolbarPosition};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,storyGroupData,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent};')
-    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,postDate,twDate,initThreads,initInstagram};');
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides};')
+    .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
   const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
   const th=api.initThreads(),ig=api.initInstagram();
   check(api.settings.metadata===false&&api.settings.debug&&!('extra' in api.settings),'settings validation');
-  check(api.normalizeSettings({metadata:'false'}).metadata===true,'settings defaults');
+  check(api.normalizeSettings({metadata:'false'}).metadata===false,'settings defaults');
+  check(!api.normalizeSettings({metadata:true}).metadata&&api.normalizeSettings({metadataOptIn:true}).metadata,'explicit metadata opt-in, legacy default off');
+  check(!api.trustedDownload({isTrusted:false})&&api.trustedDownload({isTrusted:true}),'trusted user action only');
+  check(api.withinDownloadLimit(Array(20))&&!api.withinDownloadLimit(Array(21)),'per-post file limit');
+  check(!/resolveAllStories|storyBatches|groupActions|KeyK|KeyI|window\.open\(/.test(source),'removed story bulk and shortcuts');
   check(api.mediaURL('https://s.fbcdn.net/a.mp4')!==null,'allowed media');
   check(api.mediaURL('https://fbcdn.net.evil.test/a.mp4')===null,'deny spoofed domain');
   check(api.mediaURL('https://s.fbcdn.net/a.m3u8')===null,'reject streaming manifest');
+  check(api.mediaURL('https://www.threads.com/@a/post/ABC')===null,'reject Threads web page as media');
+  check(api.mediaURL('https://www.instagram.com/p/ABC/')===null,'reject Instagram web page as media');
+  check(!/\bfetch\s*\(|\/api\/v1\/|X-IG-App-ID|credentials\s*:/.test(source),'no authenticated or web fetch paths');
+  check(!/\b(?:XMLHttpRequest|WebSocket|sendBeacon)\s*\(/.test(source),'no native background request APIs');
+  check(source.includes('anonymous:true')&&source.includes('metadataHost(url)'),'CDN metadata reads remain anonymous and restricted');
   const file={type:'video',url:'https://s.fbcdn.net/a.mp4',position:1},still={type:'image',url:'https://s.fbcdn.net/a.jpg',position:1};
   const snap={type:'video',url:null,path:null,poster:null};
   check(th.selectThreadCurrent(snap,[file],{total:1})?.url===file.url,'single blob video');
@@ -47,10 +56,56 @@ async function runSuite(source) {
   const jpeg=Uint8Array.from([255,216,255,224,0,4,0,0,255,218,0,2,1,2,255,217]);
   const j=api.xmpEmbed(jpeg,packet);check(j?.ext==='.jpg'&&api.xmpEmbed(j.bytes,packet)===null,'JPEG and existing XMP');
   const rect=(left,top,width,height)=>({left,top,width,height,right:left+width,bottom:top+height});
-  check(th.sameThumbBox(rect(0,0,300,400),rect(1,1,300,400)),'single slide anchor');
-  check(!th.sameThumbBox(rect(0,0,300,400),rect(0,0,600,400)),'not whole carousel');
-  const p=th.viewerToolbarPosition(rect(375,0,900,896),rect(0,0,1650,896),76,36);
-  check(p.left===1187&&p.top===12,'viewer inside media');
+  check(th.readyGridNode===ig.readyGridNode&&th.gridCorner===ig.gridCorner,'shared IG and Threads thumbnail geometry');
+  const viewport=rect(0,0,1650,896),portrait=rect(375,0,900,896);
+  const inset=api.mediaInsetPosition(portrait,portrait,76,36);
+  check(inset?.left===1187&&inset.top===12,'expanded toolbar at original right inset');
+  const menu=rect(1180,0,90,60);
+  const shifted=api.mediaInsetPosition(portrait,portrait,76,36,menu);
+  check(shifted?.left===1187&&shifted.top===68,'native close avoided along same right edge');
+  check(api.mediaInsetPosition(portrait,portrait,76,36,rect(1180,0,90,890))===null,'hide rather than cover native close or move left');
+  check(api.mediaInsetPosition(viewport,viewport,76,36)?.left===1562,'full viewport media uses inner corner');
+  check(api.mediaInsetPosition(rect(0,0,60,60),rect(0,0,60,60),76,36)===null,'small media safely rejected');
+  const tall=rect(400,40,780,1000),moved=rect(400,10,780,1000);
+  check(api.mediaInsetPosition(tall,rect(400,40,780,856),76,36)?.top===52,'original top before scroll');
+  check(api.mediaInsetPosition(moved,rect(400,10,780,886),76,36)?.top===22,'scroll follows original media top');
+  check(api.mediaInsetPosition(rect(400,-100,780,1000),rect(400,0,780,896),76,36)===null,'scrolled-off top never sticks');
+  check(api.mediaInsetPosition(tall,rect(400,80,780,800),76,36)===null,'ancestor-clipped top rejected');
+  check(!api.mediaTopVisible(tall,rect(400,80,780,800),viewport),'anchor visibility preserved');
+  check(api.mediaInsetPosition(tall,rect(400,40,730,800),76,36)===null,'clipped right edge never shifts left');
+  check(api.mediaInsetPosition(rect(400,850,780,1000),rect(400,850,780,46),76,36)===null,'bottom-clipped toolbar hidden');
+  check(api.mediaInsetPosition(portrait,portrait,NaN,36)===null,'invalid size rejected');
+  check(!source.includes('outsideMediaPosition')&&!source.includes('mmd-side-vertical')&&!source.includes('expandedIGLayout'),'obsolete external positioning removed');
+  check(source.includes('mediaInsetPosition(media,clip,w,h,close)')&&source.includes('mediaInsetPosition(media,clip,w,h,menu)'),'both platform viewers share inset geometry');
+  check(source.includes('ensureThumbLayer().appendChild(group)'),'Threads thumbnails isolated from native carousel');
+  check(source.includes("const pos=gridCorner(rect,clip,w,h)"),'IG grid positioning unchanged');
+  check(!source.includes("CLASS+'-expanded-side'"),'IG expanded toolbar no longer reparented');
+  const first=rect(0,0,250,300),nextTile=rect(260,0,250,300);
+  check(th.gridCorner(first,first,40,36)?.left===198,'first thumbnail has own corner');
+  check(th.gridCorner(nextTile,nextTile,40,36)?.left===458,'second thumbnail has own corner');
+  check(th.gridCorner(nextTile,rect(260,0,180,300),40,36)===null,'partially clipped second thumbnail hidden');
+  check(th.gridCorner(rect(260,-80,250,300),rect(260,0,250,220),40,36)===null,'no sticky thumbnail on scroll');
+  const callbacks=[];
+  function control(){return {hidden:false,isConnected:true,disabled:false,handlers:{},addEventListener(type,fn){this.handlers[type]=fn;}};}
+  const groups=[control(),control()],buttons=[control(),control()];
+  for(let i=0;i<2;i++)th.bindThumbAction(groups[i],buttons[i],()=>callbacks.push(i));
+  const click=(isTrusted=true)=>({isTrusted,preventDefault(){this.prevented=true;},stopPropagation(){this.stopped=true;},stopImmediatePropagation(){this.immediate=true;}});
+  buttons[0].handlers.click(click(false));check(callbacks.length===0,'synthetic click rejected');
+  let evt=click();buttons[0].handlers.click(evt);
+  check(callbacks.join(',')==='0'&&evt.prevented&&evt.stopped&&evt.immediate,'first portal button direct action');
+  evt=click();buttons[1].handlers.click(evt);
+  check(callbacks.join(',')==='0,1','second portal button independent direct action');
+  buttons[1].disabled=true;buttons[1].handlers.click(click());
+  check(callbacks.length===2,'disabled download not repeated');
+  buttons[1].disabled=false;groups[1].hidden=true;buttons[1].handlers.click(click());
+  check(callbacks.length===2,'hidden toolbar cannot activate');
+  groups[1].hidden=false;groups[1].isConnected=false;buttons[1].handlers.click(click());
+  check(callbacks.length===2,'detached toolbar cannot activate');
+  check(!source.includes('guardThreadThumbEvent')&&!source.includes('thumbHitAction'),'no global click redirection');
+  check(source.includes('mmd-threads-scrolling{visibility:hidden}')&&source.includes('layoutThumbs();thumbLayer?.classList.remove'),'hide during scroll until geometry updated');
+  check(source.includes('clearThumbLayer();'),'copy capture removes portal');
+  check(source.includes('if(!readyGridNode')||source.includes('.filter(readyGridNode)'),'wait for loaded thumbnail');
+  check(!source.includes('tm-threads-thumbnail-anchor'),'no native thumbnail positioning class');
   const loaded={isConnected:true,tagName:'IMG',complete:true,naturalWidth:200,naturalHeight:300};
   check(ig.readyGridNode(loaded),'loaded grid image');
   check(!ig.readyGridNode({...loaded,complete:false}),'unloaded grid image rejected');
@@ -107,14 +162,6 @@ async function runSuite(source) {
   check(target(main,queryId)?.scope===post,'primary post selected despite recommendations');
   post.ids.push('OtherPost');check(target(main,queryId)===null,'ambiguous primary scope rejected');post.ids.pop();
   post.media=false;check(target(main,queryId)===null,'never use recommendation-only media');post.media=true;
-  const imageItem={pk:'101',user:{username:'a',pk:'10'},image_versions2:{candidates:[{url:'https://s.cdninstagram.com/1.jpg',width:100,height:100}]}};
-  const videoItem={pk:'102',user:{username:'a',pk:'10'},media_type:2,video_versions:[{url:'https://s.cdninstagram.com/2.mp4',width:100,height:100}]};
-  const group={id:'10',user:{username:'a',pk:'10'},items:[imageItem,videoItem]};
-  const story={owner:'a',id:'101',highlight:false};
-  check(ig.storyGroupData(group,story)?.files.length===2,'same owner story batch');
-  check(ig.storyGroupData(group,{...story,owner:'b'})===null,'other owner rejected');
-  check(ig.storyGroupData(group,{...story,id:'999'})===null,'wrong story rejected');
-  check(ig.storyGroupData({...group,id:'highlight:900'},{highlight:true,groupId:'900'})?.files.length===2,'exact highlight');
   let calls=0;const loader=async()=>{calls++;return {files:[file],total:1}};
   await Promise.all([api.runtime.resolve('fixture',loader,api.completeMediaRecord),api.runtime.resolve('fixture',loader,api.completeMediaRecord)]);
   await api.runtime.resolve('fixture',loader,api.completeMediaRecord);
@@ -123,9 +170,46 @@ async function runSuite(source) {
   await api.runtime.resolve('partial',partial,api.completeMediaRecord);
   await api.runtime.resolve('partial',partial,api.completeMediaRecord);
   check(misses===2,'partial not cached');
-  const job=api.runtime.start('same');check(!!job&&!api.runtime.start('same'),'duplicate job lock');
+  // Verify the actual CDN metadata denial path with mocked transport, no network.
+  const restrictedCode=source.replace('  registerSettings();applyMediaPreferences();','  return {saveMedia};').replace('(() => {','return (() => {');
+  for(const status of [401,403,429]){
+    let reads=0,saves=0,denied=false;
+    const safeApi=new Function('GM_xmlhttpRequest','GM_download','GM_getValue','document','location','URL','TextEncoder',restrictedCode)(
+      options=>{reads++;if(!options.anonymous)throw Error('nonanonymous');options.onload({status});},()=>{saves++;},()=>({metadataOptIn:true}),{body:null},loc,U,Enc);
+    try{await safeApi.saveMedia(file,meta);}catch(e){denied=e.mmdDenied===true;}
+    check(denied&&reads===1&&saves===0,'restricted CDN '+status+' does not retry original download');
+  }
+  const job=api.runtime.start('same');check(!!job&&!api.runtime.start('same')&&!api.runtime.start('other'),'single job lock across different posts');
   api.runtime.finish(job,'done','done');const next=api.runtime.start('same');check(!!next,'job released');api.runtime.finish(next,'done','done');
+  const blocked=api.runtime.start('blocked');api.runtime.finish(blocked,'media-restricted','blocked');check(!api.runtime.start('another'),'denial stops further jobs in document');
   check(api.runtime.report().every(x=>Object.keys(x).sort().join(',')==='stage,status,time'),'diagnostic schema excludes URL and credentials');
+  // Transport fixtures: no network, no fallback after any failed read or save.
+  for(const scenario of ['direct','read-error','blob-error','raw-blob']){
+    let reads=0,saves=0,failed=false,last=null;
+    class B{constructor(parts,options){this.parts=parts;this.type=options.type;}}
+    const a=new Function('GM_xmlhttpRequest','GM_download','GM_getValue','document','location','URL','TextEncoder','Blob',restrictedCode)(
+      options=>{reads++;if(scenario==='read-error')options.onerror();else options.onload({status:200,response:new Uint8Array([1,2,3]).buffer});},
+      options=>{saves++;last=options.url;if(scenario==='blob-error')options.onerror({});else options.onload();},
+      ()=>({metadataOptIn:scenario!=='direct'}),{body:null},loc,U,Enc,B);
+    try{await a.saveMedia(file,meta);}catch(_){failed=true;}
+    check(reads===(scenario==='direct'?0:1)&&saves===(scenario==='read-error'?0:1)&&failed===['read-error','blob-error'].includes(scenario),'one transport path '+scenario);
+    if(scenario==='raw-blob')check(last instanceof B&&last.parts[0][0]===1,'preserve original bytes when metadata unsupported');
+  }
+  // 8.1.0 carousel auto-advance: pure merge of ordered slide snapshots.
+  {
+    const img=n=>({type:'image',url:'https://s.cdninstagram.com/'+n+'.jpg',path:'/'+n+'.jpg',poster:null});
+    const all=ig.mergeCarouselSlides([img('a'),img('b'),img('c')],{files:[],total:0,missing:0},true);
+    check(all.files.length===3&&all.total===3&&!all.missing&&!all.domOnly&&all.files.map(f=>f.position).join()==='1,2,3','carousel complete ordered');
+    const blob={type:'video',url:null,path:null,poster:'/v.jpg'};
+    const rec={files:[{type:'video',url:'https://s.cdninstagram.com/v.mp4',aliases:['/v.mp4'],posters:['/v.jpg'],position:7}],total:3,missing:2,owner:'o'};
+    const mixed=ig.mergeCarouselSlides([img('a'),blob,img('c')],rec,true);
+    check(mixed.files.length===3&&!mixed.missing&&mixed.files[1].url.endsWith('v.mp4')&&mixed.files[1].position===2&&mixed.owner==='o','carousel blob video recovered from partial record');
+    const lost=ig.mergeCarouselSlides([img('a'),blob,img('c')],{files:[],total:0,missing:0},true);
+    check(lost.files.length===2&&lost.missing===1&&lost.missingPositions.join()==='2'&&!lost.carouselIncomplete,'carousel unresolved video reported by slide');
+    const cut=ig.mergeCarouselSlides([img('a'),img('b')],null,false);
+    check(cut.missing===1&&cut.carouselIncomplete&&cut.files.length===2,'carousel not reaching end stays partial');
+    check(source.includes('if(carouselBusy)return;')&&source.includes("if(frame&&identity.kind!=='reel')"),'carousel pauses rescans; current download never advances');
+  }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.
   for(const hostname of ['www.threads.com','www.instagram.com']){

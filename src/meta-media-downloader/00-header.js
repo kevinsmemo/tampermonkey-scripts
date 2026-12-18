@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      7.0.5
-// @description  Download photos and videos from Threads and Instagram with isolated site adapters.
+// @version      8.1.0
+// @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
 // @match        https://www.threads.com/*
@@ -55,19 +55,17 @@
   'use strict';
 
   const CONFIG = Object.freeze({
-    autoLikeAfterDownload: false,
-    autoRevealSpoilers: false,
     scanDelayMs: 170,
   });
   const BTN = 'tm-threads-v5-download';
   const POST_LINK = 'a[href*="/post/"]';
   const MEDIA_SELECTOR = 'picture img, a[href*="/media"] img, video';
-  const ALLOWED_HOSTS = ['fbcdn.net', 'cdninstagram.com', 'threads.com', 'threads.net'];
+  const ALLOWED_HOSTS = ['fbcdn.net', 'cdninstagram.com'];
   const installed = new WeakMap();
   const MORE_GAP = 8;
   const VIEWER='tm-threads-media-viewer',THUMB='tm-threads-media-thumb';
   const thumbnailEntries=new Map();
-  const THUMB_ANCHOR='tm-threads-thumbnail-anchor';
+  const THUMB_LAYER='mmd-threads-thumb-layer';
   let scrollDiscovery=null;
   const watchedThreadAnchors=new Set(),pendingThreadAnchors=new Set();
   const threadCardCache=new WeakMap(),threadEntriesByCard=new WeakMap();

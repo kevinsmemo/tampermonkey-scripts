@@ -1,22 +1,34 @@
-# Meta Media Downloader 7.0.0
+# Meta Media Downloader 8.1.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
-Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Since 8.1.0 the stable release/userscripts URL provides auto-update; install from it once and Tampermonkey follows later releases.
 
-## Instagram features in this release
+## 8.1.0: carousel auto-advance for "download all"
+- Instagram mounts only about three carousel slides at a time. When the page has no complete embedded record, "download all" now rewinds to the first slide, steps through the post's own Next control, records each visible slide, and returns to the slide the user was viewing.
+- Completeness is proved only by reaching the end (Next disappears). Embedded variants are preferred per slide when they match; slides with no downloadable URL (for example a `blob:` video without an exposed MP4) are reported by slide number.
+- Still passive: the script issues no requests. The clicks only trigger Instagram's own lazy loading. Toolbar rescans pause during collection. "Download current" never moves the carousel.
+- Synthetic merge checks pass. Live signed-in acceptance: "download all" on a 10-image carousel succeeded (2026-12-18). Mixed video carousels remain untested.
+- Released on release/userscripts with the stable update URL; earlier 8.x installs had auto-update disabled and need one manual reinstall from the stable URL.
+
+## 8.0.0: safety-focused simplification
+- Removes global Alt+I/Alt+K shortcuts, opening original media via new tabs, and entire-account story/highlight group downloads. Current story/highlight, single media, and per-post carousel downloads remain.
+- A trusted user click is required; one download job per document, at most 20 files per post, sequentially. Any save error stops that job; known HTTP 401/403/429 blocks new jobs in that document until reload. These limits are local safeguards, not Meta detection thresholds.
+- XMP is off by default, including legacy settings; manually opt in via the existing menu. Other preferences remain. Optional anonymous CDN reads save the same bytes locally, with no automatic network retry on read/save failure. Files over 64 MiB require disabling XMP and a new deliberate download. Unsupported XMP formats use the direct path.
+- No new permissions or remote dependencies. No authenticated API requests. Auto-update stays disabled; browser acceptance is pending.
+
+## Instagram features (current)
 - Download all identifiable attachments of one post, including mixed carousels and Reels; select the highest-resolution exposed variant.
 - Upper-right media overlay: download arrow saves the current visible attachment; cloud download saves the entire post. The overlay uses IG Helper-style dimensions (26px controls, 18px glyphs) and translucent dark background.
-- Alt+I opens the currently identified original media; the standalone Open button was removed.
 - Current story and highlight, and profile image, when a uniquely identifiable source is exposed. Not bulk story archiving.
-- Alt+K downloads all post attachments; Alt+Shift+K downloads the current attachment; Alt+I opens current media. Shortcuts operate only on an unambiguous control group. Stories, highlights and profile images have only the current-media button.
-- Sequential file saving with per-post filename, partial failure indications.
+- Stories, highlights and profile images have only the current-media button. Global shortcuts are removed.
+- Sequential file saving with per-post filename; stop on first save failure.
 - Direct post/reel route, and feed articles with unambiguous identity. Unidentified items on the continuous Reels feed are deliberately skipped.
 - No implementation of all IG Helper extras (video controls, settings, tagging, locale packages, caching, audio/video stream remux, etc.). Direct MP4 only.
 
 ## Security
-Only GM_download is granted. Same-origin Instagram reads are triggered by explicit actions; no credential export, third-party downloader, remote libraries, analytics, or auto-like. Downloads are restricted to recognized Meta media CDN hosts. Existing Threads button CSS, post scope, Copy as image handlers, and download routines remain unchanged.
+Since 7.1.0 the script enforces passive safety mode: no authenticated API or permalink/HTML requests. It reads already-loaded DOM and embedded JSON, and downloads only from HTTPS fbcdn.net / cdninstagram.com hosts. Grants: GM_download, anonymous CDN-only GM_xmlhttpRequest for optional metadata, and private Tampermonkey settings/menu grants. No credential export, third-party downloader, remote libraries, analytics, or auto-like.
 
 ## Source and attribution
 Threads implementation retains its original MIT attribution. Reviewed user-exported IG Helper 5.4.6 (GPL-3.0-only) and Instagram Download Button 1.17.18 (MIT) for feature coverage and data-format compatibility. The Instagram adapter is independently implemented; neither IG script nor its bundled dependencies is included.
@@ -61,6 +73,34 @@ node tests/meta-media-downloader.test.cjs
 
 The generated script was verified to equal the concatenated source fragments, with 32 synthetic regression checks passing in the JavaScript test harness. Live browser acceptance, performance measurements and download interoperability still require verification. No main-branch merge. Stable rollback baseline: 6.6.3 commit 846d028c06fc9c486137204624438685508e3d7f.
 
-## 7.0.5: stable update migration
+## 7.0.5: expanded viewer side toolbar
+- Threads media viewer and Instagram Reel pages/video dialogs prefer a toolbar 12 px outside the painted media's right edge. Native controls are avoided when identifiable. Left/bottom/top margins are alternatives; the existing inset is the last fallback if the viewport has no free margin.
+- Ordinary posts, thumbnails, Stories, media resolution and permissions remain unchanged. Instagram moves the existing expanded toolbar to the document body only while external placement is available, and restores the local host otherwise. No native media resizing or network changes. Browser-native fullscreen (Fullscreen API) is not verified.
+- Synthetic regression checks: 73. Live website layout still needs acceptance.
 
-Update URLs and version identifiers only; download logic unchanged. Stable channel: https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/meta-media-downloader.user.js. Old branches and commits retained. Live browser acceptance remains separate.
+## 7.0.6: scroll-safe media anchors
+- Expanded viewer toolbars align exactly with the original painted media top, 12 px to the right when possible. Stack buttons vertically when the right margin is narrow; prefer the left margin before the existing inset fallback. Do not move down to dodge native controls.
+- IG regular media and video fallback use unclipped painted bounds; hide when the top/right anchor is clipped rather than pinning controls to the viewport. Prevent redundant fallback for an intentionally hidden normal toolbar. Thumbnail and Story layouts and download resolution are unchanged.
+- 78 synthetic regression checks passed. Live site scroll and layout acceptance remain outstanding.
+
+## 7.0.7: Threads thumbnail click isolation
+- Register thumbnail actions in a WeakMap and dispatch clicks from window capture, ahead of React root/ancestor handlers. Only registered toolbar targets are intercepted; normal media clicks, scrolling and Tab navigation remain native. Pointer and keyboard defaults are preserved. Raise the local toolbar stacking priority and make SVGs non-interactive so the button receives the click.
+- Thumbnail position, expanded viewer, download resolver, Instagram and permissions remain unchanged. 90 synthetic checks passed; actual Threads browser hit-testing and download acceptance remain outstanding.
+
+## 7.0.8: Threads carousel thumbnail hit testing
+- Prefer the outermost already-positioned single-slide wrapper; preserve fixed 12 px local inset. A scoped hit-stack fallback handles transparent native media surfaces over a registered toolbar, only when the point is inside the actual visible toolbar and associated media. Explicit native controls and unrelated cards are excluded.
+- Download resolver, Instagram, expanded layout and permissions unchanged. 98 synthetic checks passed. Live carousel hit testing and download acceptance remain outstanding.
+
+## 7.0.9: unified thumbnail UI
+- Threads thumbnails use the Instagram grid's isolated body-level portal, shared loaded-media and original-corner checks, and direct per-button click handlers. No native thumbnail positioning class, no window capture click routing, no coordinate-based click redirection. Hit testing is limited to layout visibility. Hide during scroll and reveal after a fresh layout; preserve one button per visible thumbnail and original 12 px inset. Expanded viewer retains two buttons and existing exterior top alignment. Instagram behavior and media resolution/permissions unchanged.
+- 91 synthetic regression checks passed. Real Threads carousel rendering and download acceptance remain outstanding.
+
+## 7.0.10: unified upper-right media placement
+- Both platform expanded media viewers now use the shared right-inset geometry (12 px on normal-sized media), horizontal buttons, and original painted bounds. Remove external-side layout, left-side fallback, vertical stacking, and IG toolbar reparenting. If necessary, move slightly below a native close/menu at the same right edge; hide if the complete toolbar cannot fit or the original corner is clipped. Ordinary IG media shares this helper. Grid thumbnails keep their existing isolated portals and single button. Stories retain their upper-right header clearance and both actions.
+- Media selection, downloads, metadata, settings, and permissions unchanged. 94 synthetic regression checks passed; live browser acceptance pending. Development branch only.
+
+
+## 7.1.0: enforced passive safety mode
+- Remove all Instagram internal API calls and both platforms' same-origin HTML fallback requests, including story-group lookups. No opt-out or remote fallback. Only already-loaded page data and identifiable direct CDN assets are used. Unsupported/unloaded media may require manually opening the post or playing the video; do not mistake a cover for a video.
+- Restrict direct media URLs to HTTPS fbcdn.net / cdninstagram.com; preserve sequential original-byte downloads, existing controls, local XMP, filenames and private settings. Known CDN 401/403/429 responses during metadata reads stop the current batch rather than retrying the original URL. No new permissions.
+- Generated script matches source fragments; 102 synthetic regression checks passed, including forbidden network paths and mocked CDN restriction responses. Live browser download and network acceptance and Meta account-lock causation remain unverified. Development branch only; manual update required.
