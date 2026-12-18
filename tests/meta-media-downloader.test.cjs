@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile};')
     .replace('  registerSettings();applyMediaPreferences();','  return {settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -209,6 +209,18 @@ async function runSuite(source) {
     const cut=ig.mergeCarouselSlides([img('a'),img('b')],null,false);
     check(cut.missing===1&&cut.carouselIncomplete&&cut.files.length===2,'carousel not reaching end stays partial');
     check(source.includes('if(carouselBusy)return;')&&source.includes("if(frame&&identity.kind!=='reel')"),'carousel pauses rescans; current download never advances');
+  }
+  // 8.2.0 story download uses the toolbar's own centred target.
+  {
+    const el=(tag,src)=>({tagName:tag,src,currentSrc:src,srcset:'',getAttribute:()=>null,closest:()=>null,querySelectorAll:()=>[]});
+    const photo=ig.storyTargetFile({type:'image',node:el('IMG','https://s.cdninstagram.com/story.jpg')});
+    check(photo?.files.length===1&&photo.files[0].type==='image'&&!photo.missing,'story photo from centred target');
+    const blob=ig.storyTargetFile({type:'video',node:el('VIDEO','blob:https://www.instagram.com/x')});
+    check(blob&&!blob.files.length&&blob.missing===1,'story blob video stays unresolved, no poster substitution');
+    const mp4=ig.storyTargetFile({type:'video',node:el('VIDEO','https://s.cdninstagram.com/s.mp4')});
+    check(mp4?.files[0]?.type==='video','story direct mp4 video');
+    check(ig.storyTargetFile(null)===null&&ig.storyTargetFile({type:'image',node:el('IMG','https://evil.test/a.jpg')})===null,'no target or non-CDN image falls through');
+    check(source.includes('const direct=storyTargetFile(storyTarget());')&&source.includes('const target=storyTarget();'),'toolbar and download share one story target');
   }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.

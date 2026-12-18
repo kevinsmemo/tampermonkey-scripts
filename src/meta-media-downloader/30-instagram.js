@@ -627,11 +627,24 @@
       return {owner:m[1],id:m[1]==='highlights'?null:m[2]||null,highlight:m[1]==='highlights',groupId:m[1]==='highlights'?m[2]||null:null,key:location.pathname};
     }
 
+    // A visible story target becomes one file only with a direct CDN URL;
+    // blob: videos stay unresolved rather than falling back to a poster.
+    function storyTargetFile(target){
+      if(!target?.node)return null;
+      const url=igAsset(directURL(target.node),target.type);
+      if(url)return {files:[{type:target.type,url}],missing:0,domOnly:true};
+      return target.type==='video'?{files:[],missing:1}:null;
+    }
     async function resolveStory(scope,identity){
       if(identity.id){
         const p=igCollect(document,identity);
         if(p.files.length===1)return p;
       }
+      // Desktop side previews of other stories are also large visible media,
+      // so "exactly one section/file" failed even for photos. Use the same
+      // centred target the toolbar is anchored to.
+      const direct=storyTargetFile(storyTarget());
+      if(direct)return direct;
       // Highlight ID is not the current story ID; never guess from unrelated items.
       if(!scope)return {files:[],missing:1};
       const d=igDom(scope,true);
@@ -1062,8 +1075,9 @@
       const gy=Math.min(108,Math.max(12,Math.round(rect.height*.14)),rect.height-h);
       return {left:rect.right-w-gx,top:rect.top+gy};
     }
-    function positionStoryToolbar(group){
-      if(!group?.isConnected)return;
+    // Shared by toolbar placement and download (8.2.0): the story that gets
+    // downloaded is exactly the one the button is anchored to.
+    function storyTarget(){
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
       const entries=[];
       for(const node of document.querySelectorAll('img,video')){
@@ -1080,7 +1094,11 @@
         if(stack.includes(node)&&stack.slice(0,stack.indexOf(node)).some(el=>/^(IMG|VIDEO)$/.test(el.tagName)&&el.parentElement!==node.parentElement))continue;
         entries.push({node,rect,type:node.tagName==='VIDEO'?'video':'image'});
       }
-      const target=chooseStoryLayout(entries,viewport);
+      return chooseStoryLayout(entries,viewport);
+    }
+    function positionStoryToolbar(group){
+      if(!group?.isConnected)return;
+      const target=storyTarget();
       if(!target){group.hidden=true;return;}
       group.hidden=false;
       const pos=storyInsetPosition(target.rect,group.offsetWidth||40,group.offsetHeight||36);
@@ -1388,6 +1406,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.1.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.2.0 Instagram loaded');
   }
 

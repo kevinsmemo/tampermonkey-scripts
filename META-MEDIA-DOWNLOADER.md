@@ -1,9 +1,14 @@
-# Meta Media Downloader 8.1.0
+# Meta Media Downloader 8.2.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.2.0: story download follows the toolbar target
+- Story "download" now resolves the same centred media the button is anchored to. Before, it required exactly one large section and one image on the page, so desktop side previews of other stories made even photo stories fail.
+- Photo stories and direct-MP4 video stories download from the visible element. `blob:` video stories remain unresolved in passive mode (no poster substitution, no API fallback).
+- Synthetic checks pass; live signed-in story acceptance is pending.
 
 ## 8.1.0: carousel auto-advance for "download all"
 - Instagram mounts only about three carousel slides at a time. When the page has no complete embedded record, "download all" now rewinds to the first slide, steps through the post's own Next control, records each visible slide, and returns to the slide the user was viewing.
