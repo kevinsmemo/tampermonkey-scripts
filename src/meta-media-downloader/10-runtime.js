@@ -228,6 +228,64 @@
     try { return new URL(raw).pathname; } catch (_) { return null; }
   }
 
+  function mediaFileStem(path) {
+    if (!path) return null;
+    const m = /\/([^/?#]+\.[a-z0-9]{2,5})$/i.exec(path);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function metaMediaIdFromCode(code) {
+    if (!/^[A-Za-z0-9_-]{3,24}$/.test(code || '')) return null;
+    let result = 0n;
+    const symbols = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    for (const c of code) result = result * 64n + BigInt(symbols.indexOf(c));
+    return result.toString();
+  }
+
+  const metaJsonSourceSupported = (() => {
+    let ok = false;
+    try {
+      JSON.parse('{"pk":1234567890123456789}', (k, v, ctx) => {
+        if (k === 'pk' && ctx?.source === '1234567890123456789') ok = true;
+        return v;
+      });
+    } catch (_) {}
+    return ok;
+  })();
+
+  function parseMetaJSON(str) {
+    // Numeric Meta media IDs (19 digits) exceed Number.MAX_SAFE_INTEGER.
+    if (!/"(?:pk|id)"\s*:\s*\d{16,}/.test(str)) return JSON.parse(str);
+    if (metaJsonSourceSupported) {
+      return JSON.parse(str, (key, value, ctx) =>
+        (key === 'pk' || key === 'id') && typeof value === 'number' && /^\d{16,}$/.test(ctx?.source || '') ? ctx.source : value);
+    }
+    return JSON.parse(str.replace(/([{,]\s*"(?:pk|id)"\s*:\s*)(\d{16,})(?=[,\s}\]])/g, '$1"$2"'));
+  }
+
+  // Highest DASH video (by height, then bandwidth) plus best audio from an
+  // on-demand MPD manifest; both must be direct Meta CDN MP4 files.
+  function parseDashManifest(manifest) {
+    if (typeof manifest !== 'string' || manifest.length > 250000) return null;
+    const decode = s => s.replace(/&(amp|lt|gt|quot|apos|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" })[e]);
+    const mp4Url = raw => {
+      const u = mediaURL(raw);
+      return u && /\.mp4$/i.test(new URL(u).pathname) ? u : null;
+    };
+    const reps = [...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m => {
+      const attr = k => (new RegExp('\\b' + k + '="([^"]*)"').exec(m[1]) || [])[1];
+      const base = (/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2]) || [])[1];
+      const rate = /^(\d+)(?:\/(\d+))?$/.exec(attr('frameRate') || ''), fps = rate ? Number(rate[1]) / Number(rate[2] || 1) : 0;
+      return {
+        mime: attr('mimeType'), height: Number(attr('height')) || 0, bw: Number(attr('bandwidth')) || 0, fps,
+        url: base ? mp4Url(decode(base.trim())) : null
+      };
+    }).filter(r => r.url);
+    const best = (type, key) => reps.filter(r => r.mime === type).sort((a, b) => key(b) - key(a))[0];
+    const video = best('video/mp4', r => r.height * 1e9 + r.bw), audio = best('audio/mp4', r => r.bw);
+    return video && audio ? { video: video.url, audio: audio.url, height: video.height, fps: video.fps, bandwidth: video.bw } : null;
+  }
+
   function threadsIntersection(a,b) {
     const left=Math.max(a.left,b.left),right=Math.min(a.right,b.right),
       top=Math.max(a.top,b.top),bottom=Math.min(a.bottom,b.bottom);
@@ -275,7 +333,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.3',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';

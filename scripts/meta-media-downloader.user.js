@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      8.5.0
+// @version      8.6.1
 // @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -16,10 +16,11 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @connect      fbcdn.net
 // @connect      cdninstagram.com
 // @noframes
-// @run-at       document-idle
+// @run-at       document-start
 // @updateURL    none
 // @downloadURL  none
 // @license      MIT
@@ -302,6 +303,64 @@
     try { return new URL(raw).pathname; } catch (_) { return null; }
   }
 
+  function mediaFileStem(path) {
+    if (!path) return null;
+    const m = /\/([^/?#]+\.[a-z0-9]{2,5})$/i.exec(path);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function metaMediaIdFromCode(code) {
+    if (!/^[A-Za-z0-9_-]{3,24}$/.test(code || '')) return null;
+    let result = 0n;
+    const symbols = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    for (const c of code) result = result * 64n + BigInt(symbols.indexOf(c));
+    return result.toString();
+  }
+
+  const metaJsonSourceSupported = (() => {
+    let ok = false;
+    try {
+      JSON.parse('{"pk":1234567890123456789}', (k, v, ctx) => {
+        if (k === 'pk' && ctx?.source === '1234567890123456789') ok = true;
+        return v;
+      });
+    } catch (_) {}
+    return ok;
+  })();
+
+  function parseMetaJSON(str) {
+    // Numeric Meta media IDs (19 digits) exceed Number.MAX_SAFE_INTEGER.
+    if (!/"(?:pk|id)"\s*:\s*\d{16,}/.test(str)) return JSON.parse(str);
+    if (metaJsonSourceSupported) {
+      return JSON.parse(str, (key, value, ctx) =>
+        (key === 'pk' || key === 'id') && typeof value === 'number' && /^\d{16,}$/.test(ctx?.source || '') ? ctx.source : value);
+    }
+    return JSON.parse(str.replace(/([{,]\s*"(?:pk|id)"\s*:\s*)(\d{16,})(?=[,\s}\]])/g, '$1"$2"'));
+  }
+
+  // Highest DASH video (by height, then bandwidth) plus best audio from an
+  // on-demand MPD manifest; both must be direct Meta CDN MP4 files.
+  function parseDashManifest(manifest) {
+    if (typeof manifest !== 'string' || manifest.length > 250000) return null;
+    const decode = s => s.replace(/&(amp|lt|gt|quot|apos|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" })[e]);
+    const mp4Url = raw => {
+      const u = mediaURL(raw);
+      return u && /\.mp4$/i.test(new URL(u).pathname) ? u : null;
+    };
+    const reps = [...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m => {
+      const attr = k => (new RegExp('\\b' + k + '="([^"]*)"').exec(m[1]) || [])[1];
+      const base = (/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2]) || [])[1];
+      const rate = /^(\d+)(?:\/(\d+))?$/.exec(attr('frameRate') || ''), fps = rate ? Number(rate[1]) / Number(rate[2] || 1) : 0;
+      return {
+        mime: attr('mimeType'), height: Number(attr('height')) || 0, bw: Number(attr('bandwidth')) || 0, fps,
+        url: base ? mp4Url(decode(base.trim())) : null
+      };
+    }).filter(r => r.url);
+    const best = (type, key) => reps.filter(r => r.mime === type).sort((a, b) => key(b) - key(a))[0];
+    const video = best('video/mp4', r => r.height * 1e9 + r.bw), audio = best('audio/mp4', r => r.bw);
+    return video && audio ? { video: video.url, audio: audio.url, height: video.height, fps: video.fps, bandwidth: video.bw } : null;
+  }
+
   function threadsIntersection(a,b) {
     const left=Math.max(a.left,b.left),right=Math.min(a.right,b.right),
       top=Math.max(a.top,b.top),bottom=Math.min(a.bottom,b.bottom);
@@ -349,7 +408,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.3',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -807,49 +866,88 @@
   function parseNativeMedia(record) {
     const nested = record.media;
     const hasNestedMedia = nested && typeof nested === 'object' &&
-      (Array.isArray(nested.carousel_media) || Array.isArray(nested.video_versions) ||
-       !!nested.image_versions2);
+      (Array.isArray(nested.carousel_media) || Array.isArray(nested.edge_sidecar_to_children?.edges) ||
+       Array.isArray(nested.video_versions) || !!nested.video_dash_manifest || !!nested.image_versions2);
     const root = hasNestedMedia ? nested : record;
-    const carousel = Array.isArray(root.carousel_media) && root.carousel_media.length > 0;
-    const attachments = carousel ? root.carousel_media : [root];
+    const sidecar = root.edge_sidecar_to_children?.edges;
+    const carouselList = Array.isArray(root.carousel_media) && root.carousel_media.length > 0
+      ? root.carousel_media
+      : Array.isArray(sidecar) && sidecar.length > 0 ? sidecar.map(x => x?.node || x) : null;
+    const carousel = !!carouselList;
+    const attachments = carouselList || [root];
     const files = [], seen = new Set();
     let unavailableVideos = 0;
     for (const [position,raw] of attachments.slice(0, 30).entries()) {
       const item = raw?.node || raw?.media || raw;
       if (!item || typeof item !== 'object') continue;
       const versions = Array.isArray(item.video_versions) ? item.video_versions : [];
-      const isVideo = versions.length > 0 || Number(item.media_type) === 2 ||
+      const prog = Array.isArray(item.progressive_urls) ? item.progressive_urls : [];
+      const directVideoFields = [
+        item.playable_url_quality_hd, item.browser_native_hd_url, item.hd_src,
+        item.video_url, item.playable_url, item.browser_native_sd_url, item.sd_src
+      ];
+      const isVideo = versions.length > 0 || prog.length > 0 ||
+        Number(item.media_type) === 2 ||
         String(item.media_type || '').toUpperCase() === 'VIDEO' ||
-        item.is_video===true || !!item.video_url;
-      let url = null;
+        /Video/i.test(item.__typename || '') ||
+        item.is_video === true ||
+        !!(item.video_dash_manifest || item.dash_manifest) ||
+        directVideoFields.some(Boolean);
+      let url = null, dash = null;
       if (isVideo) {
-        const candidates = versions.map((v, i) => ({
-          url: mediaURL(v?.url || v?.src),
-          pixels: (Number(v?.width) || 0) * (Number(v?.height) || 0), i
-        })).filter(v => v.url).sort((a, b) => b.pixels - a.pixels || a.i - b.i);
-        url = candidates[0]?.url || mediaURL(item.video_url);
+        const candidates = [
+          ...versions.map((v, i) => ({
+            url: mediaURL(v?.url || v?.src),
+            pixels: (Number(v?.width) || 0) * (Number(v?.height) || 0), i
+          })),
+          ...prog.map((v, i) => ({
+            url: mediaURL(v?.progressive_url || v?.url),
+            pixels: /hd/i.test(v?.metadata?.quality || v?.quality || '') ? 2000000 : 500000,
+            i: versions.length + i
+          }))
+        ].filter(v => v.url).sort((a, b) => b.pixels - a.pixels || a.i - b.i);
+        url = candidates[0]?.url || directVideoFields.map(mediaURL).find(Boolean) || null;
+        dash = parseDashManifest(item.video_dash_manifest || item.dash_manifest);
+        if (!url && dash?.video) url = dash.video;
         if (!url) unavailableVideos++;
       } else {
         const candidates = Array.isArray(item.image_versions2?.candidates)
-          ? item.image_versions2.candidates : [];
+          ? item.image_versions2.candidates
+          : Array.isArray(item.display_resources) ? item.display_resources : [];
         const images = candidates.map((v, i) => ({
           url: mediaURL(v?.url || v?.src),
-          pixels: (Number(v?.width) || 0) * (Number(v?.height) || 0), i
+          pixels: (Number(v?.width || v?.config_width) || 0) * (Number(v?.height || v?.config_height) || 0), i
         })).filter(v => v.url).sort((a, b) => b.pixels - a.pixels || a.i - b.i);
-        url = images[0]?.url || mediaURL(item.image_versions2?.url);
+        url = images[0]?.url || [
+          item.image_versions2?.url, item.display_url, item.thumbnail_src, item.image?.uri
+        ].map(mediaURL).find(Boolean) || null;
       }
       if (!url) continue;
       const parsed = new URL(url);
       const key = parsed.origin + parsed.pathname;
       if (seen.has(key)) continue;
       seen.add(key);
-      const aliases = [...new Set([url,...(isVideo?versions:
-        (Array.isArray(item.image_versions2?.candidates)?item.image_versions2.candidates:[]))
-        .map(v=>mediaURL(v?.url||v?.src)).filter(Boolean)].map(threadsMediaPath).filter(Boolean))];
-      const posters = isVideo ? (Array.isArray(item.image_versions2?.candidates)?
-        item.image_versions2.candidates:[]).map(v=>mediaURL(v?.url||v?.src)).filter(Boolean)
-        .map(threadsMediaPath).filter(Boolean) : [];
-      files.push({ type: isVideo ? 'video' : 'image', url, aliases, posters, position:position+1 });
+      const rawVariants = isVideo
+        ? [...versions.map(v => v?.url || v?.src), ...prog.map(v => v?.progressive_url || v?.url), ...directVideoFields]
+        : [...(Array.isArray(item.image_versions2?.candidates) ? item.image_versions2.candidates : []),
+           ...(Array.isArray(item.display_resources) ? item.display_resources : [])].map(v => v?.url || v?.src);
+      const aliases = [...new Set([url, ...rawVariants.map(mediaURL).filter(Boolean)]
+        .map(threadsMediaPath).filter(Boolean))];
+      const additional = item.image_versions2?.additional_candidates;
+      const extraPosters = additional && typeof additional === 'object'
+        ? Object.values(additional).map(v => v?.url || v?.src) : [];
+      const posterSources = isVideo ? [
+        ...(Array.isArray(item.image_versions2?.candidates) ? item.image_versions2.candidates.map(v => v?.url || v?.src) : []),
+        ...extraPosters,
+        ...(Array.isArray(item.display_resources) ? item.display_resources.map(v => v?.url || v?.src) : []),
+        item.image_versions2?.url, item.display_url, item.thumbnail_src, item.thumbnail_url,
+        item.preferred_thumbnail?.image?.uri
+      ] : [];
+      const posters = [...new Set(posterSources.map(mediaURL).filter(Boolean)
+        .map(threadsMediaPath).filter(Boolean))];
+      const entry = { type: isVideo ? 'video' : 'image', url, aliases, posters, position: position + 1 };
+      if (dash && url === dash.video) entry.dash = dash;
+      files.push(entry);
     }
     return { files, total: attachments.length, unavailableVideos, carousel };
   }
@@ -891,39 +989,142 @@
     return {...native,linked:true};
   }
 
+  function betterStructured(best, candidate) {
+    const score = (candidate.carousel ? 1000 : 0) + candidate.files.length * 20 + candidate.total;
+    const current = (best.carousel ? 1000 : 0) + best.files.length * 20 + best.total;
+    const videoCount = p => p.files.filter(file=>file.type==='video').length;
+    if ((candidate.files.length && (videoCount(candidate)>videoCount(best) ||
+          (videoCount(candidate)===videoCount(best) && score>current))) ||
+        (!best.files.length && candidate.linked && !best.linked)) return candidate;
+    return best;
+  }
+
+  const THREAD_MEDIA_RE = /(video_versions|carousel_media|edge_sidecar_to_children|image_versions2|linked_inline_media|video_dash_manifest|dash_manifest|progressive_urls|playable_url|browser_native_hd_url)/;
+
+  function threadRecordMatches(node, postCode, mediaId) {
+    if (!node || typeof node !== 'object') return false;
+    const code = node.code || node.shortcode || node.post_code || node.postCode;
+    if (code && postCode) return code === postCode;
+    const pk = node.pk || node.id;
+    return !!mediaId && typeof pk !== 'number' && String(pk || '').split('_')[0] === mediaId;
+  }
+
+  function hasThreadMediaFields(node) {
+    return !!(node.video_versions?.length || node.carousel_media?.length ||
+      node.edge_sidecar_to_children?.edges?.length ||
+      node.image_versions2?.candidates?.length || node.display_resources?.length ||
+      node.video_dash_manifest || node.dash_manifest || node.progressive_urls?.length ||
+      node.playable_url || node.playable_url_quality_hd || node.browser_native_hd_url ||
+      node.video_url || node.display_url ||
+      node.text_post_app_info?.linked_inline_media || node.linked_inline_media ||
+      (node.media && typeof node.media === 'object' && hasThreadMediaFields(node.media)));
+  }
+
+  function createThreadPassiveCache() {
+    const posts = new Map(), postsById = new Map(), MAX_POSTS = 128, MAX_LEN = 12000000;
+    const empty = () => ({ files: [], total: 0, unavailableVideos: 0, carousel: false });
+    function lruSet(map, key, value) {
+      if (map.has(key)) map.delete(key);
+      map.set(key, value);
+      while (map.size > MAX_POSTS) map.delete(map.keys().next().value);
+    }
+    function store(map, key, candidate) {
+      if (!key) return;
+      const prev = map.get(key) || empty();
+      const next = betterStructured(prev, candidate);
+      if (next !== prev || !map.has(key)) lruSet(map, key, next);
+    }
+    function ingestObject(root) {
+      if (!root || typeof root !== 'object') return;
+      let seen = 0;
+      (function walk(node, depth) {
+        if (!node || typeof node !== 'object' || depth > 80 || ++seen > 120000) return;
+        if (Array.isArray(node)) { for (const child of node) walk(child, depth + 1); return; }
+        const code = node.code || node.shortcode || node.post_code || node.postCode;
+        const validCode = typeof code === 'string' && /^[A-Za-z0-9_-]{3,24}$/.test(code) ? code : null;
+        const rawPk = node.pk || node.id;
+        const pk = typeof rawPk !== 'number' ? String(rawPk || '').split('_')[0] : '';
+        const validId = /^\d{15,}$/.test(pk) ? pk : (validCode ? metaMediaIdFromCode(validCode) : null);
+        if ((validCode || validId) && hasThreadMediaFields(node)) {
+          const candidate = parsePostRecord(node);
+          if (candidate.files.length || candidate.linked) {
+            store(posts, validCode, candidate);
+            store(postsById, validId, candidate);
+          }
+        }
+        for (const [key, value] of Object.entries(node)) {
+          if (key !== 'video_versions' && key !== 'image_versions2') walk(value, depth + 1);
+        }
+      })(root, 0);
+    }
+    function ingestText(text) {
+      if (typeof text !== 'string' || !text || text.length > MAX_LEN || !THREAD_MEDIA_RE.test(text)) return false;
+      const parseChunk = s => {
+        const trimmed = s.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;/, '').trim();
+        if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+        return parseMetaJSON(trimmed);
+      };
+      try { const obj = parseChunk(text); if (obj) { ingestObject(obj); return true; } } catch (_) {}
+      if (text.includes('\n')) {
+        let ok = false;
+        for (const line of text.split('\n')) {
+          if (!THREAD_MEDIA_RE.test(line)) continue;
+          try { const obj = parseChunk(line); if (obj) { ingestObject(obj); ok = true; } } catch (_) {}
+        }
+        return ok;
+      }
+      return false;
+    }
+    function get(postCode) {
+      if (!postCode) return null;
+      const byCode = posts.get(postCode);
+      const mediaId = metaMediaIdFromCode(postCode);
+      const byId = mediaId ? postsById.get(mediaId) : null;
+      if (byCode && byId) return betterStructured(byCode, byId);
+      return byCode || byId || null;
+    }
+    return { ingestText, get };
+  }
+  const threadPassiveCache = createThreadPassiveCache();
+  if (typeof igEarlyCapture !== 'undefined' && typeof igEarlyCapture.connect === 'function') {
+    igEarlyCapture.connect(threadPassiveCache.ingestText);
+  }
+
   function collectStructuredPost(doc, postCode) {
-    let best = { files: [], total: 0, unavailableVideos: 0, carousel: false };
+    const mediaId = metaMediaIdFromCode(postCode);
+    let best = threadPassiveCache.get(postCode) || { files: [], total: 0, unavailableVideos: 0, carousel: false };
     const scripts = doc.querySelectorAll(
       'script[type="application/json"],script[type="application/ld+json"]'
     );
     for (const script of scripts) {
       const content = script.textContent || '';
-      if (content.length > 4000000 || !content.includes(postCode) ||
-          !/(video_versions|carousel_media|image_versions2|linked_inline_media)/.test(content)) continue;
+      if (!content || content.length > 20000000) continue;
+      if (!content.includes(postCode) && !(mediaId && content.includes(mediaId))) continue;
+      if (!THREAD_MEDIA_RE.test(content)) continue;
       let root;
-      try { root = JSON.parse(content); } catch (_) { continue; }
+      try { root = parseMetaJSON(content); } catch (_) { continue; }
       let seen = 0;
       function walk(node, depth) {
-        if (!node || typeof node !== 'object' || depth > 32 || ++seen > 25000) return;
+        if (!node || typeof node !== 'object' || depth > 80 || ++seen > 250000) return;
         if (Array.isArray(node)) {
           for (const child of node) walk(child, depth + 1);
           return;
         }
-        const code = node.code || node.shortcode || node.post_code || node.postCode;
-        if (code === postCode) {
-          const candidate = parsePostRecord(node);
-          const score = (candidate.carousel ? 1000 : 0) + candidate.files.length * 20 + candidate.total;
-          const current = (best.carousel ? 1000 : 0) + best.files.length * 20 + best.total;
-          const videoCount = p => p.files.filter(file=>file.type==='video').length;
-          if ((candidate.files.length && (videoCount(candidate)>videoCount(best) ||
-                (videoCount(candidate)===videoCount(best) && score>current))) ||
-              (!best.files.length && candidate.linked && !best.linked)) best = candidate;
+        if (threadRecordMatches(node, postCode, mediaId)) {
+          best = betterStructured(best, parsePostRecord(node));
         }
         for (const [key, value] of Object.entries(node)) {
           if (key !== 'video_versions' && key !== 'image_versions2') walk(value, depth + 1);
         }
       }
       walk(root, 0);
+    }
+    if (!best.files.length && !best.carousel) {
+      const routeId = viewerRoute(location.href) || identityFrom(location.href);
+      if (routeId?.code === postCode && typeof doc.querySelector === 'function') {
+        const metaVideo = videoFromCanonicalMeta(doc);
+        if (metaVideo) best = { files: [{ type: 'video', url: metaVideo, aliases: [threadsMediaPath(metaVideo)], posters: [], position: 1 }], total: 1, unavailableVideos: 0, carousel: false };
+      }
     }
     return best;
   }
@@ -1024,8 +1225,57 @@
 
 
 
+  function inferThreadVideoPoster(videoNode, boundary) {
+    const direct = threadsMediaPath(videoNode?.poster);
+    if (direct) return direct;
+    if (!videoNode?.parentElement) return null;
+    const vRect = typeof videoNode.getBoundingClientRect === 'function' ? videoNode.getBoundingClientRect() : null;
+    for (let p = videoNode.parentElement, d = 0; p && p !== boundary && p !== document.body && d < 6; p = p.parentElement, d++) {
+      if (p.querySelectorAll('video').length > 1 || p.querySelectorAll('a[href*="/media"]').length > 1) break;
+      const imgs = [...p.querySelectorAll('img')].filter(img => !/profile picture|avatar|頭像|大頭貼/i.test(img.alt || ''));
+      const paths = [];
+      for (const img of imgs) {
+        const path = threadsMediaPath(directURL(img));
+        if (!path) continue;
+        if (vRect && vRect.width > 0 && vRect.height > 0 && typeof img.getBoundingClientRect === 'function') {
+          const iRect = img.getBoundingClientRect();
+          if (iRect.width > 0 && iRect.height > 0) {
+            const inter = threadsIntersection(vRect, iRect);
+            if (inter.width * inter.height >= Math.min(vRect.width * vRect.height, iRect.width * iRect.height) * 0.6) return path;
+          }
+        }
+        if (!paths.includes(path)) paths.push(path);
+      }
+      if (paths.length === 1) return paths[0];
+      if (paths.length > 1) break;
+    }
+    return null;
+  }
+
+  function inferSlideOrdinal(node, boundary) {
+    for (let p = node?.parentElement, d = 0; p && p !== boundary && p !== document.body && d < 8; p = p.parentElement, d++) {
+      if (p.tagName === 'LI' && p.parentElement && /^(UL|OL)$/.test(p.parentElement.tagName)) {
+        const items = [...p.parentElement.children].filter(el => el.tagName === 'LI');
+        if (items.length >= 2) {
+          const idx = items.indexOf(p);
+          if (idx >= 0) return { slideIndex: idx, mountedCount: items.length };
+        }
+        break;
+      }
+    }
+    return null;
+  }
+
   function chooseThreadMedia(entries) {
     const videos=entries.filter(x=>x.type==='video');
+    for(const v of videos){
+      if(v.poster)continue;
+      const cover=entries.find(x=>x.type==='image'&&x.path&&(()=>{
+        const r=threadsIntersection(x.rect,v.rect);
+        return r.width*r.height>=Math.min(x.area,v.area)*.75;
+      })());
+      if(cover)v.poster=cover.path;
+    }
     const candidates=entries.filter(x=>x.type==='video'||!videos.some(v=>{
       const r=threadsIntersection(x.rect,v.rect);
       return r.width*r.height>=Math.min(x.area,v.area)*.75;
@@ -1053,25 +1303,54 @@
       const area=rect.width*rect.height,ratio=area/(full.width*full.height);
       if(area<6400||ratio<.45)continue;
       const type=node.tagName==='VIDEO'?'video':'image',url=directURL(node);
-      entries.push({node,type,url,path:threadsMediaPath(url),poster:threadsMediaPath(node.poster),rect,area,ratio});
+      const poster=type==='video'?inferThreadVideoPoster(node,card):threadsMediaPath(node.poster);
+      const ord=inferSlideOrdinal(node,card);
+      entries.push({node,type,url,path:threadsMediaPath(url),poster,rect,area,ratio,...(ord||{})});
     }
     return chooseThreadMedia(entries);
+  }
+
+  function posterMatchesFile(posterPath, file) {
+    if (!posterPath || !file) return false;
+    const list = file.posters || [];
+    if (list.includes(posterPath)) return true;
+    const stem = mediaFileStem(posterPath);
+    return !!stem && list.some(p => mediaFileStem(p) === stem);
+  }
+
+  function pathMatchesFile(mediaPath, file) {
+    if (!mediaPath || !file) return false;
+    if (threadsMediaPath(file.url) === mediaPath || (file.aliases || []).includes(mediaPath)) return true;
+    const stem = mediaFileStem(mediaPath);
+    if (!stem) return false;
+    return mediaFileStem(threadsMediaPath(file.url)) === stem ||
+      (file.aliases || []).some(p => mediaFileStem(p) === stem);
   }
 
   function selectThreadCurrent(snapshot,files,proof=null) {
     if(!snapshot)return null;
     const candidates=files.map((file,index)=>({file,index})).filter(({file})=>file.type===snapshot.type);
-    const matches=candidates.filter(({file})=>
+    const exactMatches=candidates.filter(({file})=>
       (snapshot.path&&(threadsMediaPath(file.url)===snapshot.path||(file.aliases||[]).includes(snapshot.path)))||
       (snapshot.poster&&(file.posters||[]).includes(snapshot.poster)));
-    if(matches.length===1)return {...matches[0].file,ordinal:matches[0].file.position||null};
-    if(matches.length>1)return null;
-    // An exact complete one-attachment post is not ambiguous, even when
-    // its actual player has only a blob URL and a transformed/no poster.
-    // Never infer the current slide from a partial multi-attachment record.
-    if(snapshot.type==='video'&&proof?.total===1&&!proof.partial&&!proof.unavailableVideos&&
-       files.length===1&&candidates.length===1&&!snapshot.url)
+    if(exactMatches.length===1)return {...exactMatches[0].file,ordinal:exactMatches[0].file.position||null};
+    if(exactMatches.length>1)return null;
+    const stemMatches=candidates.filter(({file})=>
+      pathMatchesFile(snapshot.path,file)||posterMatchesFile(snapshot.poster,file));
+    if(stemMatches.length===1)return {...stemMatches[0].file,ordinal:stemMatches[0].file.position||null};
+    if(stemMatches.length>1)return null;
+    const completePost=!!(proof&&typeof proof.total==='number'&&proof.total>0&&
+      proof.total===files.length&&!proof.partial&&!proof.unavailableVideos);
+    // An exact complete post with a single video attachment is unambiguous
+    // (including a complete carousel of 1 video + N photos), even when the
+    // player has only a blob URL and no DOM poster. Never infer from an
+    // incomplete multi-attachment record where missing items could be videos.
+    if(snapshot.type==='video'&&completePost&&candidates.length===1&&!snapshot.url)
       return {...candidates[0].file,ordinal:candidates[0].file.position||1};
+    if(snapshot.type==='video'&&completePost&&!snapshot.url&&
+       Number.isInteger(snapshot.slideIndex)&&snapshot.mountedCount===proof.total&&
+       files[snapshot.slideIndex]?.type==='video')
+      return {...files[snapshot.slideIndex],ordinal:files[snapshot.slideIndex].position||(snapshot.slideIndex+1)};
     // A verified direct media URL is sufficient; never guess a different
     // slide from a list of videos, even if only one of them has a usable URL.
     if(snapshot.url)return {type:snapshot.type,url:snapshot.url,ordinal:null};
@@ -1104,7 +1383,7 @@
     if(!valid())return;
     // Freeze the visible attachment at click time, not after fetching data.
     const snapshot=mode==='current'?(viewer?viewerSnapshot(viewer.root):
-      thumb?threadThumbSnapshot(thumb):captureThreadMedia(card,identity)):null;
+      thumb?threadThumbSnapshot(thumb,card,identity):captureThreadMedia(card,identity)):null;
     if(mode==='current'&&!snapshot){
       button.title='無法辨識當前媒體：請將輪播停在一張圖片或影片後重試';
       downloadIcon(button,'error');
@@ -1121,16 +1400,26 @@
       if(!valid()||data.ambiguous)return;
       let selected=mode==='current'?selectThreadCurrent(snapshot,data.result,data):null;
       if(thumb&&mode==='current'&&snapshot.type==='image'){
-        const videoMatches=data.result.filter(file=>file.type==='video'&&snapshot.path&&
+        const exactVideo=data.result.filter(file=>file.type==='video'&&snapshot.path&&
           (file.posters||[]).includes(snapshot.path));
+        const videoMatches=exactVideo.length?exactVideo:data.result.filter(file=>file.type==='video'&&
+          posterMatchesFile(snapshot.path,file));
         if(videoMatches.length===1)selected=videoMatches[0];
         else if(videoMatches.length>1||snapshot.videoCover||data.embedded){
           const vids=data.result.filter(file=>file.type==='video');
-          selected=(data.embedded||snapshot.videoCover)&&data.total===1&&!data.partial&&!data.unavailableVideos&&vids.length===1&&data.result.length===1?vids[0]:null;
+          const complete=typeof data.total==='number'&&data.total>0&&data.total===data.result.length&&!data.partial&&!data.unavailableVideos;
+          selected=(data.embedded||snapshot.videoCover)&&complete&&vids.length===1?vids[0]:null;
         }
       }
       const files=mode==='current'?(selected?[selected]:[]):data.result;
       if(!files.length){
+        const vids=data.result.filter(f=>f.type==='video').length;
+        runtime.log('threads-resolve',[
+          viewer?'viewer':thumb?'thumb':'card',mode,
+          snapshot?snapshot.type:'none',
+          'r'+data.result.length,'t'+(data.total??'x'),'v'+vids,
+          'p'+(snapshot?.poster?1:0),'u'+(data.unavailableVideos||0)
+        ].join(':'));
         outcome='resolve-failed';message='無法辨識可下載的媒體';
         downloadIcon(button,'error');
         button.title=data.embedded?'轉貼影片沒有可辨識的直連':
@@ -1360,11 +1649,18 @@
         isCopyAsImageAction(event.target)) beginCopyCapture();
   }, true);
 
-  function threadThumbSnapshot(node){
+  function threadThumbSnapshot(node,card=null,identity=null){
     const type=node.tagName==='VIDEO'?'video':'image',url=directURL(node);
     const tile=node.closest('a[href*="/media"]')||node.parentElement;
     const videoCover=type==='image'&&!!tile?.querySelector('svg[aria-label*="Play" i], [aria-label*="Play video" i], [aria-label*="播放影片"], [aria-label*="播放視頻"]');
-    return {node,type,url,path:threadsMediaPath(url),poster:threadsMediaPath(node.poster),videoCover};
+    const poster=type==='video'?inferThreadVideoPoster(node,card):threadsMediaPath(node.poster);
+    let ord=inferSlideOrdinal(node,card);
+    if(!ord&&card&&identity){
+      const all=threadThumbNodes(card,identity);
+      const idx=all.indexOf(node);
+      if(idx>=0&&all.length>=2)ord={slideIndex:idx,mountedCount:all.length};
+    }
+    return {node,type,url,path:threadsMediaPath(url),poster,videoCover,...(ord||{})};
   }
 
   function thumbFullRect(node){
@@ -1556,7 +1852,9 @@
       if(!hit)continue;
       const type=node.tagName==='VIDEO'?'video':'image',url=directURL(node);
       if(type==='image'&&!url)continue;
-      entries.push({node,type,url,path:threadsMediaPath(url),poster:threadsMediaPath(node.poster),rect,area,ratio});
+      const poster=type==='video'?inferThreadVideoPoster(node,root):threadsMediaPath(node.poster);
+      const ord=inferSlideOrdinal(node,root);
+      entries.push({node,type,url,path:threadsMediaPath(url),poster,rect,area,ratio,...(ord||{})});
     }
     return chooseThreadMedia(entries);
   }
@@ -1568,16 +1866,23 @@
     }
     return ids.size===1?[...ids.values()][0]:null;
   }
+  function allowViewerEditor(root,route,snapshot,viewportHeight){
+    // Threads' split-panel media viewer mounts a Reply input inside the same
+    // dialog. Allow it on /media routes or when the media itself dominates the
+    // viewport; still reject compose dialogs with small attachment previews.
+    if(!root?.querySelector?.('[contenteditable="true"],textarea,input[type="text"]'))return true;
+    return !!route||!!(snapshot&&snapshot.rect.height>=viewportHeight*.45&&snapshot.rect.width>=200);
+  }
   function findViewer(){
     if(captureMode||isCopyPreviewVisible())return null;
     const route=viewerRoute(location.href),options=[];
     const add=(root,explicit)=>{
       if(options.some(x=>x.root===root)||root.closest('[role="menu"]'))return;
       const r=viewerRect(root),close=viewerClose(root);
-      if(!r||r.width<Math.min(300,innerWidth*.65)||r.height<Math.min(240,innerHeight*.5)||
-         (!close&&!route)||root.querySelector('[contenteditable="true"],textarea,input[type="text"]'))return;
+      if(!r||r.width<Math.min(300,innerWidth*.65)||r.height<Math.min(240,innerHeight*.5)||(!close&&!route))return;
       const snapshot=viewerSnapshot(root);
-      if(snapshot)options.push({root,close,snapshot,explicit});
+      if(!snapshot||!allowViewerEditor(root,route,snapshot,innerHeight))return;
+      options.push({root,close,snapshot,explicit});
     };
     for(const root of document.querySelectorAll('[role="dialog"],[aria-modal="true"]'))add(root,true);
     if(route||viewerEntry||viewerOrigin&&Date.now()-viewerOrigin.at<8000){
@@ -1862,12 +2167,118 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 8.5.0 Threads loaded');
+  console.info('[Meta Media Downloader] 8.6.1 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
   // Implements the download workflow independently; no imported IG Helper
   // or Instagram Download Button implementation, resources or runtime libraries.
+  // 8.6.0: Passive response capture for Instagram. Runs at document-start so
+  // GraphQL/API JSON payloads already loaded by Instagram itself are captured
+  // in memory with zero extra requests, avoiding carousel auto-advance and
+  // fixing SPA-navigated Stories that are not embedded in <script> tags.
+  const igEarlyCapture=(()=>{
+    const installedWindows=new WeakSet();
+    const MAX_LEN=12000000,MAX_PENDING=16,MAX_PENDING_CHARS=12000000;
+    const EARLY_MEDIA_RE=/carousel_media|edge_sidecar_to_children|image_versions2|video_versions|linked_inline_media|video_dash_manifest|dash_manifest|progressive_urls|playable_url|browser_native_hd_url/;
+    let pending=[],pendingChars=0;
+    const sinks=[];
+    function sameOrigin(raw,baseOrigin){
+      if(!raw)return true;
+      try{return new URL(raw,location.href).origin===baseOrigin;}catch(_){return false;}
+    }
+    function shouldInspect(rawUrl,contentType,baseOrigin){
+      if(!sameOrigin(rawUrl,baseOrigin))return false;
+      const ct=String(contentType||'').toLowerCase();
+      if(/^(?:image|video|audio|font|application\/octet-stream)\b/.test(ct))return false;
+      if(ct.includes('json')||ct.includes('javascript'))return true;
+      try{
+        const p=new URL(rawUrl,location.href).pathname;
+        if(/^\/(?:api|graphql|ajax|__ajax__)\b/i.test(p))return true;
+      }catch(_){}
+      return false;
+    }
+    function push(text,url){
+      if(typeof text!=='string'||!text||text.length>MAX_LEN)return;
+      if(sinks.length){for(const fn of sinks){try{fn(text,url);}catch(_){}}return;}
+      // Only queue likely media payloads before DOMContentLoaded.
+      if(!EARLY_MEDIA_RE.test(text))return;
+      if(pending.length>=MAX_PENDING||pendingChars+text.length>MAX_PENDING_CHARS){
+        while(pending.length&&(pending.length>=MAX_PENDING||pendingChars+text.length>MAX_PENDING_CHARS)){
+          pendingChars-=pending.shift().text.length;
+        }
+      }
+      pending.push({text,url});pendingChars+=text.length;
+    }
+    function install(win){
+      if(!win||typeof win!=='object'||installedWindows.has(win))return false;
+      installedWindows.add(win);
+      const baseOrigin=location.origin;
+      try{
+        const origFetch=win['fetch'];
+        if(typeof origFetch==='function'){
+          win['fetch']=function mmdPassiveFetch(...args){
+            const reqUrl=typeof args[0]==='string'?args[0]:args[0]?.url||'';
+            const promise=origFetch.apply(this,args);
+            try{
+              if(promise&&typeof promise.then==='function'){
+                promise.then(res=>{
+                  try{
+                    if(!res||!res.ok||typeof res.clone!=='function')return;
+                    const resUrl=res.url||reqUrl;
+                    const ct=res.headers?.get?.('content-type')||'';
+                    if(!shouldInspect(resUrl,ct,baseOrigin))return;
+                    res.clone().text().then(text=>push(text,resUrl),()=>{});
+                  }catch(_){}
+                },()=>{});
+              }
+            }catch(_){}
+            return promise;
+          };
+        }
+      }catch(_){}
+      try{
+        const XHR=win['XMLHttpRequest'];
+        const proto=XHR?.prototype;
+        if(proto&&typeof proto.open==='function'&&typeof proto.send==='function'){
+          const meta=new WeakMap();
+          const origOpen=proto.open,origSend=proto.send;
+          proto.open=function mmdPassiveOpen(method,url,...rest){
+            try{meta.set(this,{url:typeof url==='string'?url:String(url||''),hooked:false});}catch(_){}
+            return origOpen.call(this,method,url,...rest);
+          };
+          proto.send=function mmdPassiveSend(...args){
+            try{
+              const info=meta.get(this);
+              if(info&&!info.hooked&&typeof this.addEventListener==='function'){
+                info.hooked=true;
+                this.addEventListener('load',()=>{
+                  try{
+                    if(this.status<200||this.status>=300)return;
+                    if(this.responseType&&this.responseType!=='text')return;
+                    const resUrl=this.responseURL||info.url;
+                    const ct=typeof this.getResponseHeader==='function'?this.getResponseHeader('content-type')||'':'';
+                    if(!shouldInspect(resUrl,ct,baseOrigin))return;
+                    push(this.responseText,resUrl);
+                  }catch(_){}
+                },{passive:true});
+              }
+            }catch(_){}
+            return origSend.apply(this,args);
+          };
+        }
+      }catch(_){}
+      return true;
+    }
+    function connect(fn){
+      if(typeof fn!=='function')return;
+      if(!sinks.includes(fn))sinks.push(fn);
+      const queued=pending;pending=[];pendingChars=0;
+      for(const item of queued){for(const s of sinks){try{s(item.text,item.url);}catch(_){}}}
+    }
+    return {install,connect,push};
+  })();
+
   function initInstagram() {
     const CLASS='meta-media-ig-tools',bound=new WeakMap();
     const videoFallbacks=new Map(),mediaToolbars=new Map();
@@ -1883,7 +2294,7 @@
       '.'+CLASS+' button:focus-visible{outline:2px solid white;outline-offset:2px}',
       '.'+CLASS+' svg{display:block;width:18px;height:18px;flex:none}',
       '.'+CLASS+'-floating{position:fixed;top:72px;right:18px;z-index:9999}',
-      '.'+CLASS+'-story-inset{position:fixed!important;right:auto;left:0;top:0;z-index:2147483000;background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none}',
+      '.'+CLASS+'-story-inset{position:fixed!important;right:auto!important;left:0;top:0;transition:none!important;z-index:2147483000;background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none}',
       '.'+CLASS+'-story-inset button{width:28px;height:28px;min-width:28px;padding:3px}',
       '.'+CLASS+'-story-inset svg{width:22px;height:22px}',
       '.'+CLASS+'-story-inset[hidden]{display:none!important}',
@@ -1930,13 +2341,7 @@
       }catch(_){return null;}
     }
 
-    function igMediaId(code) {
-      if(!/^[A-Za-z0-9_-]{3,24}$/.test(code))return null;
-      let result=0n;
-      const symbols='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-      for(const c of code)result=result*64n+BigInt(symbols.indexOf(c));
-      return result.toString();
-    }
+    function igMediaId(code){return metaMediaIdFromCode(code);}
 
     function igURLs(root) {
       return new Set([...root.querySelectorAll('a[href]')].map(a=>igIdentity(a.href)?.code).filter(Boolean));
@@ -2023,16 +2428,121 @@
       }
       return better(current,candidate);
     }
+    function parseStoryJSON(str){return parseMetaJSON(str);}
+    function createIGPassiveCache(){
+      const posts=new Map(),postsById=new Map(),stories=new Map(),storyReels=new Map();
+      const MAX_POSTS=64,MAX_STORIES=128,MAX_REELS=32,MAX_LEN=12000000;
+      function lruSet(map,key,value,max){
+        if(map.has(key))map.delete(key);
+        map.set(key,value);
+        while(map.size>max)map.delete(map.keys().next().value);
+      }
+      function cachePost(raw){
+        const code=raw.code||raw.shortcode;
+        const validCode=typeof code==='string'&&/^[A-Za-z0-9_-]{3,24}$/.test(code)?code:null;
+        const rawPk=raw.pk||raw.id;
+        const pk=typeof rawPk!=='number'?String(rawPk||'').split('_')[0]:'';
+        const validId=/^\d{15,}$/.test(pk)?pk:(validCode?igMediaId(validCode):null);
+        if(!validCode&&!validId)return;
+        const parsed=igParse(raw);
+        if(!parsed.files.length)return;
+        const identity={code:validCode,kind:parsed.postKind==='reel'?'reel':'p'};
+        if(validCode){
+          const prev=posts.get(validCode);
+          lruSet(posts,validCode,prev?preferIGRecord(prev,parsed,identity):parsed,MAX_POSTS);
+        }
+        if(validId){
+          const prev=postsById.get(validId);
+          lruSet(postsById,validId,prev?preferIGRecord(prev,parsed,identity):parsed,MAX_POSTS);
+        }
+      }
+      function cacheStoryItem(item,ownerHint){
+        if(!item||typeof item!=='object')return;
+        const id=String(item.pk||item.id||'').split('_')[0];
+        if(!/^\d+$/.test(id))return;
+        const parsed=igParse(item);
+        if(parsed.files.length!==1||parsed.missing)return;
+        const dash=parsed.files[0].type==='video'?dashBest(item.video_dash_manifest):null;
+        const files=dash?[{...parsed.files[0],dash}]:parsed.files;
+        const prev=stories.get(id);
+        const owner=parsed.owner||ownerHint||prev?.owner||null;
+        const entry={...parsed,files,owner,total:1,missing:0,photoWithMusic:photoWithMusic(item,dash)};
+        lruSet(stories,id,entry,MAX_STORIES);
+        if(owner){
+          let set=storyReels.get(owner);
+          if(!set){set=new Set();lruSet(storyReels,owner,set,MAX_REELS);}
+          set.add(id);
+        }
+      }
+      function ingestObject(root){
+        if(!root||typeof root!=='object')return;
+        let count=0;
+        (function visit(x,depth){
+          if(!x||typeof x!=='object'||depth>40||++count>40000)return;
+          if(Array.isArray(x)){for(const y of x)visit(y,depth+1);return;}
+          if(Array.isArray(x.items)&&x.user?.username){
+            for(const item of x.items)
+              if(item&&(item.product_type==='story'||item.expiring_at))cacheStoryItem(item,x.user.username);
+          }
+          if((x.product_type==='story'||x.expiring_at)&&(x.pk||x.id)&&(x.image_versions2||x.video_versions)){
+            cacheStoryItem(x,x.user?.username||x.owner?.username||null);
+          }else if((x.code||x.shortcode||x.pk||x.id)&&(Array.isArray(x.carousel_media)||Array.isArray(x.edge_sidecar_to_children?.edges)||
+            x.video_versions?.length||x.video_url||x.image_versions2?.candidates?.length||x.display_url)){
+            cachePost(x);
+          }
+          for(const [k,v] of Object.entries(x))if(k!=='video_versions'&&k!=='image_versions2')visit(v,depth+1);
+        })(root,0);
+      }
+      function parseChunk(str){
+        const trimmed=str.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;/,'').trim();
+        if(!trimmed||trimmed[0]!=='{'&&trimmed[0]!=='[')return null;
+        return parseStoryJSON(trimmed);
+      }
+      function ingestText(text){
+        if(typeof text!=='string'||!text||text.length>MAX_LEN)return false;
+        if(!/carousel_media|edge_sidecar_to_children|image_versions2|video_versions/.test(text))return false;
+        try{
+          const obj=parseChunk(text);
+          if(obj){ingestObject(obj);return true;}
+        }catch(_){}
+        // Handle newline-delimited JSON payloads sometimes returned by IG endpoints.
+        if(text.includes('\n')){
+          let ok=false;
+          for(const line of text.split('\n')){
+            if(!/carousel_media|edge_sidecar_to_children|image_versions2|video_versions/.test(line))continue;
+            try{const obj=parseChunk(line);if(obj){ingestObject(obj);ok=true;}}catch(_){}
+          }
+          return ok;
+        }
+        return false;
+      }
+      function getPost(code){
+        if(!code)return null;
+        return posts.get(code)||postsById.get(igMediaId(code))||null;
+      }
+      function getStory(identity){
+        if(!identity||identity.highlight)return null;
+        if(identity.id)return stories.get(identity.id)||null;
+        const set=storyReels.get(identity.owner);
+        if(!set||set.size!==1)return null;
+        const [onlyId]=set;
+        return stories.get(onlyId)||null;
+      }
+      return {ingestText,ingestObject,getPost,getStory,
+        stats:()=>({posts:posts.size,stories:stories.size})};
+    }
+    const passiveCache=createIGPassiveCache();
+    igEarlyCapture.connect(passiveCache.ingestText);
     function igCollect(doc,identity) {
       let best={files:[],total:0,missing:0};
       const id=identity.id||igMediaId(identity.code||'');
       for(const el of doc.querySelectorAll('script[type="application/json"],script[type="application/ld+json"]')){
         const str=el.textContent||'';
-        if(str.length>4000000||!(identity.code&&str.includes(identity.code)||id&&str.includes(id)))continue;
-        let obj;try{obj=JSON.parse(str)}catch(_){continue;}
+        if(str.length>20000000||!(identity.code&&str.includes(identity.code)||id&&str.includes(id)))continue;
+        let obj;try{obj=parseStoryJSON(str)}catch(_){continue;}
         let count=0;
         function visit(x,depth){
-          if(!x||typeof x!=='object'||depth>32||++count>25000)return;
+          if(!x||typeof x!=='object'||depth>80||++count>250000)return;
           if(Array.isArray(x)){for(const y of x)visit(y,depth+1);return;}
           if(igRecordMatches(x,identity.code,id)){
             const p=igParse(x);
@@ -2431,7 +2941,9 @@
         return {...data,files:file?[file]:[],missing:file?0:1,code:identity.code};
       }
       const embedded=igCollect(document,identity);
-      let file=matchCurrent(snapshot,embedded),record=embedded;
+      const passive=passiveCache.getPost(identity.code);
+      const merged=completeIGPost(embedded,identity)?embedded:completeIGPost(passive,identity)?passive:better(embedded,passive||{files:[],total:0,missing:0});
+      let file=matchCurrent(snapshot,merged),record=merged;
       // On direct carousel pages, check the loaded exact record before falling
       // back to the displayed URL, so the original quality and ordinal
       // can be recovered. img_index is only a navigation hint; never
@@ -2459,21 +2971,25 @@
       let best=igDom(domScope);
       if(best.missing&&best.files.every(f=>f.type==='image'))best={...best,files:[]};
       const embedded=igCollect(document,identity);
-      // Prefer the verified complete exact-post record to DOM heuristics.
-      // Only use the records already exposed by the current page.
-      if(embedded.files.length&&embedded.total===embedded.files.length&&!embedded.missing&&
-         embedded.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
-         (identity.kind!=='reel'||embedded.files.some(f=>f.type==='video')))
-        return embedded;
+      const passive=passiveCache.getPost(identity.code);
+      const exactRecord=completeIGPost(embedded,identity)?embedded:
+        completeIGPost(passive,identity)?passive:better(embedded,passive||{files:[],total:0,missing:0});
+      // Prefer the verified complete exact-post record (from embedded script
+      // JSON or passively captured responses) to DOM heuristics and carousel
+      // auto-advance. No extra requests and no jumping slides.
+      if(exactRecord.files.length&&exactRecord.total===exactRecord.files.length&&!exactRecord.missing&&
+         exactRecord.files.filter(f=>f.type==='video').length>=best.files.filter(f=>f.type==='video').length&&
+         (identity.kind!=='reel'||exactRecord.files.some(f=>f.type==='video')))
+        return exactRecord;
       // Incomplete record on a carousel: step through the slides instead of
       // reporting a partial result from the ~3 mounted slides. Only the
       // explicit "download all" callers pass a frame; the current-media
       // fallback must never move the user's carousel.
       if(frame&&identity.kind!=='reel'){
-        const carousel=await collectCarousel(scope,frame,embedded);
+        const carousel=await collectCarousel(scope,frame,exactRecord);
         if(carousel?.files.length)return carousel;
       }
-      best=better(best,embedded);
+      best=better(best,exactRecord);
       // Incomplete local records stay incomplete; no remote fallback.
       // DOM cannot prove that hidden carousel slides were captured.
       if(best.domOnly&&domScope.querySelector('button[aria-label="Next"],[aria-label="Next"],[aria-label="下一步"],[aria-label="下一張"]'))
@@ -2540,26 +3056,13 @@
     }
     // Highest DASH video (by height, then bandwidth) plus the best audio of
     // an on-demand manifest; both must be direct CDN MP4 files.
-    function dashBest(manifest){
-      if(typeof manifest!=='string'||manifest.length>200000)return null;
-      const decode=s=>s.replace(/&(amp|lt|gt|quot|apos|#39);/g,(_,e)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",'#39':"'"})[e]);
-      const reps=[...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m=>{
-        const attr=k=>(new RegExp('\\b'+k+'="([^"]*)"').exec(m[1])||[])[1];
-        const base=(/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2])||[])[1];
-        const rate=/^(\d+)(?:\/(\d+))?$/.exec(attr('frameRate')||''),fps=rate?Number(rate[1])/Number(rate[2]||1):0;
-        return {mime:attr('mimeType'),height:Number(attr('height'))||0,bw:Number(attr('bandwidth'))||0,fps,
-          url:base?igAsset(decode(base.trim()),'video'):null};
-      }).filter(r=>r.url);
-      const best=(type,key)=>reps.filter(r=>r.mime===type).sort((a,b)=>key(b)-key(a))[0];
-      const video=best('video/mp4',r=>r.height*1e9+r.bw),audio=best('audio/mp4',r=>r.bw);
-      return video&&audio?{video:video.url,audio:audio.url,height:video.height,fps:video.fps,bandwidth:video.bw}:null;
-    }
+    function dashBest(manifest){return parseDashManifest(manifest);}
     function storyJSONRoots(doc){
       const roots=[];
       for(const el of doc.querySelectorAll('script[type="application/json"]')){
         const str=el.textContent||'';
-        if(str.length>4000000||!str.includes('image_versions2'))continue;
-        try{roots.push(JSON.parse(str));}catch(_){}
+        if(str.length>4000000||!str.includes('image_versions2')&&!str.includes('video_versions'))continue;
+        try{roots.push(parseStoryJSON(str));}catch(_){}
       }
       return roots;
     }
@@ -2569,21 +3072,31 @@
     function storyIsPhotoWithMusic(identity){
       if(!identity)return false;
       const now=Date.now();
-      if(stillProbe.key!==identity.key||!stillProbe.value&&now-stillProbe.at>3000)
-        stillProbe={key:identity.key,at:now,value:!!storyReelPick(storyJSONRoots(document),identity)?.photoWithMusic};
+      if(stillProbe.key!==identity.key||!stillProbe.value&&now-stillProbe.at>3000){
+        const hit=storyReelPick(storyJSONRoots(document),identity)||passiveCache.getStory(identity);
+        stillProbe={key:identity.key,at:now,value:!!hit?.photoWithMusic};
+      }
       return stillProbe.value;
+    }
+    async function retryStory(read,valid,wait){
+      const first=await read();
+      if(first?.files?.length||!valid())return first;
+      await wait();
+      return valid()?read():{files:[],missing:1};
     }
     async function resolveStory(scope,identity){
       if(identity.id){
         const p=igCollect(document,identity);
         if(p.files.length===1)return p;
+        const cached=passiveCache.getStory(identity);
+        if(cached?.files?.length===1)return cached;
       }
       // Desktop side previews of other stories are also large visible media,
       // so "exactly one section/file" failed even for photos. Use the same
       // centred target the toolbar is anchored to.
       const direct=storyTargetFile(storyTarget());
       if(direct?.files.length)return direct;
-      const reel=storyReelPick(storyJSONRoots(document),identity);
+      const reel=storyReelPick(storyJSONRoots(document),identity)||passiveCache.getStory(identity);
       if(reel)return reel;
       if(direct)return direct;
       // Highlight ID is not the current story ID; never guess from unrelated items.
@@ -2716,9 +3229,9 @@
           if(currentPath!==location.pathname||!group.isConnected||!validate())return;
           const files=data?.files||[];
           if(!files.length){
-            outcome='resolve-failed';message='無法辨識可下載的媒體';
+            outcome='resolve-failed';message=key.startsWith('story:')?'找不到這則限動的下載來源，請直接開啟該則網址並暫停後重試。':'無法辨識可下載的媒體';
             icon(button,'error');
-            button.title='安全模式：目前頁面未載入可辨識媒體，請手動開啟貼文或播放影片再試。';return;
+            button.title=key.startsWith('story:')?message:'安全模式：目前頁面未載入可辨識媒體，請手動開啟貼文或播放影片再試。';return;
           }
           const known=key.startsWith('post:')?key.slice(5):null;
           const code=known||data.code||null;
@@ -2948,6 +3461,20 @@
         video?node.videoHeight:node.naturalHeight,st.objectFit,st.objectPosition);
       return intersection(painted,clip);
     }
+    // Layout only. Never use player size to infer download identity.
+    let reelFocus=null;
+    function focusedPlayer(entries,height){
+      let best=null,area=0;
+      for(const {video,rect} of entries){
+        if(!rect||rect.top>height/2||rect.bottom<height/2)continue;
+        const size=rect.width*rect.height;
+        if(size>area){best=video;area=size;}
+      }
+      return best;
+    }
+    function reelView(){
+      return igIdentity(location.href)?.kind==='reel'||/^\/reels\/?$/.test(location.pathname);
+    }
     function positionMediaOverlay(entry){
       const {scope,host,group}=entry;
       if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
@@ -2959,7 +3486,7 @@
         selected=(host.matches('a[href]')?[...host.querySelectorAll('img,video')]:mediaNodes(host)).map(node=>({node,rect:clippedRect(node,host)}))
           .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
       }
-      if(!selected){group.hidden=true;return;}
+      if(!selected||(reelFocus&&selected.node!==reelFocus)){group.hidden=true;return;}
       const media=igPaintedBounds(selected.node,selected.node.getBoundingClientRect());
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
       const clip=intersection(intersection(media,selected.rect),viewport);
@@ -3025,8 +3552,6 @@
       const gy=Math.min(108,Math.max(12,Math.round(rect.height*.14)),rect.height-h);
       return {left:rect.right-w-gx,top:rect.top+gy};
     }
-    // Shared by toolbar placement and download (8.2.0): the story that gets
-    // downloaded is exactly the one the button is anchored to.
     function storyTarget(){
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
       const entries=[];
@@ -3046,19 +3571,50 @@
       }
       return chooseStoryLayout(entries,viewport);
     }
-    function positionStoryToolbar(group){
+    // Confirm changed geometry after the slide has settled. Never chase
+    // intermediate animation frames or accumulate small rounding errors.
+    const storyAnchors=new WeakMap();
+    function positionStoryToolbar(group,attempt=0){
       if(!group?.isConnected)return;
+      const prev=storyAnchors.get(group);
+      if(group.dataset.metaMediaKey!=='story:'+location.pathname){
+        if(prev?.timer)clearTimeout(prev.timer);
+        storyAnchors.delete(group);
+        group.hidden=true;return;
+      }
       const target=storyTarget();
-      if(!target){group.hidden=true;return;}
-      group.hidden=false;
-      const pos=storyInsetPosition(target.rect,group.offsetWidth||40,group.offsetHeight||36);
-      if(!pos){group.hidden=true;return;}
-      group.style.right='auto';
-      group.style.left=Math.round(pos.left)+'px';
-      group.style.top=Math.round(pos.top)+'px';
+      group.hidden=!target;
+      const pos=target&&storyInsetPosition(target.rect,group.offsetWidth||40,group.offsetHeight||36);
+      if(!pos){
+        if(prev?.timer)clearTimeout(prev.timer);
+        storyAnchors.delete(group);
+        group.hidden=true;return;
+      }
+      const left=Math.round(pos.left),top=Math.round(pos.top);
+      if(prev&&Math.abs(left-prev.left)<=2&&Math.abs(top-prev.top)<=2){
+        if(prev.timer){group.hidden=true;return;}
+        group.style.left=prev.left+'px';
+        group.style.top=prev.top+'px';
+        return;
+      }
+      group.hidden=true;
+      if(prev?.timer)clearTimeout(prev.timer);
+      if(attempt>=6){storyAnchors.delete(group);return;}
+      const next={left,top};
+      storyAnchors.set(group,next);
+      next.timer=setTimeout(()=>{
+        next.timer=null;
+        positionStoryToolbar(group,attempt+1);
+      },120);
     }
     function reconcileVideoFallbacks(){
       fallbackLayoutPending=false;
+      const players=settings.fullMedia&&!storyIdentity()?[...document.querySelectorAll('video')]:[];
+      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      reelFocus=reelView()?focusedPlayer(players.map(video=>{
+        const box=playableRect(video);
+        return {video,rect:box&&intersection(box,viewport)};
+      }),innerHeight):null;
       scheduleGridLayout();
       for(const entry of mediaToolbars.values()){
         if(!entry.group.isConnected||!entry.host.isConnected||!entry.scope.isConnected){
@@ -3081,9 +3637,12 @@
       }
       // Scan all actual video elements, including recommendations and dialogs
       // outside <main>. Never fetch anything simply to show a button.
-      for(const video of document.querySelectorAll('video')){
-        if(!playableRect(video))continue;
+      for(const video of players){
         let entry=videoFallbacks.get(video);
+        if((reelFocus&&video!==reelFocus)||!playableRect(video)){
+          if(entry)entry.group.hidden=true;
+          continue;
+        }
         if(!entry&&normalVideoToolbar(video))continue;
         if(!entry){
           const group=controls(video,'video-fallback',()=>resolveVideoElement(video),null,{
@@ -3095,8 +3654,6 @@
         }
         positionVideoFallback(video,entry);
       }
-      // Previously visible players can leave the viewport without a DOM change.
-      for(const [video,entry] of videoFallbacks)if(!playableRect(video))entry.group.hidden=true;
     }
     function scheduleVideoFallbacks(){
       if(fallbackLayoutPending)return;
@@ -3171,7 +3728,8 @@
     }
     function layoutGrid(){
       gridFrame=null;
-      const plans=[...gridEntries.values()].map(entry=>({entry,pos:gridGeometry(entry)}));
+      const blocked=reelView()||storyIdentity();
+      const plans=[...gridEntries.values()].map(entry=>({entry,pos:blocked?null:gridGeometry(entry)}));
       for(const {entry,pos} of plans){
         if(pos?.remove){removeGridEntry(entry);continue;}
         const group=entry.group;
@@ -3237,11 +3795,14 @@
         const key='story:'+story.key;
         let group=document.querySelector('.'+CLASS+'[data-meta-media-key="'+CSS.escape(key)+'"]');
         const stillResolver=storyIsPhotoWithMusic(story)?async()=>{
-          const data=storyReelPick(storyJSONRoots(document),story);
+          const data=storyReelPick(storyJSONRoots(document),story)||passiveCache.getStory(story);
           return data?.photoWithMusic?data:{files:[],missing:1};
         }:null;
         if(group&&!!group.querySelector('[data-action="still"]')!==!!stillResolver){group.remove();group=null;}
-        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key,stillResolver});
+        if(!group)group=controls(s||document.body,key,()=>retryStory(
+          ()=>resolveStory(storyScope(),story),
+          ()=>!!story.id&&group?.isConnected&&location.pathname===story.key,
+          ()=>new Promise(done=>setTimeout(done,650))),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key,stillResolver});
         if(group){
           group.classList.add(CLASS+'-story-inset');
           positionStoryToolbar(group);
@@ -3346,6 +3907,7 @@
       if(records.some(r=>!ownIG(r.target)&&[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!ownIG(n))))scheduleIG();
     }).observe(document.body,{childList:true,subtree:true});
     window.addEventListener('popstate',scheduleIG);
+    window.navigation?.addEventListener('currententrychange',scheduleIG);
     window.addEventListener('resize',scheduleIG,{passive:true});
     window.addEventListener('scroll',()=>{
       if(gridEntries.size&&!gridScrolling){gridScrolling=true;gridLayer?.classList.add('mmd-ig-scrolling');}
@@ -3361,10 +3923,16 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.5.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.6.1 Instagram loaded');
   }
 
-  registerSettings();applyMediaPreferences();
-  if (/^(?:www\.)?instagram\.com$/i.test(location.hostname)) initInstagram();
-  else initThreads();
+  const isInstagramHost=/^(?:www\.)?instagram\.com$/i.test(location.hostname);
+  try{igEarlyCapture.install(typeof unsafeWindow!=='undefined'?unsafeWindow:window);}catch(_){}
+  function bootMetaMedia(){
+    registerSettings();applyMediaPreferences();
+    if(isInstagramHost)initInstagram();
+    else initThreads();
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bootMetaMedia,{once:true});
+  else bootMetaMedia();
 })();

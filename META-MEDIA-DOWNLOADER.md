@@ -1,9 +1,38 @@
-# Meta Media Downloader 8.5.0
+# Meta Media Downloader 8.6.1
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.6.1: Threads `/media` viewer & video thumbnail resolution
+- Match Threads SSR `<script>` and passively captured Relay/GraphQL payloads by exact 19-digit numeric `pk`/`id` decoded from the post shortcode (via `metaMediaIdFromCode` + `parseMetaJSON`), fixing `/post/<code>/media` and feed fragments that omit `code` on the inner media node. Raise post-matched `<script>` scan bounds to 20 MB / depth 80 / 250k nodes so large Comet `ScheduledServerJS` bundles do not truncate early.
+- Support DASH-only (`video_dash_manifest` / `dash_manifest`), Comet `progressive_urls` / `playable_url*`, `edge_sidecar_to_children`, and `image_versions2.additional_candidates` (`first_frame`) posters on Threads.
+- Inherit `<video>` poster paths from sibling/overlapping cover `<img>` nodes inside the same single-slide wrapper (`inferThreadVideoPoster` & `chooseThreadMedia`), match poster filenames across CDN size directories, select the sole video unambiguously in complete multi-item carousels (1 video + N photos), and use exact mounted slide ordinals only when all `total` slides are mounted.
+- Broaden passive same-origin `/api/`, `/graphql`, `/ajax/` response inspection to non-binary Comet streaming responses regardless of `text/html` / `text/javascript` `Content-Type`, and record non-sensitive `threads-resolve` stage counts in local diagnostics on resolution failure.
+- Regression checks: 187 passing.
+
+## 8.6.0: passive response capture, Threads viewer & thumbnail video fix
+- Run at `document-start` with `unsafeWindow` to passively observe same-origin JSON responses already loaded by Instagram and Threads (`fetch` via `response.clone()`, and `XMLHttpRequest` via passive `load` listeners). Zero extra requests, no new `@connect` hosts, no cookies/headers/bodies read or modified. UI bootstrap still waits for `DOMContentLoaded`.
+- Instagram carousel "download all" prefers complete passively captured records (`carousel_media` / `edge_sidecar_to_children`) before falling back to carousel auto-advance, avoiding unnecessary slide jumping.
+- Instagram Stories consult the passive story cache (keyed by exact numeric ID, plus single-item owner reel fallback) and add a fallback regex in `parseStoryJSON` for engines without `JSON.parse` `ctx.source`, fixing SPA-navigated stories (including 19-digit IDs and photo-with-music stories).
+- Threads connects to the same passive response capture (`video_versions`, `carousel_media`, `image_versions2`, `linked_inline_media`) so SPA-loaded feed video thumbnails resolve without relying solely on SSR `<script>` tags.
+- Threads split-panel media viewer now allows the inline Reply editor on `/media` routes or when the media itself dominates the viewport (height >= 45% of viewport and width >= 200 px), while continuing to reject compose dialogs with small attachment previews.
+- Regression checks: 179 passing. Live browser verification pending on Instagram carousel download-all, SPA story download, Threads split-panel viewer controls, and Threads thumbnail video downloads.
+
+## 8.5.3: Instagram Stories
+- Restore the active media's upper-right inset with room for native controls. Retain exact ID parsing and retry behavior from 8.5.2.
+- Confirm changed positions after 120 ms before showing controls. Ignore up to 2 CSS pixels of jitter, with at most six timed retries per layout event.
+- Pending live checks: resize, advance, pause and switch between photo and video Stories. Confirm alignment with the media, away from the window Close button.
+
+## 8.5.2: Instagram Stories
+- Pin controls to the viewport below Close. Media geometry only determines visibility.
+- Preserve exact numeric story IDs where JSON source is available. Retry unresolved ID-based stories once after 650 ms on the same route. No API requests. If still unavailable, open the exact story URL directly and pause it.
+- Live verification of this build pending.
+
+## 8.5.1: isolate the Instagram Reel toolbar
+- On Reel routes, select the largest visible player crossing the viewport midpoint, including paused video. Suppress background grid, media and fallback controls. Recompute on layout and navigation. No new requests or grants.
+- Manual checks pending: open from a populated grid, pause, advance, go back and verify grid controls return.
 
 ## 8.5.0: save a photo-with-music story as an image
 - Instagram stores a photo story with music as a video (`media_type: 2`) and has no field marking it as a photo. Its image version is at most 640×1136.
