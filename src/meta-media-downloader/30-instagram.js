@@ -7,8 +7,10 @@
   // fixing SPA-navigated Stories that are not embedded in <script> tags.
   const igEarlyCapture=(()=>{
     const installedWindows=new WeakSet();
-    const MAX_LEN=4000000,MAX_PENDING=16,MAX_PENDING_CHARS=8000000;
-    let pending=[],pendingChars=0,sink=null;
+    const MAX_LEN=12000000,MAX_PENDING=16,MAX_PENDING_CHARS=12000000;
+    const EARLY_MEDIA_RE=/carousel_media|edge_sidecar_to_children|image_versions2|video_versions|linked_inline_media|video_dash_manifest|dash_manifest|progressive_urls|playable_url|browser_native_hd_url/;
+    let pending=[],pendingChars=0;
+    const sinks=[];
     function sameOrigin(raw,baseOrigin){
       if(!raw)return true;
       try{return new URL(raw,location.href).origin===baseOrigin;}catch(_){return false;}
@@ -16,17 +18,19 @@
     function shouldInspect(rawUrl,contentType,baseOrigin){
       if(!sameOrigin(rawUrl,baseOrigin))return false;
       const ct=String(contentType||'').toLowerCase();
-      if(ct.includes('json'))return true;
-      if(!ct||ct.includes('text/plain')||ct.includes('javascript')){
-        try{return /^\/(?:api|graphql|ajax)\b/i.test(new URL(rawUrl,location.href).pathname);}catch(_){return false;}
-      }
+      if(/^(?:image|video|audio|font|application\/octet-stream)\b/.test(ct))return false;
+      if(ct.includes('json')||ct.includes('javascript'))return true;
+      try{
+        const p=new URL(rawUrl,location.href).pathname;
+        if(/^\/(?:api|graphql|ajax|__ajax__)\b/i.test(p))return true;
+      }catch(_){}
       return false;
     }
     function push(text,url){
       if(typeof text!=='string'||!text||text.length>MAX_LEN)return;
-      if(sink){try{sink(text,url);}catch(_){}return;}
+      if(sinks.length){for(const fn of sinks){try{fn(text,url);}catch(_){}}return;}
       // Only queue likely media payloads before DOMContentLoaded.
-      if(!/carousel_media|edge_sidecar_to_children|image_versions2|video_versions/.test(text))return;
+      if(!EARLY_MEDIA_RE.test(text))return;
       if(pending.length>=MAX_PENDING||pendingChars+text.length>MAX_PENDING_CHARS){
         while(pending.length&&(pending.length>=MAX_PENDING||pendingChars+text.length>MAX_PENDING_CHARS)){
           pendingChars-=pending.shift().text.length;
@@ -95,9 +99,10 @@
       return true;
     }
     function connect(fn){
-      sink=fn;
+      if(typeof fn!=='function')return;
+      if(!sinks.includes(fn))sinks.push(fn);
       const queued=pending;pending=[];pendingChars=0;
-      for(const item of queued){try{fn(item.text,item.url);}catch(_){}}
+      for(const item of queued){for(const s of sinks){try{s(item.text,item.url);}catch(_){}}}
     }
     return {install,connect,push};
   })();
@@ -164,13 +169,7 @@
       }catch(_){return null;}
     }
 
-    function igMediaId(code) {
-      if(!/^[A-Za-z0-9_-]{3,24}$/.test(code))return null;
-      let result=0n;
-      const symbols='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-      for(const c of code)result=result*64n+BigInt(symbols.indexOf(c));
-      return result.toString();
-    }
+    function igMediaId(code){return metaMediaIdFromCode(code);}
 
     function igURLs(root) {
       return new Set([...root.querySelectorAll('a[href]')].map(a=>igIdentity(a.href)?.code).filter(Boolean));
@@ -257,22 +256,10 @@
       }
       return better(current,candidate);
     }
-    const igJsonSourceSupported=(()=>{
-      let ok=false;
-      try{JSON.parse('{"pk":1234567890123456789}',(k,v,ctx)=>{if(k==='pk'&&ctx?.source==='1234567890123456789')ok=true;return v;});}catch(_){}
-      return ok;
-    })();
-    function parseStoryJSON(str){
-      // A numeric Instagram ID can exceed Number.MAX_SAFE_INTEGER.
-      if(!/"(?:pk|id)"\s*:\s*\d{16,}/.test(str))return JSON.parse(str);
-      if(igJsonSourceSupported)return JSON.parse(str,(key,value,ctx)=>
-        (key==='pk'||key==='id')&&typeof value==='number'&&/^\d{16,}$/.test(ctx?.source||'')?ctx.source:value);
-      // Fallback for engines without JSON.parse source access (e.g. older Safari).
-      return JSON.parse(str.replace(/([{,]\s*"(?:pk|id)"\s*:\s*)(\d{16,})(?=[,\s}\]])/g,'$1"$2"'));
-    }
+    function parseStoryJSON(str){return parseMetaJSON(str);}
     function createIGPassiveCache(){
-      const posts=new Map(),stories=new Map(),storyReels=new Map();
-      const MAX_POSTS=64,MAX_STORIES=128,MAX_REELS=32,MAX_LEN=4000000;
+      const posts=new Map(),postsById=new Map(),stories=new Map(),storyReels=new Map();
+      const MAX_POSTS=64,MAX_STORIES=128,MAX_REELS=32,MAX_LEN=12000000;
       function lruSet(map,key,value,max){
         if(map.has(key))map.delete(key);
         map.set(key,value);
@@ -280,13 +267,22 @@
       }
       function cachePost(raw){
         const code=raw.code||raw.shortcode;
-        if(typeof code!=='string'||!/^[A-Za-z0-9_-]{3,24}$/.test(code))return;
+        const validCode=typeof code==='string'&&/^[A-Za-z0-9_-]{3,24}$/.test(code)?code:null;
+        const rawPk=raw.pk||raw.id;
+        const pk=typeof rawPk!=='number'?String(rawPk||'').split('_')[0]:'';
+        const validId=/^\d{15,}$/.test(pk)?pk:(validCode?igMediaId(validCode):null);
+        if(!validCode&&!validId)return;
         const parsed=igParse(raw);
         if(!parsed.files.length)return;
-        const prev=posts.get(code);
-        const identity={code,kind:parsed.postKind==='reel'?'reel':'p'};
-        const next=prev?preferIGRecord(prev,parsed,identity):parsed;
-        lruSet(posts,code,next,MAX_POSTS);
+        const identity={code:validCode,kind:parsed.postKind==='reel'?'reel':'p'};
+        if(validCode){
+          const prev=posts.get(validCode);
+          lruSet(posts,validCode,prev?preferIGRecord(prev,parsed,identity):parsed,MAX_POSTS);
+        }
+        if(validId){
+          const prev=postsById.get(validId);
+          lruSet(postsById,validId,prev?preferIGRecord(prev,parsed,identity):parsed,MAX_POSTS);
+        }
       }
       function cacheStoryItem(item,ownerHint){
         if(!item||typeof item!=='object')return;
@@ -318,7 +314,7 @@
           }
           if((x.product_type==='story'||x.expiring_at)&&(x.pk||x.id)&&(x.image_versions2||x.video_versions)){
             cacheStoryItem(x,x.user?.username||x.owner?.username||null);
-          }else if((x.code||x.shortcode)&&(Array.isArray(x.carousel_media)||Array.isArray(x.edge_sidecar_to_children?.edges)||
+          }else if((x.code||x.shortcode||x.pk||x.id)&&(Array.isArray(x.carousel_media)||Array.isArray(x.edge_sidecar_to_children?.edges)||
             x.video_versions?.length||x.video_url||x.image_versions2?.candidates?.length||x.display_url)){
             cachePost(x);
           }
@@ -348,7 +344,10 @@
         }
         return false;
       }
-      function getPost(code){return code&&posts.get(code)||null;}
+      function getPost(code){
+        if(!code)return null;
+        return posts.get(code)||postsById.get(igMediaId(code))||null;
+      }
       function getStory(identity){
         if(!identity||identity.highlight)return null;
         if(identity.id)return stories.get(identity.id)||null;
@@ -367,11 +366,11 @@
       const id=identity.id||igMediaId(identity.code||'');
       for(const el of doc.querySelectorAll('script[type="application/json"],script[type="application/ld+json"]')){
         const str=el.textContent||'';
-        if(str.length>4000000||!(identity.code&&str.includes(identity.code)||id&&str.includes(id)))continue;
-        let obj;try{obj=identity.owner?parseStoryJSON(str):JSON.parse(str)}catch(_){continue;}
+        if(str.length>20000000||!(identity.code&&str.includes(identity.code)||id&&str.includes(id)))continue;
+        let obj;try{obj=parseStoryJSON(str)}catch(_){continue;}
         let count=0;
         function visit(x,depth){
-          if(!x||typeof x!=='object'||depth>32||++count>25000)return;
+          if(!x||typeof x!=='object'||depth>80||++count>250000)return;
           if(Array.isArray(x)){for(const y of x)visit(y,depth+1);return;}
           if(igRecordMatches(x,identity.code,id)){
             const p=igParse(x);
@@ -885,20 +884,7 @@
     }
     // Highest DASH video (by height, then bandwidth) plus the best audio of
     // an on-demand manifest; both must be direct CDN MP4 files.
-    function dashBest(manifest){
-      if(typeof manifest!=='string'||manifest.length>200000)return null;
-      const decode=s=>s.replace(/&(amp|lt|gt|quot|apos|#39);/g,(_,e)=>({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",'#39':"'"})[e]);
-      const reps=[...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m=>{
-        const attr=k=>(new RegExp('\\b'+k+'="([^"]*)"').exec(m[1])||[])[1];
-        const base=(/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2])||[])[1];
-        const rate=/^(\d+)(?:\/(\d+))?$/.exec(attr('frameRate')||''),fps=rate?Number(rate[1])/Number(rate[2]||1):0;
-        return {mime:attr('mimeType'),height:Number(attr('height'))||0,bw:Number(attr('bandwidth'))||0,fps,
-          url:base?igAsset(decode(base.trim()),'video'):null};
-      }).filter(r=>r.url);
-      const best=(type,key)=>reps.filter(r=>r.mime===type).sort((a,b)=>key(b)-key(a))[0];
-      const video=best('video/mp4',r=>r.height*1e9+r.bw),audio=best('audio/mp4',r=>r.bw);
-      return video&&audio?{video:video.url,audio:audio.url,height:video.height,fps:video.fps,bandwidth:video.bw}:null;
-    }
+    function dashBest(manifest){return parseDashManifest(manifest);}
     function storyJSONRoots(doc){
       const roots=[];
       for(const el of doc.querySelectorAll('script[type="application/json"]')){
@@ -1765,6 +1751,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.6.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.6.1 Instagram loaded');
   }
 

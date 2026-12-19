@@ -14,13 +14,13 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {get threadPassiveCache(){return threadPassiveCache;},collectStructuredPost,allowViewerEditor,selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
+  const instrumented=source.replace('  const threadPassiveCache = createThreadPassiveCache();','  const threadPassiveCache = createThreadPassiveCache(); return {threadPassiveCache,parsePostRecord,collectStructuredPost,chooseThreadMedia,allowViewerEditor,selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
     .replace('    igEarlyCapture.connect(passiveCache.ingestText);','    igEarlyCapture.connect(passiveCache.ingestText); return {passiveCache,resolvePost,resolveStory,storyInsetPosition,parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
-    .replace('    registerSettings();applyMediaPreferences();','    return {igEarlyCapture,mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};')
+    .replace('    registerSettings();applyMediaPreferences();','    return {metaMediaIdFromCode,mediaFileStem,parseDashManifest,igEarlyCapture,mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};')
     .replace('  else bootMetaMedia();','  else return bootMetaMedia();');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
-  const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null,head:{append(){}},documentElement:{append(){}},createElement:()=>({textContent:''})},loc,U,Enc);
+  const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null,head:{append(){},appendChild(){}},documentElement:{append(){},appendChild(){}},createElement:()=>({textContent:''})},loc,U,Enc);
   const th=api.initThreads(),ig=api.initInstagram();
   check(api.settings.metadata===false&&api.settings.debug&&!('extra' in api.settings),'settings validation');
   check(api.normalizeSettings({metadata:'false'}).metadata===false,'settings defaults');
@@ -48,10 +48,29 @@ async function runSuite(source) {
   check(th.allowViewerEditor(editorDialog,{code:'ABC'},null,900)===true,'/media route allows inline reply input');
   check(th.allowViewerEditor(editorDialog,null,{rect:{width:500,height:720}},900)===true,'split-panel viewer with dominant media allows inline reply input');
   check(th.allowViewerEditor(editorDialog,null,{rect:{width:220,height:180}},900)===false,'compose dialog with small attachment preview stays rejected');
-  // 8.6.0: Threads passive cache resolves SPA-loaded video posts for thumbnail downloads.
-  // Use a separate Threads init call after module init (return at top of initThreads skips const).
-  check(source.includes('const threadPassiveCache = createThreadPassiveCache();'),'Threads passive cache initialized');
-  check(source.includes('igEarlyCapture.connect(threadPassiveCache.ingestText)'),'Threads connects to shared early passive capture');
+  // 8.6.0 & 8.6.1: Threads passive cache, pk-only Relay records, DASH-only videos, and carousel blob video matching.
+  check(api.metaMediaIdFromCode('DhIFsu-GJxL')==='4055516528770587723','Threads shortcode decodes to exact 19-digit numeric pk');
+  const pkOnlyJson='{"__bbox":{"result":{"data":{"media":{"pk":4055516528770587723,"carousel_media":[{"media_type":2,"image_versions2":{"additional_candidates":{"first_frame":{"url":"https://s.fbcdn.net/v/t51.71878-15/s640x640/cover_dan.jpg"}}},"video_versions":[{"url":"https://s.fbcdn.net/v/dan1.mp4","width":1080,"height":1920}]},{"media_type":1,"image_versions2":{"candidates":[{"url":"https://s.fbcdn.net/v/dan2.jpg","width":1080,"height":1920}]}}]}}}}}';
+  const pkFromDoc=th.collectStructuredPost({querySelectorAll:()=>[{textContent:pkOnlyJson}],querySelector:()=>null},'DhIFsu-GJxL');
+  check(pkFromDoc.files.length===2&&pkFromDoc.total===2&&pkFromDoc.files[0].type==='video','collectStructuredPost resolves pk-only 19-digit Threads carousel record');
+  check(pkFromDoc.files[0].posters.some(p=>p.endsWith('/cover_dan.jpg')),'parseNativeMedia collects additional_candidates.first_frame poster');
+  check(th.selectThreadCurrent(snap,pkFromDoc.files,{total:2})?.url.endsWith('/dan1.mp4'),'complete 1-video + 1-photo carousel selects unambiguous blob video without poster');
+  const twoVideos=[
+    {type:'video',url:'https://s.fbcdn.net/v/v1.mp4',posters:['/v/t51.71878-15/s640x640/frame_one.jpg'],position:1},
+    {type:'video',url:'https://s.fbcdn.net/v/v2.mp4',posters:['/v/t51.71878-15/s640x640/frame_two.jpg'],position:2}
+  ];
+  check(th.selectThreadCurrent({...snap,poster:'/v/t51.2885-15/frame_two.jpg'},twoVideos,{total:2})?.url.endsWith('/v2.mp4'),'2-video carousel matches sibling poster across CDN size directories by filename stem');
+  check(th.selectThreadCurrent({...snap,slideIndex:1,mountedCount:2},twoVideos,{total:2})?.url.endsWith('/v2.mp4'),'2-video carousel matches exact mounted slide ordinal when all slides mounted');
+  check(th.selectThreadCurrent({...snap,slideIndex:1,mountedCount:2},[...twoVideos,{type:'video',url:'https://s.fbcdn.net/v/v3.mp4',posters:[],position:3}],{total:3})===null,'never guess slide ordinal when mounted slide count is partial');
+  const chosen=th.chooseThreadMedia([
+    {type:'video',url:null,path:null,poster:null,rect:{left:0,top:0,right:300,bottom:500},area:150000,ratio:1},
+    {type:'image',url:'https://s.fbcdn.net/v/sibling_cover.jpg',path:'/v/sibling_cover.jpg',poster:null,rect:{left:0,top:0,right:300,bottom:500},area:150000,ratio:1}
+  ]);
+  check(chosen?.type==='video'&&chosen.poster==='/v/sibling_cover.jpg','chooseThreadMedia inherits poster from overlapping cover img');
+  const dashOnlyThreads=th.parsePostRecord({code:'DASHONLY',media_type:2,video_dash_manifest:'<MPD><Period><AdaptationSet><Representation mimeType="video/mp4" height="1920" bandwidth="4000000"><BaseURL>https://s.fbcdn.net/dash_v.mp4</BaseURL></Representation><Representation mimeType="audio/mp4" bandwidth="128000"><BaseURL>https://s.fbcdn.net/dash_a.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>'});
+  check(dashOnlyThreads.files.length===1&&dashOnlyThreads.files[0].dash?.audio.endsWith('/dash_a.mp4')&&dashOnlyThreads.unavailableVideos===0,'Threads DASH-only video resolves with video+audio tracks');
+  check(th.threadPassiveCache.ingestText('{"data":{"media":{"pk":4055516528770587723,"progressive_urls":[{"progressive_url":"https://s.fbcdn.net/prog_hd.mp4","metadata":{"quality":"HD"}}]}}}')===true,'threadPassiveCache ingests pk-only Comet progressive_urls payload');
+  check(th.threadPassiveCache.get('DhIFsu-GJxL')?.files[0]?.url.endsWith('/prog_hd.mp4'),'threadPassiveCache looks up pk-only record by shortcode');
   check(th.preferViewerRecord({files:[file],total:1},{files:[still],total:1}).files[0]===file,'keep video record');
   const meta={published:'2026-11-23T18:00:00Z',platform:'Threads',account:'user',code:'ABC123',ordinal:2};
   check(api.mediaName(file,meta,'.mp4')==='20261124_Threads_user_ABC123_02.mp4','Taiwan date and filename');
@@ -410,7 +429,7 @@ async function runSuite(source) {
       doc,{hostname:'www.instagram.com',origin:'https://www.instagram.com',href:'https://www.instagram.com/',pathname:'/'},win,M,win.setTimeout,()=>{},win.setTimeout,{info:x=>logs.push(x)},U,Enc,win);
     check(typeof onReady==='function'&&logs.length===0&&typeof win.fetch==='undefined','defers UI boot until DOMContentLoaded without inventing fetch');
     onReady();
-    check(logs.some(x=>x.includes('8.6.0 Instagram loaded')),'boots Instagram 8.6.0 on DOMContentLoaded');
+    check(logs.some(x=>x.includes('8.6.1 Instagram loaded')),'boots Instagram 8.6.1 on DOMContentLoaded');
   }
   return n;
 }
