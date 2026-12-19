@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
     .replace('  registerSettings();applyMediaPreferences();','  return {mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -107,6 +107,11 @@ async function runSuite(source) {
   check(source.includes('if(!readyGridNode')||source.includes('.filter(readyGridNode)'),'wait for loaded thumbnail');
   check(!source.includes('tm-threads-thumbnail-anchor'),'no native thumbnail positioning class');
   const loaded={isConnected:true,tagName:'IMG',complete:true,naturalWidth:200,naturalHeight:300};
+  const tiles=Array.from({length:15},(_,j)=>({video:j+1,rect:rect(j%5*260,Math.floor(j/5)*370,250,350)}));
+  const paused={video:'paused',rect:rect(340,4,560,1000)};
+  check(ig.focusedPlayer([...tiles,paused],1020)==='paused','paused reel wins over 15 tiles');
+  check(ig.focusedPlayer([{...paused,rect:rect(340,-800,560,1000)},{...paused,video:'next'}],1020)==='next','advance reel');
+  check(ig.focusedPlayer([{video:'hidden',rect:null}],1020)===null,'no stale focus');
   check(ig.readyGridNode(loaded),'loaded grid image');
   check(!ig.readyGridNode({...loaded,complete:false}),'unloaded grid image rejected');
   check(!ig.readyGridNode({...loaded,naturalWidth:0}),'broken grid image rejected');

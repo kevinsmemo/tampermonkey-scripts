@@ -1081,6 +1081,20 @@
         video?node.videoHeight:node.naturalHeight,st.objectFit,st.objectPosition);
       return intersection(painted,clip);
     }
+    // Layout only. Never use player size to infer download identity.
+    let reelFocus=null;
+    function focusedPlayer(entries,height){
+      let best=null,area=0;
+      for(const {video,rect} of entries){
+        if(!rect||rect.top>height/2||rect.bottom<height/2)continue;
+        const size=rect.width*rect.height;
+        if(size>area){best=video;area=size;}
+      }
+      return best;
+    }
+    function reelView(){
+      return igIdentity(location.href)?.kind==='reel'||/^\/reels\/?$/.test(location.pathname);
+    }
     function positionMediaOverlay(entry){
       const {scope,host,group}=entry;
       if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
@@ -1092,7 +1106,7 @@
         selected=(host.matches('a[href]')?[...host.querySelectorAll('img,video')]:mediaNodes(host)).map(node=>({node,rect:clippedRect(node,host)}))
           .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
       }
-      if(!selected){group.hidden=true;return;}
+      if(!selected||(reelFocus&&selected.node!==reelFocus)){group.hidden=true;return;}
       const media=igPaintedBounds(selected.node,selected.node.getBoundingClientRect());
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
       const clip=intersection(intersection(media,selected.rect),viewport);
@@ -1192,6 +1206,12 @@
     }
     function reconcileVideoFallbacks(){
       fallbackLayoutPending=false;
+      const players=settings.fullMedia&&!storyIdentity()?[...document.querySelectorAll('video')]:[];
+      const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      reelFocus=reelView()?focusedPlayer(players.map(video=>{
+        const box=playableRect(video);
+        return {video,rect:box&&intersection(box,viewport)};
+      }),innerHeight):null;
       scheduleGridLayout();
       for(const entry of mediaToolbars.values()){
         if(!entry.group.isConnected||!entry.host.isConnected||!entry.scope.isConnected){
@@ -1214,9 +1234,12 @@
       }
       // Scan all actual video elements, including recommendations and dialogs
       // outside <main>. Never fetch anything simply to show a button.
-      for(const video of document.querySelectorAll('video')){
-        if(!playableRect(video))continue;
+      for(const video of players){
         let entry=videoFallbacks.get(video);
+        if((reelFocus&&video!==reelFocus)||!playableRect(video)){
+          if(entry)entry.group.hidden=true;
+          continue;
+        }
         if(!entry&&normalVideoToolbar(video))continue;
         if(!entry){
           const group=controls(video,'video-fallback',()=>resolveVideoElement(video),null,{
@@ -1228,8 +1251,6 @@
         }
         positionVideoFallback(video,entry);
       }
-      // Previously visible players can leave the viewport without a DOM change.
-      for(const [video,entry] of videoFallbacks)if(!playableRect(video))entry.group.hidden=true;
     }
     function scheduleVideoFallbacks(){
       if(fallbackLayoutPending)return;
@@ -1304,7 +1325,8 @@
     }
     function layoutGrid(){
       gridFrame=null;
-      const plans=[...gridEntries.values()].map(entry=>({entry,pos:gridGeometry(entry)}));
+      const blocked=reelView()||storyIdentity();
+      const plans=[...gridEntries.values()].map(entry=>({entry,pos:blocked?null:gridGeometry(entry)}));
       for(const {entry,pos} of plans){
         if(pos?.remove){removeGridEntry(entry);continue;}
         const group=entry.group;
@@ -1479,6 +1501,7 @@
       if(records.some(r=>!ownIG(r.target)&&[...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!ownIG(n))))scheduleIG();
     }).observe(document.body,{childList:true,subtree:true});
     window.addEventListener('popstate',scheduleIG);
+    window.navigation?.addEventListener('currententrychange',scheduleIG);
     window.addEventListener('resize',scheduleIG,{passive:true});
     window.addEventListener('scroll',()=>{
       if(gridEntries.size&&!gridScrolling){gridScrolling=true;gridLayer?.classList.add('mmd-ig-scrolling');}
@@ -1494,6 +1517,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.5.0 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.5.1 Instagram loaded');
   }
 
