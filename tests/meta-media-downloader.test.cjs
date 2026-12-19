@@ -14,12 +14,13 @@ async function runSuite(source) {
     }
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
-  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {storyInsetPosition,parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
-    .replace('  registerSettings();applyMediaPreferences();','  return {mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
+  const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {get threadPassiveCache(){return threadPassiveCache;},collectStructuredPost,allowViewerEditor,selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
+    .replace('    igEarlyCapture.connect(passiveCache.ingestText);','    igEarlyCapture.connect(passiveCache.ingestText); return {passiveCache,resolvePost,resolveStory,storyInsetPosition,parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
+    .replace('    registerSettings();applyMediaPreferences();','    return {igEarlyCapture,mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};')
+    .replace('  else bootMetaMedia();','  else return bootMetaMedia();');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
-  const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null},loc,U,Enc);
+  const api=new Function('GM_getValue','document','location','URL','TextEncoder',code)(()=>({metadata:false,debug:true,extra:'ignored'}),{body:null,head:{append(){}},documentElement:{append(){}},createElement:()=>({textContent:''})},loc,U,Enc);
   const th=api.initThreads(),ig=api.initInstagram();
   check(api.settings.metadata===false&&api.settings.debug&&!('extra' in api.settings),'settings validation');
   check(api.normalizeSettings({metadata:'false'}).metadata===false,'settings defaults');
@@ -40,6 +41,17 @@ async function runSuite(source) {
   check(th.selectThreadCurrent(snap,[file],{total:1})?.url===file.url,'single blob video');
   check(th.selectThreadCurrent(snap,[file],{total:2})===null,'no ambiguous carousel guess');
   check(th.selectThreadCurrent(snap,[still],{total:1})===null,'no poster substitution');
+  // 8.6.0: Threads split-panel media viewer with inline Reply input.
+  const editorDialog={querySelector:s=>/contenteditable|textarea|input/.test(s)?{}:null};
+  const plainDialog={querySelector:()=>null};
+  check(th.allowViewerEditor(plainDialog,null,null,900)===true,'dialog without editor allowed');
+  check(th.allowViewerEditor(editorDialog,{code:'ABC'},null,900)===true,'/media route allows inline reply input');
+  check(th.allowViewerEditor(editorDialog,null,{rect:{width:500,height:720}},900)===true,'split-panel viewer with dominant media allows inline reply input');
+  check(th.allowViewerEditor(editorDialog,null,{rect:{width:220,height:180}},900)===false,'compose dialog with small attachment preview stays rejected');
+  // 8.6.0: Threads passive cache resolves SPA-loaded video posts for thumbnail downloads.
+  // Use a separate Threads init call after module init (return at top of initThreads skips const).
+  check(source.includes('const threadPassiveCache = createThreadPassiveCache();'),'Threads passive cache initialized');
+  check(source.includes('igEarlyCapture.connect(threadPassiveCache.ingestText)'),'Threads connects to shared early passive capture');
   check(th.preferViewerRecord({files:[file],total:1},{files:[still],total:1}).files[0]===file,'keep video record');
   const meta={published:'2026-11-23T18:00:00Z',platform:'Threads',account:'user',code:'ABC123',ordinal:2};
   check(api.mediaName(file,meta,'.mp4')==='20261124_Threads_user_ABC123_02.mp4','Taiwan date and filename');
@@ -176,7 +188,7 @@ async function runSuite(source) {
   await api.runtime.resolve('partial',partial,api.completeMediaRecord);
   check(misses===2,'partial not cached');
   // Verify the actual CDN metadata denial path with mocked transport, no network.
-  const restrictedCode=source.replace('  registerSettings();applyMediaPreferences();','  return {saveMedia};').replace('(() => {','return (() => {');
+  const restrictedCode=source.replace('    registerSettings();applyMediaPreferences();','    return {saveMedia};').replace('  else bootMetaMedia();','  else return bootMetaMedia();').replace('(() => {','return (() => {');
   for(const status of [401,403,429]){
     let reads=0,saves=0,denied=false;
     const safeApi=new Function('GM_xmlhttpRequest','GM_download','GM_getValue','document','location','URL','TextEncoder',restrictedCode)(
@@ -329,6 +341,50 @@ async function runSuite(source) {
     const mpd1=mpd.replace('height="1920"','height="1920" frameRate="16384/16384"');
     const photo=ig.storyReelPick([{user:{username:'ocean'},items:[{...it,video_dash_manifest:mpd1,story_music_stickers:[{id:'1'}]}]}],{owner:'ocean',id:null,highlight:false});
     check(photo?.photoWithMusic===true&&photo.files[0].dash.fps===1&&picked.photoWithMusic===false,'story reel reports photo with music from manifest');
+    // 8.6.0: passive capture caches carousels and SPA stories with zero extra requests.
+    const longId='4055582510594747266';
+    const parsedLong=ig.parseStoryJSON('{"pk":'+longId+',"id":"'+longId+'_99"}');
+    check(String(parsedLong.pk)===longId,'parseStoryJSON preserves 19-digit numeric pk');
+    const carouselJSON=JSON.stringify({data:{xdt_api__v1__media__shortcode__web_info:{items:[{
+      code:'CAR860',taken_at:1700000000,user:{username:'creator'},
+      carousel_media:[
+        {media_type:1,image_versions2:{candidates:[{url:'https://s.cdninstagram.com/c1.jpg',width:1080,height:1350}]}},
+        {media_type:1,image_versions2:{candidates:[{url:'https://s.cdninstagram.com/c2.jpg',width:1080,height:1350}]}},
+        {media_type:2,video_versions:[{url:'https://s.cdninstagram.com/c3.mp4',width:1080,height:1350}]}
+      ]
+    }]}}});
+    check(ig.passiveCache.ingestText('for (;;);'+carouselJSON)===true,'passive cache parses for(;;); JSON prefix');
+    const cachedCarousel=ig.passiveCache.getPost('CAR860');
+    check(cachedCarousel?.files?.length===3&&cachedCarousel.total===3&&!cachedCarousel.missing,'passive cache stores complete 3-slide carousel');
+    const spaStoryJSON='{"user":{"username":"yea_wu"},"items":[{"pk":'+longId+',"product_type":"story","media_type":2,"video_versions":[{"url":"https://s.cdninstagram.com/story720.mp4","width":720,"height":1280}],"video_dash_manifest":'+JSON.stringify(mpd1)+',"story_music_stickers":[{"id":"1"}]}]}';
+    check(ig.passiveCache.ingestText(spaStoryJSON)===true,'passive cache parses 19-digit SPA story JSON');
+    const cachedStory=ig.passiveCache.getStory({owner:'yea_wu',id:longId,highlight:false});
+    check(cachedStory?.files?.length===1&&cachedStory.photoWithMusic===true&&cachedStory.owner==='yea_wu','passive cache indexes story by exact 19-digit id');
+    check(ig.passiveCache.getStory({owner:'yea_wu',id:null,highlight:false})?.files?.length===1,'passive cache resolves single-item owner story without id');
+    check(ig.passiveCache.getStory({owner:'yea_wu',id:'999',highlight:true})===null,'passive cache never returns story for highlight');
+    check(ig.passiveCache.ingestText('{"ok":true}')===false,'passive cache ignores non-media JSON');
+    // Verify early fetch hook ignores cross-origin / non-JSON and captures same-origin JSON via clone().
+    const capLoc={hostname:'www.instagram.com',origin:'https://www.instagram.com',href:'https://www.instagram.com/',pathname:'/'};
+    const prevOrig=loc.origin,prevHref=loc.href,prevHost=loc.hostname;
+    loc.hostname=capLoc.hostname;loc.origin=capLoc.origin;loc.href=capLoc.href;
+    let cloned=0;
+    const fakeWin={
+      fetch:async(url)=>{
+        if(String(url).includes('evil.example'))return {ok:true,url:'https://evil.example/api/v1/x',headers:{get:()=>'application/json'},clone(){cloned++;return {text:async()=>'{}'};}};
+        if(String(url).includes('/p/X/'))return {ok:true,url:'https://www.instagram.com/p/X/',headers:{get:()=>'text/html'},clone(){cloned++;return {text:async()=>'<html></html>'};}};
+        return {ok:true,url:'https://www.instagram.com/graphql/query',headers:{get:()=>'application/json'},clone(){cloned++;return {text:async()=>'{"data":{"shortcode_media":{"shortcode":"HOOK1","edge_sidecar_to_children":{"edges":[{"node":{"display_url":"https://s.cdninstagram.com/h1.jpg"}},{"node":{"display_url":"https://s.cdninstagram.com/h2.jpg"}}]}}}}'};}};
+      }
+    };
+    check(api.igEarlyCapture.install(fakeWin)===true&&api.igEarlyCapture.install(fakeWin)===false,'early passive capture installs once per window');
+    await fakeWin.fetch('https://evil.example/api/v1/x');
+    await fakeWin.fetch('https://www.instagram.com/p/X/');
+    await fakeWin.fetch('/graphql/query');
+    await new Promise(r=>setTimeout(r,20));
+    check(cloned===1&&ig.passiveCache.getPost('HOOK1')?.files?.length===2,'early fetch hook captures only same-origin JSON via clone()');
+    loc.hostname=prevHost;loc.origin=prevOrig;loc.href=prevHref;
+    check(source.includes('@run-at       document-start')&&source.includes('@grant        unsafeWindow'),'manifest declares document-start and unsafeWindow');
+    check(source.includes('completeIGPost(passive,identity)'),'resolvePost uses complete passive cache before carousel auto-advance');
+    check(source.includes('passiveCache.getStory(identity)'),'resolveStory checks passive story cache for SPA stories');
   }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.
@@ -341,6 +397,20 @@ async function runSuite(source) {
     new Function('document','location','window','MutationObserver','setTimeout','clearTimeout','requestAnimationFrame','console','URL','TextEncoder',source)(
       doc,{hostname,origin:'https://'+hostname,href:'https://'+hostname+'/',pathname:'/'},win,M,win.setTimeout,()=>{},win.setTimeout,{info:x=>logs.push(x)},U,Enc);
     check(styles.length>=2&&timers.length>0&&logs.some(x=>x.includes(hostname.includes('instagram')?'Instagram loaded':'Threads loaded')),'startup '+hostname);
+  }
+  // document-start deferral smoke test: waits for DOMContentLoaded when loading.
+  {
+    let onReady=null;const logs=[];
+    const doc={readyState:'loading',body:{appendChild(){},append(){},querySelectorAll:()=>[]},documentElement:{classList:{add(){}},appendChild(){}},
+      head:{appendChild(){},append(){}},createElement:()=>({textContent:''}),
+      addEventListener(type,fn){if(type==='DOMContentLoaded')onReady=fn;},querySelectorAll:()=>[],querySelector:()=>null};
+    class M{observe(){}}
+    const win={addEventListener(){},setTimeout:()=>1};
+    new Function('document','location','window','MutationObserver','setTimeout','clearTimeout','requestAnimationFrame','console','URL','TextEncoder','unsafeWindow',source)(
+      doc,{hostname:'www.instagram.com',origin:'https://www.instagram.com',href:'https://www.instagram.com/',pathname:'/'},win,M,win.setTimeout,()=>{},win.setTimeout,{info:x=>logs.push(x)},U,Enc,win);
+    check(typeof onReady==='function'&&logs.length===0&&typeof win.fetch==='undefined','defers UI boot until DOMContentLoaded without inventing fetch');
+    onReady();
+    check(logs.some(x=>x.includes('8.6.0 Instagram loaded')),'boots Instagram 8.6.0 on DOMContentLoaded');
   }
   return n;
 }

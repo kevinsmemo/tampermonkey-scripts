@@ -128,8 +128,73 @@
     return {...native,linked:true};
   }
 
+  function betterStructured(best, candidate) {
+    const score = (candidate.carousel ? 1000 : 0) + candidate.files.length * 20 + candidate.total;
+    const current = (best.carousel ? 1000 : 0) + best.files.length * 20 + best.total;
+    const videoCount = p => p.files.filter(file=>file.type==='video').length;
+    if ((candidate.files.length && (videoCount(candidate)>videoCount(best) ||
+          (videoCount(candidate)===videoCount(best) && score>current))) ||
+        (!best.files.length && candidate.linked && !best.linked)) return candidate;
+    return best;
+  }
+
+  function createThreadPassiveCache() {
+    const posts = new Map(), MAX_POSTS = 128, MAX_LEN = 4000000;
+    const empty = () => ({ files: [], total: 0, unavailableVideos: 0, carousel: false });
+    function lruSet(code, value) {
+      if (posts.has(code)) posts.delete(code);
+      posts.set(code, value);
+      while (posts.size > MAX_POSTS) posts.delete(posts.keys().next().value);
+    }
+    function ingestObject(root) {
+      if (!root || typeof root !== 'object') return;
+      let seen = 0;
+      (function walk(node, depth) {
+        if (!node || typeof node !== 'object' || depth > 40 || ++seen > 40000) return;
+        if (Array.isArray(node)) { for (const child of node) walk(child, depth + 1); return; }
+        const code = node.code || node.shortcode || node.post_code || node.postCode;
+        if (typeof code === 'string' && /^[A-Za-z0-9_-]{3,24}$/.test(code) &&
+            (node.video_versions?.length || node.carousel_media?.length ||
+             node.image_versions2?.candidates?.length || node.text_post_app_info?.linked_inline_media ||
+             node.linked_inline_media)) {
+          const candidate = parsePostRecord(node);
+          const prev = posts.get(code) || empty();
+          const next = betterStructured(prev, candidate);
+          if (next !== prev || !posts.has(code)) lruSet(code, next);
+        }
+        for (const [key, value] of Object.entries(node)) {
+          if (key !== 'video_versions' && key !== 'image_versions2') walk(value, depth + 1);
+        }
+      })(root, 0);
+    }
+    function ingestText(text) {
+      if (typeof text !== 'string' || !text || text.length > MAX_LEN ||
+          !/(video_versions|carousel_media|image_versions2|linked_inline_media)/.test(text)) return false;
+      const parseChunk = s => {
+        const trimmed = s.replace(/^\s*for\s*\(\s*;\s*;\s*\)\s*;/, '').trim();
+        if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+        return JSON.parse(trimmed);
+      };
+      try { const obj = parseChunk(text); if (obj) { ingestObject(obj); return true; } } catch (_) {}
+      if (text.includes('\n')) {
+        let ok = false;
+        for (const line of text.split('\n')) {
+          if (!/(video_versions|carousel_media|image_versions2|linked_inline_media)/.test(line)) continue;
+          try { const obj = parseChunk(line); if (obj) { ingestObject(obj); ok = true; } } catch (_) {}
+        }
+        return ok;
+      }
+      return false;
+    }
+    return { ingestText, get: code => code && posts.get(code) || null };
+  }
+  const threadPassiveCache = createThreadPassiveCache();
+  if (typeof igEarlyCapture !== 'undefined' && typeof igEarlyCapture.connect === 'function') {
+    igEarlyCapture.connect(threadPassiveCache.ingestText);
+  }
+
   function collectStructuredPost(doc, postCode) {
-    let best = { files: [], total: 0, unavailableVideos: 0, carousel: false };
+    let best = threadPassiveCache.get(postCode) || { files: [], total: 0, unavailableVideos: 0, carousel: false };
     const scripts = doc.querySelectorAll(
       'script[type="application/json"],script[type="application/ld+json"]'
     );
@@ -147,15 +212,7 @@
           return;
         }
         const code = node.code || node.shortcode || node.post_code || node.postCode;
-        if (code === postCode) {
-          const candidate = parsePostRecord(node);
-          const score = (candidate.carousel ? 1000 : 0) + candidate.files.length * 20 + candidate.total;
-          const current = (best.carousel ? 1000 : 0) + best.files.length * 20 + best.total;
-          const videoCount = p => p.files.filter(file=>file.type==='video').length;
-          if ((candidate.files.length && (videoCount(candidate)>videoCount(best) ||
-                (videoCount(candidate)===videoCount(best) && score>current))) ||
-              (!best.files.length && candidate.linked && !best.linked)) best = candidate;
-        }
+        if (code === postCode) best = betterStructured(best, parsePostRecord(node));
         for (const [key, value] of Object.entries(node)) {
           if (key !== 'video_versions' && key !== 'image_versions2') walk(value, depth + 1);
         }
@@ -805,16 +862,23 @@
     }
     return ids.size===1?[...ids.values()][0]:null;
   }
+  function allowViewerEditor(root,route,snapshot,viewportHeight){
+    // Threads' split-panel media viewer mounts a Reply input inside the same
+    // dialog. Allow it on /media routes or when the media itself dominates the
+    // viewport; still reject compose dialogs with small attachment previews.
+    if(!root?.querySelector?.('[contenteditable="true"],textarea,input[type="text"]'))return true;
+    return !!route||!!(snapshot&&snapshot.rect.height>=viewportHeight*.45&&snapshot.rect.width>=200);
+  }
   function findViewer(){
     if(captureMode||isCopyPreviewVisible())return null;
     const route=viewerRoute(location.href),options=[];
     const add=(root,explicit)=>{
       if(options.some(x=>x.root===root)||root.closest('[role="menu"]'))return;
       const r=viewerRect(root),close=viewerClose(root);
-      if(!r||r.width<Math.min(300,innerWidth*.65)||r.height<Math.min(240,innerHeight*.5)||
-         (!close&&!route)||root.querySelector('[contenteditable="true"],textarea,input[type="text"]'))return;
+      if(!r||r.width<Math.min(300,innerWidth*.65)||r.height<Math.min(240,innerHeight*.5)||(!close&&!route))return;
       const snapshot=viewerSnapshot(root);
-      if(snapshot)options.push({root,close,snapshot,explicit});
+      if(!snapshot||!allowViewerEditor(root,route,snapshot,innerHeight))return;
+      options.push({root,close,snapshot,explicit});
     };
     for(const root of document.querySelectorAll('[role="dialog"],[aria-modal="true"]'))add(root,true);
     if(route||viewerEntry||viewerOrigin&&Date.now()-viewerOrigin.at<8000){

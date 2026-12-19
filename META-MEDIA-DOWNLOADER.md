@@ -1,9 +1,17 @@
-# Meta Media Downloader 8.5.3
+# Meta Media Downloader 8.6.0
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.6.0: passive response capture, Threads viewer & thumbnail video fix
+- Run at `document-start` with `unsafeWindow` to passively observe same-origin JSON responses already loaded by Instagram and Threads (`fetch` via `response.clone()`, and `XMLHttpRequest` via passive `load` listeners). Zero extra requests, no new `@connect` hosts, no cookies/headers/bodies read or modified. UI bootstrap still waits for `DOMContentLoaded`.
+- Instagram carousel "download all" prefers complete passively captured records (`carousel_media` / `edge_sidecar_to_children`) before falling back to carousel auto-advance, avoiding unnecessary slide jumping.
+- Instagram Stories consult the passive story cache (keyed by exact numeric ID, plus single-item owner reel fallback) and add a fallback regex in `parseStoryJSON` for engines without `JSON.parse` `ctx.source`, fixing SPA-navigated stories (including 19-digit IDs and photo-with-music stories).
+- Threads connects to the same passive response capture (`video_versions`, `carousel_media`, `image_versions2`, `linked_inline_media`) so SPA-loaded feed video thumbnails resolve without relying solely on SSR `<script>` tags.
+- Threads split-panel media viewer now allows the inline Reply editor on `/media` routes or when the media itself dominates the viewport (height >= 45% of viewport and width >= 200 px), while continuing to reject compose dialogs with small attachment previews.
+- Regression checks: 179 passing. Live browser verification pending on Instagram carousel download-all, SPA story download, Threads split-panel viewer controls, and Threads thumbnail video downloads.
 
 ## 8.5.3: Instagram Stories
 - Restore the active media's upper-right inset with room for native controls. Retain exact ID parsing and retry behavior from 8.5.2.
