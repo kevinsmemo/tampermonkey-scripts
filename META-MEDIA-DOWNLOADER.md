@@ -1,9 +1,14 @@
-# Meta Media Downloader 8.5.2
+# Meta Media Downloader 8.5.3
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.5.3: Instagram Stories
+- Restore the active media's upper-right inset with room for native controls. Retain exact ID parsing and retry behavior from 8.5.2.
+- Confirm changed positions after 120 ms before showing controls. Ignore up to 2 CSS pixels of jitter, with at most six timed retries per layout event.
+- Pending live checks: resize, advance, pause and switch between photo and video Stories. Confirm alignment with the media, away from the window Close button.
 
 ## 8.5.2: Instagram Stories
 - Pin controls to the viewport below Close. Media geometry only determines visibility.

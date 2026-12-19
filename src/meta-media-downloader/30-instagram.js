@@ -16,7 +16,7 @@
       '.'+CLASS+' button:focus-visible{outline:2px solid white;outline-offset:2px}',
       '.'+CLASS+' svg{display:block;width:18px;height:18px;flex:none}',
       '.'+CLASS+'-floating{position:fixed;top:72px;right:18px;z-index:9999}',
-      '.'+CLASS+'-story-inset{position:fixed!important;right:18px!important;left:auto!important;top:72px!important;transition:none!important;z-index:2147483000;background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none}',
+      '.'+CLASS+'-story-inset{position:fixed!important;right:auto!important;left:0;top:0;transition:none!important;z-index:2147483000;background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none}',
       '.'+CLASS+'-story-inset button{width:28px;height:28px;min-width:28px;padding:3px}',
       '.'+CLASS+'-story-inset svg{width:22px;height:22px}',
       '.'+CLASS+'-story-inset[hidden]{display:none!important}',
@@ -1176,6 +1176,14 @@
         return overlap.width*overlap.height>=.8*best.rect.width*best.rect.height;
       })())||best;
     }
+    function storyInsetPosition(rect,w,h){
+      if(rect.width<w||rect.height<h)return null;
+      const gx=Math.min(12,(rect.width-w)/2);
+      // Reserve the native header, progress bar, playback/menu controls
+      // and duration label above the button.
+      const gy=Math.min(108,Math.max(12,Math.round(rect.height*.14)),rect.height-h);
+      return {left:rect.right-w-gx,top:rect.top+gy};
+    }
     function storyTarget(){
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
       const entries=[];
@@ -1195,11 +1203,41 @@
       }
       return chooseStoryLayout(entries,viewport);
     }
-    function positionStoryToolbar(group){
+    // Confirm changed geometry after the slide has settled. Never chase
+    // intermediate animation frames or accumulate small rounding errors.
+    const storyAnchors=new WeakMap();
+    function positionStoryToolbar(group,attempt=0){
       if(!group?.isConnected)return;
-      // Keep the viewport anchor stable across media swaps and animations.
+      const prev=storyAnchors.get(group);
+      if(group.dataset.metaMediaKey!=='story:'+location.pathname){
+        if(prev?.timer)clearTimeout(prev.timer);
+        storyAnchors.delete(group);
+        group.hidden=true;return;
+      }
       const target=storyTarget();
-      group.hidden=!target||group.dataset.metaMediaKey!=='story:'+location.pathname;
+      group.hidden=!target;
+      const pos=target&&storyInsetPosition(target.rect,group.offsetWidth||40,group.offsetHeight||36);
+      if(!pos){
+        if(prev?.timer)clearTimeout(prev.timer);
+        storyAnchors.delete(group);
+        group.hidden=true;return;
+      }
+      const left=Math.round(pos.left),top=Math.round(pos.top);
+      if(prev&&Math.abs(left-prev.left)<=2&&Math.abs(top-prev.top)<=2){
+        if(prev.timer){group.hidden=true;return;}
+        group.style.left=prev.left+'px';
+        group.style.top=prev.top+'px';
+        return;
+      }
+      group.hidden=true;
+      if(prev?.timer)clearTimeout(prev.timer);
+      if(attempt>=6){storyAnchors.delete(group);return;}
+      const next={left,top};
+      storyAnchors.set(group,next);
+      next.timer=setTimeout(()=>{
+        next.timer=null;
+        positionStoryToolbar(group,attempt+1);
+      },120);
     }
     function reconcileVideoFallbacks(){
       fallbackLayoutPending=false;
@@ -1517,6 +1555,6 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.5.2 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.5.3 Instagram loaded');
   }
 

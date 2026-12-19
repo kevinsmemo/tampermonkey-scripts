@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {storyInsetPosition,parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
     .replace('  registerSettings();applyMediaPreferences();','  return {mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -243,7 +243,34 @@ async function runSuite(source) {
     check((await ig.retryStory(read,()=>active,async()=>{})).files.length===1&&calls===2,'late story');
     calls=0;
     check(!(await ig.retryStory(read,()=>active,async()=>{active=false})).files.length&&calls===1,'stop on navigation');
-    check(source.includes('-story-inset{position:fixed!important;right:18px!important;left:auto!important;top:72px!important')&&!source.includes('storyInsetPosition('),'fixed story controls');
+    check(source.includes('-story-inset{position:fixed!important;right:auto!important;left:0;top:0;'),'story CSS allows media positioning');
+    const box={width:360,height:640,right:880,top:40};
+    {
+      const queue=new Map(),route={pathname:'/stories/example/1/'};
+      let seq=0,rect={...box};
+      const place=new Function('storyInsetPosition','storyTarget','location','setTimeout','clearTimeout',
+        source.slice(source.indexOf('    const storyAnchors='),source.indexOf('    function reconcileVideoFallbacks'))+';return positionStoryToolbar;')(
+          ig.storyInsetPosition,()=>({rect}),route,fn=>{queue.set(++seq,fn);return seq;},id=>queue.delete(id));
+      const tick=()=>{const fn=queue.get(seq);queue.delete(seq);fn();};
+      const group={isConnected:true,dataset:{metaMediaKey:'story:'+route.pathname},style:{},offsetWidth:40,offsetHeight:36};
+      place(group);place(group);
+      check(group.hidden&&queue.size===1,'one pending story measurement');
+      rect.right=790;tick();
+      check(group.hidden&&!group.style.left,'no intermediate position during slide');
+      rect.right=760;tick();tick();
+      check(!group.hidden&&group.style.left==='708px'&&!queue.size,'settled story position');
+      rect.right+=2;rect.top--;place(group);
+      check(!group.hidden&&group.style.left==='708px'&&group.style.top==='130px','ignore minor jitter');
+      rect.right=900;place(group);tick();
+      check(!group.hidden&&group.style.left==='848px','re-anchor on resize');
+      rect.right=720;place(group);route.pathname='/';tick();
+      check(group.hidden&&!queue.size,'skip stale story after navigation');
+    }
+    const pos=ig.storyInsetPosition(box,40,36);
+    check(pos.left===828&&pos.top===130,'story right edge and header clearance');
+    const moved=ig.storyInsetPosition({...box,right:720,top:10},80,36);
+    check(moved.left===628&&moved.top===100,'story follows moved media and toolbar size');
+    check(!ig.storyInsetPosition(box,361,36)&&!ig.storyInsetPosition(box,40,641),'hide oversized controls');
     const one=ig.storyReelPick([reel('ocean',[item('11','a')])],id);
     check(one?.files.length===1&&one.files[0].type==='video'&&one.files[0].url.endsWith('a.mp4')&&!one.missing&&one.owner==='ocean','story reel single item gives MP4 with audio');
     check(ig.storyReelPick([reel('ocean',[item('11','a'),item('12','b')])],id)===null,'story reel never guesses among several items');
