@@ -1,16 +1,66 @@
-# Meta Media Downloader 8.1.0
+# Meta Media Downloader 8.6.1
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
-Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Since 8.1.0 the stable release/userscripts URL provides auto-update; install from it once and Tampermonkey follows later releases.
+Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.6.1: Threads `/media` viewer & video thumbnail resolution
+- Match Threads SSR `<script>` and passively captured Relay/GraphQL payloads by exact 19-digit numeric `pk`/`id` decoded from the post shortcode (via `metaMediaIdFromCode` + `parseMetaJSON`), fixing `/post/<code>/media` and feed fragments that omit `code` on the inner media node. Raise post-matched `<script>` scan bounds to 20 MB / depth 80 / 250k nodes so large Comet `ScheduledServerJS` bundles do not truncate early.
+- Support DASH-only (`video_dash_manifest` / `dash_manifest`), Comet `progressive_urls` / `playable_url*`, `edge_sidecar_to_children`, and `image_versions2.additional_candidates` (`first_frame`) posters on Threads.
+- Inherit `<video>` poster paths from sibling/overlapping cover `<img>` nodes inside the same single-slide wrapper (`inferThreadVideoPoster` & `chooseThreadMedia`), match poster filenames across CDN size directories, select the sole video unambiguously in complete multi-item carousels (1 video + N photos), and use exact mounted slide ordinals only when all `total` slides are mounted.
+- Broaden passive same-origin `/api/`, `/graphql`, `/ajax/` response inspection to non-binary Comet streaming responses regardless of `text/html` / `text/javascript` `Content-Type`, and record non-sensitive `threads-resolve` stage counts in local diagnostics on resolution failure.
+- Regression checks: 187 passing.
+
+## 8.6.0: passive response capture, Threads viewer & thumbnail video fix
+- Run at `document-start` with `unsafeWindow` to passively observe same-origin JSON responses already loaded by Instagram and Threads (`fetch` via `response.clone()`, and `XMLHttpRequest` via passive `load` listeners). Zero extra requests, no new `@connect` hosts, no cookies/headers/bodies read or modified. UI bootstrap still waits for `DOMContentLoaded`.
+- Instagram carousel "download all" prefers complete passively captured records (`carousel_media` / `edge_sidecar_to_children`) before falling back to carousel auto-advance, avoiding unnecessary slide jumping.
+- Instagram Stories consult the passive story cache (keyed by exact numeric ID, plus single-item owner reel fallback) and add a fallback regex in `parseStoryJSON` for engines without `JSON.parse` `ctx.source`, fixing SPA-navigated stories (including 19-digit IDs and photo-with-music stories).
+- Threads connects to the same passive response capture (`video_versions`, `carousel_media`, `image_versions2`, `linked_inline_media`) so SPA-loaded feed video thumbnails resolve without relying solely on SSR `<script>` tags.
+- Threads split-panel media viewer now allows the inline Reply editor on `/media` routes or when the media itself dominates the viewport (height >= 45% of viewport and width >= 200 px), while continuing to reject compose dialogs with small attachment previews.
+- Regression checks: 179 passing. Live browser verification pending on Instagram carousel download-all, SPA story download, Threads split-panel viewer controls, and Threads thumbnail video downloads.
+
+## 8.5.3: Instagram Stories
+- Restore the active media's upper-right inset with room for native controls. Retain exact ID parsing and retry behavior from 8.5.2.
+- Confirm changed positions after 120 ms before showing controls. Ignore up to 2 CSS pixels of jitter, with at most six timed retries per layout event.
+- Pending live checks: resize, advance, pause and switch between photo and video Stories. Confirm alignment with the media, away from the window Close button.
+
+## 8.5.2: Instagram Stories
+- Pin controls to the viewport below Close. Media geometry only determines visibility.
+- Preserve exact numeric story IDs where JSON source is available. Retry unresolved ID-based stories once after 650 ms on the same route. No API requests. If still unavailable, open the exact story URL directly and pause it.
+- Live verification of this build pending.
+
+## 8.5.1: isolate the Instagram Reel toolbar
+- On Reel routes, select the largest visible player crossing the viewport midpoint, including paused video. Suppress background grid, media and fallback controls. Recompute on layout and navigation. No new requests or grants.
+- Manual checks pending: open from a populated grid, pause, advance, go back and verify grid controls return.
+
+## 8.5.0: save a photo-with-music story as an image
+- Instagram stores a photo story with music as a video (`media_type: 2`) and has no field marking it as a photo. Its image version is at most 640×1136.
+- Detection: the DASH video runs at 1 fps (`frameRate="16384/16384"`, about 25 kbps at 1080p). Real stories run at 24–60 fps. The frame rate decides when present; without it, a bitrate under 150 kbps counts only together with a music sticker.
+- A detected story gets a third button, 「存成圖片」. It reads the highest DASH video track anonymously from the CDN (the progressive MP4 is the fallback), decodes one frame at 0.5 s with the browser's own decoder, and saves it as a lossless PNG (1080×1920). Metadata, when enabled, is written into the PNG. The existing download button still saves the MP4 with music.
+- Live check (2026-12-18): the frame captured in Chrome was 1080×1920, 2.6 MB PNG, and its luma statistics matched an ffmpeg extract of the same frame. The toolbar button itself still needs a check in Tampermonkey.
+
+## 8.4.0: highest-quality story video (DASH merge)
+- For a story resolved from the embedded reel, pick the highest DASH video representation (by height, then bandwidth) and the best audio from `video_dash_manifest`. Both must be direct CDN MP4 files.
+- On download, read both anonymously from the CDN (the files the native player loads; 64 MiB cap, 25 s timeout; 401/403/429 stops the job) and merge them locally into one two-track MP4 without re-encoding: fragments are copied byte-for-byte; only track IDs, fragment sequence numbers, durations and the audio edit-list timescale are rewritten; `sidx` is dropped. Any read or merge failure falls back to the progressive MP4.
+- The merger refuses layouts it cannot prove safe: absolute base data offsets, more than one track per file, non-fragmented input, and composition offsets without an edit list (B-frame H.264 would otherwise shift A/V sync).
+- Live check (signed-in, 2026-12-18): 1080×1920 VP9 + HE-AAC story merged to 592,879 bytes; ffmpeg packet MD5s and timestamps identical to both sources; Chrome decoded audio and video. Output is VP9 in MP4: plays in Chrome, VLC and current browsers; some players (for example older Apple Photos/QuickTime) may not play VP9.
+
+## 8.3.0: story video from the embedded reel
+- Photo+music stories are played as `blob:` video. When the visible target has no direct URL, use the owner's reel already embedded in the page JSON (`{user.username, items}`) and its progressive MP4 (720p, with audio). Only an exact single match is used: one item, or the item whose pk equals the story id in the URL; several items without an id stay unresolved. Highlights never use the owner reel.
+- Live check (signed-in, 2026-12-18): the story page embedded one item with original 1080×1920, cover up to 640×1136, three progressive MP4 versions tagged 720 and DASH up to 1080p with a separate audio track. DASH merging is not implemented.
+- Still passive: no requests; reached from the feed (SPA) the reel may not be embedded and the story stays unresolved.
+
+## 8.2.0: story download follows the toolbar target
+- Story "download" now resolves the same centred media the button is anchored to. Before, it required exactly one large section and one image on the page, so desktop side previews of other stories made even photo stories fail.
+- Photo stories and direct-MP4 video stories download from the visible element. `blob:` video stories remain unresolved in passive mode (no poster substitution, no API fallback).
+- Synthetic checks pass; live signed-in story acceptance is pending.
 
 ## 8.1.0: carousel auto-advance for "download all"
 - Instagram mounts only about three carousel slides at a time. When the page has no complete embedded record, "download all" now rewinds to the first slide, steps through the post's own Next control, records each visible slide, and returns to the slide the user was viewing.
 - Completeness is proved only by reaching the end (Next disappears). Embedded variants are preferred per slide when they match; slides with no downloadable URL (for example a `blob:` video without an exposed MP4) are reported by slide number.
 - Still passive: the script issues no requests. The clicks only trigger Instagram's own lazy loading. Toolbar rescans pause during collection. "Download current" never moves the carousel.
-- Synthetic merge checks pass. Live signed-in acceptance: "download all" on a 10-image carousel succeeded (2026-12-18). Mixed video carousels remain untested.
-- Released on release/userscripts with the stable update URL; earlier 8.x installs had auto-update disabled and need one manual reinstall from the stable URL.
+- Synthetic merge checks pass; live Instagram acceptance (signed-in, zh-TW labels, mixed video carousels) is pending.
 
 ## 8.0.0: safety-focused simplification
 - Removes global Alt+I/Alt+K shortcuts, opening original media via new tabs, and entire-account story/highlight group downloads. Current story/highlight, single media, and per-post carousel downloads remain.

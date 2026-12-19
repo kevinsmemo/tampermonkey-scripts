@@ -124,7 +124,8 @@
     all:'<path d="M7 17H6a5 5 0 0 1-1-9.9A7 7 0 0 1 18 8a4.5 4.5 0 0 1 1 8.9h-2M12 11v10m-4-4 4 4 4-4"/>',
     done:'<path d="m5 12 4 4L19 6"/>',
     error:'<path d="M12 4v10m0 4v1"/>',
-    busy:'<path d="M12 3a9 9 0 1 1-9 9"/>'
+    busy:'<path d="M12 3a9 9 0 1 1-9 9"/>',
+    still:'<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-9 8"/>'
     };
     button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+icons[name]+'</svg>';
   }
@@ -227,6 +228,64 @@
     try { return new URL(raw).pathname; } catch (_) { return null; }
   }
 
+  function mediaFileStem(path) {
+    if (!path) return null;
+    const m = /\/([^/?#]+\.[a-z0-9]{2,5})$/i.exec(path);
+    return m ? m[1].toLowerCase() : null;
+  }
+
+  function metaMediaIdFromCode(code) {
+    if (!/^[A-Za-z0-9_-]{3,24}$/.test(code || '')) return null;
+    let result = 0n;
+    const symbols = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    for (const c of code) result = result * 64n + BigInt(symbols.indexOf(c));
+    return result.toString();
+  }
+
+  const metaJsonSourceSupported = (() => {
+    let ok = false;
+    try {
+      JSON.parse('{"pk":1234567890123456789}', (k, v, ctx) => {
+        if (k === 'pk' && ctx?.source === '1234567890123456789') ok = true;
+        return v;
+      });
+    } catch (_) {}
+    return ok;
+  })();
+
+  function parseMetaJSON(str) {
+    // Numeric Meta media IDs (19 digits) exceed Number.MAX_SAFE_INTEGER.
+    if (!/"(?:pk|id)"\s*:\s*\d{16,}/.test(str)) return JSON.parse(str);
+    if (metaJsonSourceSupported) {
+      return JSON.parse(str, (key, value, ctx) =>
+        (key === 'pk' || key === 'id') && typeof value === 'number' && /^\d{16,}$/.test(ctx?.source || '') ? ctx.source : value);
+    }
+    return JSON.parse(str.replace(/([{,]\s*"(?:pk|id)"\s*:\s*)(\d{16,})(?=[,\s}\]])/g, '$1"$2"'));
+  }
+
+  // Highest DASH video (by height, then bandwidth) plus best audio from an
+  // on-demand MPD manifest; both must be direct Meta CDN MP4 files.
+  function parseDashManifest(manifest) {
+    if (typeof manifest !== 'string' || manifest.length > 250000) return null;
+    const decode = s => s.replace(/&(amp|lt|gt|quot|apos|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" })[e]);
+    const mp4Url = raw => {
+      const u = mediaURL(raw);
+      return u && /\.mp4$/i.test(new URL(u).pathname) ? u : null;
+    };
+    const reps = [...manifest.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g)].map(m => {
+      const attr = k => (new RegExp('\\b' + k + '="([^"]*)"').exec(m[1]) || [])[1];
+      const base = (/<BaseURL>([^<]+)<\/BaseURL>/.exec(m[2]) || [])[1];
+      const rate = /^(\d+)(?:\/(\d+))?$/.exec(attr('frameRate') || ''), fps = rate ? Number(rate[1]) / Number(rate[2] || 1) : 0;
+      return {
+        mime: attr('mimeType'), height: Number(attr('height')) || 0, bw: Number(attr('bandwidth')) || 0, fps,
+        url: base ? mp4Url(decode(base.trim())) : null
+      };
+    }).filter(r => r.url);
+    const best = (type, key) => reps.filter(r => r.mime === type).sort((a, b) => key(b) - key(a))[0];
+    const video = best('video/mp4', r => r.height * 1e9 + r.bw), audio = best('audio/mp4', r => r.bw);
+    return video && audio ? { video: video.url, audio: audio.url, height: video.height, fps: video.fps, bandwidth: video.bw } : null;
+  }
+
   function threadsIntersection(a,b) {
     const left=Math.max(a.left,b.left),right=Math.min(a.right,b.right),
       top=Math.max(a.top,b.top),bottom=Math.min(a.bottom,b.bottom);
@@ -274,7 +333,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.1.0',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.3',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -369,6 +428,134 @@
     return null;
   }
 
+  // Merge one video-only and one audio-only fragmented MP4 (DASH on-demand,
+  // one track each, default-base-is-moof) into a single two-track fMP4.
+  // Fragments are moved byte-for-byte (no re-encoding); only track IDs,
+  // fragment sequence numbers, durations and the audio edit-list timescale
+  // are rewritten. Returns null for any layout it cannot prove safe.
+  function mergeDashTracks(videoBytes,audioBytes){
+    const u32=(b,p)=>((b[p]<<24)>>>0)+(b[p+1]<<16)+(b[p+2]<<8)+b[p+3];
+    const u64=(b,p)=>u32(b,p)*4294967296+u32(b,p+4);
+    const w32=(b,p,v)=>{b[p]=v>>>24&255;b[p+1]=v>>>16&255;b[p+2]=v>>>8&255;b[p+3]=v&255;};
+    const w64=(b,p,v)=>{w32(b,p,Math.floor(v/4294967296));w32(b,p+4,v%4294967296);};
+    const type=(b,p)=>String.fromCharCode(b[p+4],b[p+5],b[p+6],b[p+7]);
+    function list(b,s,e){
+      const out=[];
+      for(let p=s;p<e;){
+        if(p+8>e)return null;
+        let size=u32(b,p),hdr=8;
+        if(size===1){if(p+16>e)return null;size=u64(b,p+8);hdr=16;}else if(size===0)size=e-p;
+        if(size<hdr||p+size>e)return null;
+        out.push({type:type(b,p),start:p,end:p+size,body:p+hdr});p+=size;
+      }
+      return out;
+    }
+    const kids=(b,x)=>list(b,x.body,x.end)||[];
+    const one=(arr,t)=>{const hit=(arr||[]).filter(x=>x.type===t);return hit.length===1?hit[0]:null;};
+    const bytes=(b,x)=>b.slice(x.start,x.end);
+    function box(t,parts){
+      const len=8+parts.reduce((n,p)=>n+p.length,0),out=new Uint8Array(len);
+      w32(out,0,len);for(let i=0;i<4;i++)out[4+i]=t.charCodeAt(i);
+      let o=8;for(const p of parts){out.set(p,o);o+=p.length;}
+      return out;
+    }
+    function parse(b){
+      const top=list(b,0,b.length);if(!top)return null;
+      const ftyp=one(top,'ftyp'),moov=one(top,'moov');if(!ftyp||!moov)return null;
+      const mk=kids(b,moov),mvhd=one(mk,'mvhd'),trak=one(mk,'trak'),mvex=one(mk,'mvex');
+      if(!mvhd||!trak||!mvex||mk.filter(x=>x.type==='trak').length!==1)return null;
+      const mdia=one(kids(b,trak),'mdia'),mdhd=mdia&&one(kids(b,mdia),'mdhd');if(!mdhd)return null;
+      const edited=!!one(kids(b,trak),'edts');
+      const ts=(x)=>u32(b,x.body+(b[x.body]?20:12));
+      const frags=[];
+      for(let i=0;i<top.length;i++){
+        const x=top[i];
+        if(x.type!=='moof')continue;
+        const mdat=top[i+1];if(!mdat||mdat.type!=='mdat')return null;
+        const traf=one(kids(b,x),'traf'),tf=traf&&kids(b,traf),tfhd=one(tf,'tfhd'),tfdt=one(tf,'tfdt');
+        if(!tfhd||!tfdt||kids(b,x).filter(y=>y.type==='traf').length!==1)return null;
+        const flags=u32(b,tfhd.body)&0xffffff;
+        // An absolute base-data-offset would break once fragments move.
+        if(flags&1||!(flags&0x20000))return null;
+        // Composition offsets (B-frames) without an edit list rely on the
+        // dropped sidx for the start time; merging would shift A/V sync.
+        for(const run of tf.filter(y=>y.type==='trun'))if((u32(b,run.body)&0x800)&&!edited)return null;
+        const base=b[tfdt.body]?u64(b,tfdt.body+4):u32(b,tfdt.body+4);
+        frags.push({moof:x,mdat,tfhd,base});
+      }
+      if(!frags.length)return null;
+      let duration=0;
+      const sidx=one(top,'sidx');
+      if(sidx){
+        // version/flags, reference_ID, timescale, earliest time + first offset
+        // (32 or 64 bit), reserved, reference_count, then 12-byte references.
+        const v=b[sidx.body],sts=u32(b,sidx.body+8),q=sidx.body+(v?32:24),n=(b[q-2]<<8)+b[q-1];
+        for(let i=0;i<n;i++)duration+=u32(b,q+i*12+4);
+        duration=sts?duration/sts:0;
+      }
+      return {b,ftyp,moov,mk,mvhd,trak,mvex,movieTs:ts(mvhd),trackTs:ts(mdhd),frags,duration};
+    }
+    const v=parse(videoBytes),a=parse(audioBytes);
+    if(!v||!a||!v.movieTs||!v.trackTs||!a.movieTs||!a.trackTs)return null;
+    const vb=v.b,ab=a.b;
+    const vTrak=one(kids(vb,v.trak),'tkhd');
+    const vid=u32(vb,vTrak.body+(vb[vTrak.body]?20:12)),aid=vid===1?2:1;
+    const total=Math.max(v.duration,a.duration);
+    // Movie header: next_track_ID and total duration in the video movie timescale.
+    const mvhd=bytes(vb,v.mvhd),mv0=v.mvhd.body-v.mvhd.start,mvv=mvhd[mv0];
+    if(mvv)w64(mvhd,mv0+24,Math.round(total*v.movieTs));else w32(mvhd,mv0+16,Math.round(total*v.movieTs));
+    w32(mvhd,mvhd.length-4,Math.max(vid,aid)+1);
+    // Audio trak: new track ID; edit-list segment durations use the movie timescale.
+    const aTrak=bytes(ab,a.trak),off=a.trak.start;
+    for(const x of kids(ab,a.trak)){
+      if(x.type==='tkhd'){const p=x.body-off;w32(aTrak,p+(aTrak[p]?20:12),aid);}
+      if(x.type==='edts'){
+        const elst=one(kids(ab,x),'elst');
+        if(elst){
+          const p=elst.body-off,ver=aTrak[p],n=u32(aTrak,p+4);
+          for(let i=0;i<n;i++){
+            const q=p+8+i*(ver?20:12),d=ver?u64(aTrak,q):u32(aTrak,q),r=Math.round(d*v.movieTs/a.movieTs);
+            if(ver)w64(aTrak,q,r);else w32(aTrak,q,r);
+          }
+        }
+      }
+    }
+    // Movie extends: patched mehd, both trex boxes.
+    const vMvex=kids(vb,v.mvex),aTrex=one(kids(ab,a.mvex),'trex'),vTrex=one(vMvex,'trex');
+    if(!aTrex||!vTrex)return null;
+    const trexA=bytes(ab,aTrex);w32(trexA,aTrex.body-aTrex.start+4,aid);
+    const mvexParts=[];
+    for(const x of vMvex){
+      if(x.type==='mehd'){
+        const m=bytes(vb,x),p=x.body-x.start;
+        if(m[p])w64(m,p+4,Math.round(total*v.movieTs));else w32(m,p+4,Math.round(total*v.movieTs));
+        mvexParts.push(m);
+      }else if(x.type==='trex')mvexParts.push(bytes(vb,x),trexA);
+      else mvexParts.push(bytes(vb,x));
+    }
+    const moovParts=[];
+    for(const x of v.mk){
+      if(x.type==='mvhd')moovParts.push(mvhd);
+      else if(x.type==='trak')moovParts.push(bytes(vb,x),aTrak);
+      else if(x.type==='mvex')moovParts.push(box('mvex',mvexParts));
+      else moovParts.push(bytes(vb,x));
+    }
+    // Interleave fragments by decode time; renumber mfhd sequence numbers.
+    const frags=[...v.frags.map(f=>({...f,src:vb,t:f.base/v.trackTs,k:0})),
+      ...a.frags.map(f=>({...f,src:ab,t:f.base/a.trackTs,k:1}))].sort((x,y)=>x.t-y.t||x.k-y.k);
+    const out=[bytes(vb,v.ftyp),box('moov',moovParts)];
+    frags.forEach((f,i)=>{
+      const moof=bytes(f.src,f.moof),mfhd=one(list(moof,8,moof.length),'mfhd');
+      if(!mfhd)throw Error('mfhd');
+      w32(moof,mfhd.body+4,i+1);
+      if(f.k)w32(moof,f.tfhd.body-f.moof.start+4,aid);
+      out.push(moof,f.src.subarray(f.mdat.start,f.mdat.end));
+    });
+    const len=out.reduce((n,p)=>n+p.length,0),result=new Uint8Array(len);
+    let o=0;for(const p of out){result.set(p,o);o+=p.length;}
+    return result;
+  }
+
   function metadataHost(raw){
     try{const u=new URL(raw);return u.protocol==='https:'&&/(?:^|\.)(?:fbcdn\.net|cdninstagram\.com)$/i.test(u.hostname);}catch(_){return false;}
   }
@@ -391,10 +578,81 @@
     });
   }
 
+  // 8.5.0: decode one frame of a CDN video locally and return it as PNG.
+  // The page's own decoder renders the frame; PNG adds no second lossy step.
+  function videoFrame(bytes,timeout=20000){
+    return new Promise((resolve,reject)=>{
+      const url=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+      const v=document.createElement('video');
+      let timer=0,finished=false;
+      // Detach handlers first: clearing src fires error/emptied events.
+      const done=(err,blob)=>{if(finished)return;finished=true;clearTimeout(timer);v.onerror=v.onseeked=v.onloadeddata=null;
+        v.removeAttribute('src');v.load();URL.revokeObjectURL(url);err?reject(err):resolve(blob);};
+      timer=setTimeout(()=>done(new Error('Frame timed out')),timeout);
+      v.muted=true;v.playsInline=true;v.preload='auto';
+      v.onerror=()=>done(new Error('Frame decode failed'));
+      v.onloadeddata=()=>{
+        // A photo story is static; 0.5 s avoids an empty first frame on
+        // players that paint late, and stays inside even 1 s clips.
+        const t=Math.min(0.5,(v.duration||1)/2);
+        v.onseeked=()=>{
+          if(!v.videoWidth||!v.videoHeight){done(new Error('Frame has no size'));return;}
+          const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+          c.getContext('2d').drawImage(v,0,0);
+          c.toBlob(b=>b?done(null,b):done(new Error('PNG encode failed')),'image/png');
+        };
+        v.currentTime=t;
+      };
+      v.src=url;
+    });
+  }
+
+  async function saveStill(file,meta,valid=()=>true){
+    // Prefer the highest DASH video track (no audio needed for a frame).
+    const sources=[file.dash?.video,file.url].filter((u,i,a)=>u&&metadataHost(u)&&a.indexOf(u)===i);
+    if(!sources.length)throw Error('Only HTTPS Meta CDN media is allowed');
+    let png=null;
+    for(const src of sources){
+      const raw=await readMediaForMetadata(src);
+      if(!valid())return 'cancelled';
+      if(!raw)continue;
+      try{png=await videoFrame(raw);}catch(_){png=null;}
+      if(!valid())return 'cancelled';
+      if(png)break;
+    }
+    if(!png)throw new Error('Still frame failed; no automatic retry');
+    let parts=[png];
+    if(settings.metadata){
+      const result=xmpEmbed(new Uint8Array(await png.arrayBuffer()),xmpPacket(meta),true);
+      if(result?.mime==='image/png')parts=result.parts;
+    }
+    if(!valid())return 'cancelled';
+    await downloadOne(new Blob(parts,{type:'image/png'}),mediaName(file,meta,'.png'));
+    runtime.log('still','png');return 'still';
+  }
+
   async function saveMedia(file,meta,valid=()=>true){
     if(!metadataHost(file.url))throw Error('Only HTTPS Meta CDN media is allowed');
     const ext=mediaExtension(file.url,file.type);
     if(!valid())return 'cancelled';
+    // Highest quality (8.4.0): separate DASH video/audio from the same CDN,
+    // read anonymously and merged locally without re-encoding. Any read or
+    // merge failure falls back to the progressive file (a 401/403/429 still
+    // stops the job). Two reads, the same files the native player loads.
+    if(file.dash&&metadataHost(file.dash.video)&&metadataHost(file.dash.audio)){
+      const video=await readMediaForMetadata(file.dash.video);
+      if(!valid())return 'cancelled';
+      const audio=video&&await readMediaForMetadata(file.dash.audio);
+      if(!valid())return 'cancelled';
+      const merged=video&&audio?mergeDashTracks(video,audio):null;
+      if(merged&&merged.length<=metadataLimit){
+        const result=settings.metadata?xmpEmbed(merged,xmpPacket(meta),true):null;
+        const ok=result&&result.mime==='video/mp4';
+        await downloadOne(new Blob(ok?result.parts:[merged],{type:'video/mp4'}),mediaName(file,meta,'.mp4'));
+        runtime.log('dash','merged-'+(file.dash.height||'?'));return 'merged';
+      }
+      runtime.log('dash','fallback-progressive');
+    }
     // Metadata is explicit opt-in. Save the bytes already read; never retry over the network.
     if(settings.metadata&&['.jpg','.jpeg','.png','.mp4'].includes(ext)){
       const raw=await readMediaForMetadata(file.url);

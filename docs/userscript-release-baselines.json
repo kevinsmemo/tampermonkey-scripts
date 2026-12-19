@@ -4,9 +4,9 @@
   "scripts": [
     {
       "script": "meta-media-downloader",
-      "previousVersion": "7.0.5",
-      "version": "8.1.0",
-      "sourceCommit": "b085f0ea2c7d027d296f0e93efe259a707bcfd78",
+      "previousVersion": "8.1.0",
+      "version": "8.6.1",
+      "sourceCommit": "04471a2f9f1e832a83e563edacf22d09af637020",
       "path": "scripts/meta-media-downloader.user.js",
       "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/meta-media-downloader.user.js"
     },
