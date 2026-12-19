@@ -15,7 +15,7 @@ async function runSuite(source) {
   }
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  function initThreads(){','  function initThreads(){ return {selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
-    .replace('  function initInstagram() {','  function initInstagram() { return {focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
+    .replace('  function initInstagram() {','  function initInstagram() { return {parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
     .replace('  registerSettings();applyMediaPreferences();','  return {mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -234,6 +234,16 @@ async function runSuite(source) {
       video_versions:[{type:101,url:'https://s.cdninstagram.com/'+mp4+'.mp4'}],user:{pk:'1'}});
     const reel=(owner,items)=>({data:{reels:[{id:'9',user:{username:owner},items}]}});
     const id={owner:'ocean',id:null,highlight:false};
+    const big='9007199254740993123';
+    const raw=JSON.stringify(item('placeholder','exact')).replace('"placeholder"',big);
+    check(ig.igCollect({querySelectorAll:()=>[{textContent:raw}]},{...id,id:big}).files[0]?.url.endsWith('exact.mp4'),'numeric story ID exact');
+    check(!ig.igCollect({querySelectorAll:()=>[{textContent:raw}]},{...id,id:'9007199254740993124'}).files.length,'nearby ID rejected');
+    let calls=0,active=true;
+    const read=()=>({files:++calls===2?['ok']:[]});
+    check((await ig.retryStory(read,()=>active,async()=>{})).files.length===1&&calls===2,'late story');
+    calls=0;
+    check(!(await ig.retryStory(read,()=>active,async()=>{active=false})).files.length&&calls===1,'stop on navigation');
+    check(source.includes('-story-inset{position:fixed!important;right:18px!important;left:auto!important;top:72px!important')&&!source.includes('storyInsetPosition('),'fixed story controls');
     const one=ig.storyReelPick([reel('ocean',[item('11','a')])],id);
     check(one?.files.length===1&&one.files[0].type==='video'&&one.files[0].url.endsWith('a.mp4')&&!one.missing&&one.owner==='ocean','story reel single item gives MP4 with audio');
     check(ig.storyReelPick([reel('ocean',[item('11','a'),item('12','b')])],id)===null,'story reel never guesses among several items');

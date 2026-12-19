@@ -1,9 +1,14 @@
-# Meta Media Downloader 8.5.1
+# Meta Media Downloader 8.5.2
 
 Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.5.2: Instagram Stories
+- Pin controls to the viewport below Close. Media geometry only determines visibility.
+- Preserve exact numeric story IDs where JSON source is available. Retry unresolved ID-based stories once after 650 ms on the same route. No API requests. If still unavailable, open the exact story URL directly and pause it.
+- Live verification of this build pending.
 
 ## 8.5.1: isolate the Instagram Reel toolbar
 - On Reel routes, select the largest visible player crossing the viewport midpoint, including paused video. Suppress background grid, media and fallback controls. Recompute on layout and navigation. No new requests or grants.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      8.5.1
+// @version      8.5.2
 // @description  Download already-loaded Threads and Instagram media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -349,7 +349,7 @@
   function xmpPacket(meta) {
     const fields={Platform:meta.platform,Account:meta.account,PostID:meta.code,PostURL:meta.source,
       PublishedAt:meta.published,MediaOrdinal:meta.ordinal,MediaTotal:meta.total,
-      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.1',MediaKind:meta.kind};
+      DownloadedAt:meta.downloadedAt,DownloaderVersion:'8.5.2',MediaKind:meta.kind};
     const custom=Object.entries(fields).filter(([,v])=>v!==null&&v!==undefined&&v!=='')
       .map(([k,v])=>'<mmd:'+k+'>'+xmlText(v)+'</mmd:'+k+'>').join('');
     const description=meta.caption?'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">'+xmlText(meta.caption)+'</rdf:li></rdf:Alt></dc:description>':'';
@@ -1862,7 +1862,7 @@
     schedule();
   }
 
-  console.info('[Meta Media Downloader] 8.5.1 Threads loaded');
+  console.info('[Meta Media Downloader] 8.5.2 Threads loaded');
   }
 
   // Instagram adapter. Separate from the Threads UI and post detection.
@@ -1883,7 +1883,7 @@
       '.'+CLASS+' button:focus-visible{outline:2px solid white;outline-offset:2px}',
       '.'+CLASS+' svg{display:block;width:18px;height:18px;flex:none}',
       '.'+CLASS+'-floating{position:fixed;top:72px;right:18px;z-index:9999}',
-      '.'+CLASS+'-story-inset{position:fixed!important;right:auto;left:0;top:0;z-index:2147483000;background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none}',
+      '.'+CLASS+'-story-inset{position:fixed!important;right:18px!important;left:auto!important;top:72px!important;transition:none!important;z-index:2147483000;background:rgba(0,0,0,.45);padding:4px 6px;border:0;border-radius:9px;box-shadow:none}',
       '.'+CLASS+'-story-inset button{width:28px;height:28px;min-width:28px;padding:3px}',
       '.'+CLASS+'-story-inset svg{width:22px;height:22px}',
       '.'+CLASS+'-story-inset[hidden]{display:none!important}',
@@ -2023,13 +2023,19 @@
       }
       return better(current,candidate);
     }
+    function parseStoryJSON(str){
+      // A numeric Instagram ID can exceed Number.MAX_SAFE_INTEGER.
+      if(!/"(?:pk|id)"\s*:\s*\d{16,}/.test(str))return JSON.parse(str);
+      return JSON.parse(str,(key,value,ctx)=>
+        (key==='pk'||key==='id')&&typeof value==='number'&&/^\d{16,}$/.test(ctx?.source||'')?ctx.source:value);
+    }
     function igCollect(doc,identity) {
       let best={files:[],total:0,missing:0};
       const id=identity.id||igMediaId(identity.code||'');
       for(const el of doc.querySelectorAll('script[type="application/json"],script[type="application/ld+json"]')){
         const str=el.textContent||'';
         if(str.length>4000000||!(identity.code&&str.includes(identity.code)||id&&str.includes(id)))continue;
-        let obj;try{obj=JSON.parse(str)}catch(_){continue;}
+        let obj;try{obj=identity.owner?parseStoryJSON(str):JSON.parse(str)}catch(_){continue;}
         let count=0;
         function visit(x,depth){
           if(!x||typeof x!=='object'||depth>32||++count>25000)return;
@@ -2558,8 +2564,8 @@
       const roots=[];
       for(const el of doc.querySelectorAll('script[type="application/json"]')){
         const str=el.textContent||'';
-        if(str.length>4000000||!str.includes('image_versions2'))continue;
-        try{roots.push(JSON.parse(str));}catch(_){}
+        if(str.length>4000000||!str.includes('image_versions2')&&!str.includes('video_versions'))continue;
+        try{roots.push(parseStoryJSON(str));}catch(_){}
       }
       return roots;
     }
@@ -2572,6 +2578,12 @@
       if(stillProbe.key!==identity.key||!stillProbe.value&&now-stillProbe.at>3000)
         stillProbe={key:identity.key,at:now,value:!!storyReelPick(storyJSONRoots(document),identity)?.photoWithMusic};
       return stillProbe.value;
+    }
+    async function retryStory(read,valid,wait){
+      const first=await read();
+      if(first?.files?.length||!valid())return first;
+      await wait();
+      return valid()?read():{files:[],missing:1};
     }
     async function resolveStory(scope,identity){
       if(identity.id){
@@ -2716,9 +2728,9 @@
           if(currentPath!==location.pathname||!group.isConnected||!validate())return;
           const files=data?.files||[];
           if(!files.length){
-            outcome='resolve-failed';message='無法辨識可下載的媒體';
+            outcome='resolve-failed';message=key.startsWith('story:')?'找不到這則限動的下載來源，請直接開啟該則網址並暫停後重試。':'無法辨識可下載的媒體';
             icon(button,'error');
-            button.title='安全模式：目前頁面未載入可辨識媒體，請手動開啟貼文或播放影片再試。';return;
+            button.title=key.startsWith('story:')?message:'安全模式：目前頁面未載入可辨識媒體，請手動開啟貼文或播放影片再試。';return;
           }
           const known=key.startsWith('post:')?key.slice(5):null;
           const code=known||data.code||null;
@@ -3031,16 +3043,6 @@
         return overlap.width*overlap.height>=.8*best.rect.width*best.rect.height;
       })())||best;
     }
-    function storyInsetPosition(rect,w,h){
-      if(rect.width<w||rect.height<h)return null;
-      const gx=Math.min(12,(rect.width-w)/2);
-      // Reserve the native header, progress bar, playback/menu controls
-      // and duration label above the button.
-      const gy=Math.min(108,Math.max(12,Math.round(rect.height*.14)),rect.height-h);
-      return {left:rect.right-w-gx,top:rect.top+gy};
-    }
-    // Shared by toolbar placement and download (8.2.0): the story that gets
-    // downloaded is exactly the one the button is anchored to.
     function storyTarget(){
       const viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
       const entries=[];
@@ -3062,14 +3064,9 @@
     }
     function positionStoryToolbar(group){
       if(!group?.isConnected)return;
+      // Keep the viewport anchor stable across media swaps and animations.
       const target=storyTarget();
-      if(!target){group.hidden=true;return;}
-      group.hidden=false;
-      const pos=storyInsetPosition(target.rect,group.offsetWidth||40,group.offsetHeight||36);
-      if(!pos){group.hidden=true;return;}
-      group.style.right='auto';
-      group.style.left=Math.round(pos.left)+'px';
-      group.style.top=Math.round(pos.top)+'px';
+      group.hidden=!target||group.dataset.metaMediaKey!=='story:'+location.pathname;
     }
     function reconcileVideoFallbacks(){
       fallbackLayoutPending=false;
@@ -3263,7 +3260,10 @@
           return data?.photoWithMusic?data:{files:[],missing:1};
         }:null;
         if(group&&!!group.querySelector('[data-action="still"]')!==!!stillResolver){group.remove();group=null;}
-        if(!group)group=controls(s||document.body,key,()=>resolveStory(storyScope(),story),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key,stillResolver});
+        if(!group)group=controls(s||document.body,key,()=>retryStory(
+          ()=>resolveStory(storyScope(),story),
+          ()=>!!story.id&&group?.isConnected&&location.pathname===story.key,
+          ()=>new Promise(done=>setTimeout(done,650))),story.highlight?null:story.owner,{floating:true,validate:()=>storyIdentity()?.key===story.key,stillResolver});
         if(group){
           group.classList.add(CLASS+'-story-inset');
           positionStoryToolbar(group);
@@ -3384,7 +3384,7 @@
     document.addEventListener('load',e=>{if(e.target?.tagName==='IMG')scheduleIG();},true);
     for(const event of ['loadedmetadata','loadeddata','play','playing','resize'])document.addEventListener(event,e=>{if(e.target?.tagName==='VIDEO')scheduleIG();},true);
     scheduleIG();
-    console.info('[Meta Media Downloader] 8.5.1 Instagram loaded');
+    console.info('[Meta Media Downloader] 8.5.2 Instagram loaded');
   }
 
   registerSettings();applyMediaPreferences();
