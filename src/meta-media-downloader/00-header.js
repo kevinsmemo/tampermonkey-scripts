@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Meta Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      8.6.1
-// @description  Download already-loaded Threads and Instagram media in passive safety mode.
+// @version      8.7.0
+// @description  Download already-loaded Threads, Instagram and Facebook media in passive safety mode.
 // @author       StevenJon0826 (original); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
 // @match        https://www.threads.com/*
@@ -11,6 +11,8 @@
 // @match        https://threads.net/*
 // @match        https://www.instagram.com/*
 // @match        https://instagram.com/*
+// @match        https://www.facebook.com/*
+// @match        https://facebook.com/*
 // @grant        GM_download
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue

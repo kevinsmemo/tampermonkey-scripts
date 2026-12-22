@@ -16,7 +16,7 @@ async function runSuite(source) {
   const loc={hostname:'www.threads.com',origin:'https://www.threads.com',href:'https://www.threads.com/',pathname:'/'};
   const instrumented=source.replace('  const threadPassiveCache = createThreadPassiveCache();','  const threadPassiveCache = createThreadPassiveCache(); return {threadPassiveCache,parsePostRecord,collectStructuredPost,chooseThreadMedia,allowViewerEditor,selectThreadCurrent,preferViewerRecord,bindThumbAction,readyGridNode,gridCorner};')
     .replace('    igEarlyCapture.connect(passiveCache.ingestText);','    igEarlyCapture.connect(passiveCache.ingestText); return {passiveCache,resolvePost,resolveStory,storyInsetPosition,parseStoryJSON,retryStory,focusedPlayer,igParse,gridCurrent,chooseStoryLayout,selectRouteReel,exactReelFile,readyGridNode,gridCorner,completeIGPost,preferIGRecord,igCollect,uniqueVideoIdentity,igIdentity,matchCurrent,mergeCarouselSlides,storyTargetFile,storyReelPick,dashBest,photoWithMusic};')
-    .replace('    registerSettings();applyMediaPreferences();','    return {metaMediaIdFromCode,mediaFileStem,parseDashManifest,igEarlyCapture,mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};')
+    .replace('    registerSettings();applyMediaPreferences();','    return {createFBCache,fbIdFromURL,metaMediaIdFromCode,mediaFileStem,parseDashManifest,igEarlyCapture,mergeDashTracks,settings,normalizeSettings,runtime,completeMediaRecord,mediaName,mediaURL,xmpPacket,xmpEmbed,trustedDownload,withinDownloadLimit,postDate,twDate,mediaInsetPosition,mediaTopVisible,initThreads,initInstagram};')
     .replace('  else bootMetaMedia();','  else return bootMetaMedia();');
   // The original userscript is an IIFE; return its result from the wrapper.
   const code=instrumented.replace('(() => {','return (() => {');
@@ -405,9 +405,33 @@ async function runSuite(source) {
     check(source.includes('completeIGPost(passive,identity)'),'resolvePost uses complete passive cache before carousel auto-advance');
     check(source.includes('passiveCache.getStory(identity)'),'resolveStory checks passive story cache for SPA stories');
   }
+  // 8.7.0 Facebook: exact video IDs only, DASH plus progressive fallback.
+  {
+    const A='1540621768164362',B='1540621768164399',cdn='https://video.xx.fbcdn.net/';
+    const mpd='<MPD><Representation mimeType="video/mp4" width="1280" height="720" bandwidth="9"><BaseURL>'+cdn+'v720.mp4</BaseURL></Representation><Representation mimeType="video/mp4" width="1920" height="1080" bandwidth="8"><BaseURL>'+cdn+'v1080.mp4?x=1&amp;y=2</BaseURL></Representation><Representation mimeType="audio/mp4" bandwidth="5"><BaseURL>'+cdn+'aud.mp4</BaseURL></Representation></MPD>';
+    const reel={data:{video:{id:A,creation_story:{id:'UzpfS',creation_time:1797912398,message:{text:'cap'},
+      short_form_video_context:{video:{id:A},video_owner:{name:'Author'},playback_video:{id:A,videoDeliveryLegacyFields:{id:A,dash_manifest_xml_string:mpd,browser_native_sd_url:cdn+'sd.mp4',browser_native_hd_url:cdn+'hd.mp4'}}}}}}};
+    const c=api.createFBCache();
+    check(c.ingestText(JSON.stringify(reel))&&c.get(A)?.file.dash.height===1080&&c.get(A).file.dash.video.endsWith('v1080.mp4?x=1&y=2')&&c.get(A).file.url.endsWith('hd.mp4'),'Facebook Reel resolves 1080p DASH and HD fallback');
+    check(c.get(A).owner==='Author'&&c.get(A).taken===1797912398&&c.get(A).caption==='cap','Facebook Reel owner, time and caption');
+    check(c.get(B)===null,'Facebook unknown video ID stays unresolved');
+    const n=api.createFBCache();
+    const line=(id,f)=>JSON.stringify({data:{node:{actors:[{name:'Sharer'}],attached_story:{actors:[{name:'Original'}],media:{__typename:'Video',id,...f}}}}});
+    check(n.ingestText('for (;;);'+line(A,{playable_url:cdn+'a.mp4'})+'\n'+line(B,{videoDeliveryResponseFragment:{videoDeliveryResponseResult:{progressive_urls:[{progressive_url:cdn+'b-sd.mp4',metadata:{quality:'SD'}},{progressive_url:cdn+'b-hd.mp4',metadata:{quality:'HD'}}]}}})),'Facebook newline-delimited GraphQL parsed');
+    check(n.get(A)?.file.url.endsWith('/a.mp4')&&n.get(B)?.file.url.endsWith('b-hd.mp4')&&n.get(A).owner==='Original','Facebook videos stay separate; shared post keeps original author');
+    const bad=api.createFBCache();
+    bad.ingestText(JSON.stringify({id:A,browser_native_hd_url:'https://evil.test/x.mp4',playable_url:'https://www.facebook.com/x.mp4'}));
+    bad.ingestText(JSON.stringify({id:B,dash_manifest_xml_string:mpd}));
+    bad.ingestText(JSON.stringify({id:'1540621768164300',other:{playable_url:cdn+'orphan.mp4'}}));
+    check(bad.get(A)===null&&bad.get(B)===null&&bad.get('1540621768164300')===null,'Facebook rejects foreign hosts, DASH without fallback and unbound URLs');
+    const f='https://www.facebook.com';
+    check(['/reel/'+A,'/reel/'+A+'/?s=1','/someone/videos/'+A+'/?idorvanity=1','/someone/videos/a-title/'+A+'/','/watch/?v='+A+'&ref=x'].every(p=>api.fbIdFromURL(f+p)===A),'Facebook video routes');
+    check(['/someone/posts/'+A,'/groups/'+A+'/','/photo/?fbid='+A,'/watch/'].every(p=>api.fbIdFromURL(f+p)===null)&&api.fbIdFromURL('https://evil.test/reel/'+A)===null,'Facebook non-video routes rejected');
+    check(/@match        https:\/\/www\.facebook\.com\/\*/.test(source)&&!/@connect      facebook\.com/.test(source),'Facebook page match without facebook.com requests');
+  }
   // Startup smoke tests on an empty mocked DOM. Real website acceptance
   // remains separate; this detects initialization and adapter dispatch errors.
-  for(const hostname of ['www.threads.com','www.instagram.com']){
+  for(const hostname of ['www.threads.com','www.instagram.com','www.facebook.com']){
     const timers=[],styles=[],logs=[];
     const doc={body:{appendChild(){},append(){},querySelectorAll:()=>[]},documentElement:{classList:{add(){}},appendChild(){}},
       head:{appendChild:e=>styles.push(e.textContent),append:e=>styles.push(e.textContent)},createElement:()=>({textContent:''}),addEventListener(){},querySelectorAll:()=>[],querySelector:()=>null};
@@ -415,7 +439,7 @@ async function runSuite(source) {
     const win={addEventListener(){},setTimeout(fn){timers.push(fn);return timers.length;}};
     new Function('document','location','window','MutationObserver','setTimeout','clearTimeout','requestAnimationFrame','console','URL','TextEncoder',source)(
       doc,{hostname,origin:'https://'+hostname,href:'https://'+hostname+'/',pathname:'/'},win,M,win.setTimeout,()=>{},win.setTimeout,{info:x=>logs.push(x)},U,Enc);
-    check(styles.length>=2&&timers.length>0&&logs.some(x=>x.includes(hostname.includes('instagram')?'Instagram loaded':'Threads loaded')),'startup '+hostname);
+    check(styles.length>=2&&timers.length>0&&logs.some(x=>x.includes(hostname.includes('instagram')?'Instagram loaded':hostname.includes('facebook')?'Facebook loaded':'Threads loaded')),'startup '+hostname);
   }
   // document-start deferral smoke test: waits for DOMContentLoaded when loading.
   {
@@ -429,7 +453,7 @@ async function runSuite(source) {
       doc,{hostname:'www.instagram.com',origin:'https://www.instagram.com',href:'https://www.instagram.com/',pathname:'/'},win,M,win.setTimeout,()=>{},win.setTimeout,{info:x=>logs.push(x)},U,Enc,win);
     check(typeof onReady==='function'&&logs.length===0&&typeof win.fetch==='undefined','defers UI boot until DOMContentLoaded without inventing fetch');
     onReady();
-    check(logs.some(x=>x.includes('8.6.1 Instagram loaded')),'boots Instagram 8.6.1 on DOMContentLoaded');
+    check(logs.some(x=>x.includes('8.7.0 Instagram loaded')),'boots Instagram 8.7.0 on DOMContentLoaded');
   }
   return n;
 }

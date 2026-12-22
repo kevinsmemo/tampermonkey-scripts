@@ -1,9 +1,17 @@
-# Meta Media Downloader 8.6.1
+# Meta Media Downloader 8.7.0
 
-Single userscript for Threads and Instagram. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
+Single userscript for Threads, Instagram and Facebook videos. Built on the previously verified Threads 5.2.0 source (Git blob 99853fec54cef076c3a182958c848d5afc17d2f0). The original file and its branch are unchanged. The site dispatcher activates just one platform module.
 
 ## Installation
 Install scripts/meta-media-downloader.user.js. Disable the older Threads downloader, IG Helper and Instagram Download Button before testing to avoid duplicate controls. Keep them installed for rollback. Auto-update remains disabled.
+
+## 8.7.0: Facebook videos and Reels
+- New Facebook adapter for `www.facebook.com` and `facebook.com`. Each visible player whose exact numeric video ID is known gets one download button. The ID comes from `data-video-id`, from the route when the page has a single player, or from the only video link around the player. Otherwise no button is shown.
+- Reads embedded page JSON and passively captured same-origin responses. No requests go to facebook.com. Media is read anonymously from fbcdn.net, with no new `@connect` host.
+- Saves the highest DASH video and best audio merged into one MP4 without re-encoding. The direct HD or SD MP4 is the fallback, and the notice says when it was used.
+- Live check (signed out, 2026-12-22): a public group Reel gave 1920×1080 AV1 + AAC, 2,692,810 bytes. ffmpeg decoded it, and packets and timestamps matched both sources. The adapter's button placement, click and resolution were checked by injecting it into the page; the save itself was mocked. AV1 in MP4 may not play in older players; the direct fallback is H.264 at a lower resolution.
+- Pending: Tampermonkey save, signed-in feed, and swiping between Reels. Facebook stories, photos and albums are not covered.
+- Regression checks: 198 passing.
 
 ## 8.6.1: Threads `/media` viewer & video thumbnail resolution
 - Match Threads SSR `<script>` and passively captured Relay/GraphQL payloads by exact 19-digit numeric `pk`/`id` decoded from the post shortcode (via `metaMediaIdFromCode` + `parseMetaJSON`), fixing `/post/<code>/media` and feed fragments that omit `code` on the inner media node. Raise post-matched `<script>` scan bounds to 20 MB / depth 80 / 250k nodes so large Comet `ScheduledServerJS` bundles do not truncate early.
