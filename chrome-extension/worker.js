@@ -1,28 +1,33 @@
 'use strict';
+importScripts('jobs.js','bridge.js');
 // Tokens stay in the extension service worker. No external messaging.
 const API='https://www.googleapis.com/drive/v3',UPLOAD='https://www.googleapis.com/upload/drive/v3/files';
 const FOLDER='application/vnd.google-apps.folder',LIMIT=24*1024*1024,FILE_SCOPE='https://www.googleapis.com/auth/drive.file',ALL_SCOPE='https://www.googleapis.com/auth/drive';
 const ID=/^[A-Za-z0-9_-]{11}$/;
 const LEGACY_NAME=/^slide_(\d{13})_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_(direct|tab)_(quick|normal)\.png$/;
-const SIMPLE_NAME=/^(\d{2,})-(\d{2})-(\d{2})-(\d{3})(?:_(\d{2,}))?\.png$/;
+const SIMPLE_NAME=/^(\d{2,})-(\d{2})-(\d{2})-(\d{3})(?:_(\d{2,}))?\.(png|webp)$/;
+const SLIDE_MIMES=new Set(['image/png','image/webp']);
 const NAME={test:name=>validSlideName(name)};
-const SIDECAR_NAME='slides.json',SIDECAR_MAX=1024*1024;
+function mimeForName(name){return String(name||'').toLowerCase().endsWith('.webp')?'image/webp':'image/png';}
+function extForName(name){return String(name||'').toLowerCase().endsWith('.webp')?'webp':'png';}
+const SIDECAR_NAME='slides.json',SIDECAR_MAX=1024*1024,NOTES_NAME='notes.json',NOTES_MAX=256*1024,NOTES_PREFIX='dg-slides-notes-v1:';
 const SLIDE_ID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function slideFileInfo(name){
  const legacy=LEGACY_NAME.exec(String(name));
- if(legacy)return {timestampMs:Number(legacy[1]),slideId:legacy[2],source:legacy[3],mode:legacy[4],legacy:true};
+ if(legacy)return {timestampMs:Number(legacy[1]),slideId:legacy[2],source:legacy[3],mode:legacy[4],legacy:true,ext:'png'};
  const m=SIMPLE_NAME.exec(String(name));if(!m)return null;
  const hh=Number(m[1]),mm=Number(m[2]),ss=Number(m[3]),ms=Number(m[4]);
  if(hh>99999||mm>59||ss>59||ms>999||m[5]&&Number(m[5])<2)return null;
  const timestampMs=((hh*60+mm)*60+ss)*1000+ms;
- return Number.isSafeInteger(timestampMs)?{timestampMs,sequence:Number(m[5]||1),legacy:false}:null;
+ return Number.isSafeInteger(timestampMs)?{timestampMs,sequence:Number(m[5]||1),legacy:false,ext:m[6]}:null;
 }
 function validSlideName(name){return !!slideFileInfo(name);}
-function slideTimeName(ms,sequence=1){
+function slideTimeName(ms,sequence=1,ext='png'){
  if(!Number.isSafeInteger(ms)||ms<0||ms>99999*3600000+3599999)throw Error('Invalid slide timestamp');
  const pad=(n,size)=>String(n).padStart(size,'0');
  const h=Math.floor(ms/3600000),m=Math.floor(ms/60000)%60,s=Math.floor(ms/1000)%60;
- return pad(h,2)+'-'+pad(m,2)+'-'+pad(s,2)+'-'+pad(ms%1000,3)+(sequence>1?'_'+pad(sequence,2):'')+'.png';
+ const safeExt=ext==='webp'?'webp':'png';
+ return pad(h,2)+'-'+pad(m,2)+'-'+pad(s,2)+'-'+pad(ms%1000,3)+(sequence>1?'_'+pad(sequence,2):'')+'.'+safeExt;
 }
 
 const key=(vid,name)=>vid+'/'+name;
@@ -84,7 +89,7 @@ async function historyUpsert(rows){
 async function updateHealth(patch){const old=(await chrome.storage.local.get('syncHealth')).syncHealth||{};await chrome.storage.local.set({syncHealth:{...old,...patch}});}
 async function state(){
  const c=await config(),pending=await pendingCount(),data=await chrome.storage.local.get(['lastSync','syncHealth']),health=data.syncHealth||{};
- return {connected:!!c,pending,mode:c?.mode||'',lastSync:data.lastSync||'',syncing:syncRunning,indexError:health.indexError||'',lastCheckedAt:health.lastCheckedAt||0,lastUploadedAt:health.lastUploadedAt||0,lastUploadCount:health.lastUploadCount||0,checkError:health.checkError||'',syncError:health.syncError||'',clientConfigured:!!chrome.runtime.getManifest().oauth2?.client_id};
+ return {connected:!!c,pending,mode:c?.mode||'',lastSync:data.lastSync||'',syncing:syncRunning,indexError:health.indexError||'',lastCheckedAt:health.lastCheckedAt||0,lastUploadedAt:health.lastUploadedAt||0,lastUploadCount:health.lastUploadCount||0,checkError:health.checkError||'',syncError:health.syncError||'',syncErrorKind:health.syncErrorKind||'',clientConfigured:!!chrome.runtime.getManifest().oauth2?.client_id};
 }
 async function details(){const c=await config();return {...await state(),root:c?.root||'',rootName:c?.rootName||''};}
 async function verifyConnection(){
@@ -95,18 +100,39 @@ async function verifyConnection(){
 }
 function qstr(s){return "'"+String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'";}
 async function token(scope,interactive=false){if(!chrome.runtime.getManifest().oauth2?.client_id)throw Error('擴充套件缺少 OAuth Client ID 設定');const r=await chrome.identity.getAuthToken({interactive,scopes:[scope]});const value=typeof r==='string'?r:r?.token;if(!value)throw Error('尚未授權 Google 帳號');if(r?.grantedScopes&&!r.grantedScopes.includes(scope))throw Error('未取得需要的 Drive 權限');return value;}
+const authVerifyCache=new Map(),rootVerifyCache=new Map(),videoDirsListCache=new Map();
+function clearRuntimeCaches(){authVerifyCache.clear();rootVerifyCache.clear();videoDirsListCache.clear();videoDirCache.clear();}
 async function fetchApi(t,url,opts={}){
  const res=await fetch(url,{...opts,headers:{...opts.headers,Authorization:'Bearer '+t},signal:AbortSignal.timeout(30000)});
- if(!res.ok){if(res.status===401)await chrome.identity.removeCachedAuthToken({token:t}).catch(()=>{});throw Error('Google Drive HTTP '+res.status);}
+ if(!res.ok){if(res.status===401){authVerifyCache.delete(t);await chrome.identity.removeCachedAuthToken({token:t}).catch(()=>{});}throw Object.assign(Error('Google Drive HTTP '+res.status),{status:res.status});}
  return res;
 }
+// Account, quota, server or network trouble affects every video, so stop the whole batch.
+// Anything else belongs to one video or image and must not block the rest of the queue.
+function isGlobalError(e){return [401,403,429].includes(e?.status)||e?.status>=500||['TypeError','TimeoutError','AbortError','NetworkError'].includes(e?.name);}
 async function json(t,path,opts={}){return (await fetchApi(t,API+path,opts)).json();}
 async function owner(t){const info=await json(t,'/about?fields=user(permissionId)');if(!info.user?.permissionId)throw Error('無法驗證 Drive 帳號');return info.user.permissionId;}
-async function auth(c){if(!c)throw Error('尚未連接 Google Drive');const t=await token(c.scope);if(await owner(t)!==c.owner)throw Error('登入帳號不是原本連接的帳號；停止同步');return t;}
+async function auth(c,useCache=false){
+ if(!c)throw Error('尚未連接 Google Drive');
+ const t=await token(c.scope);
+ if(useCache){
+  const hit=authVerifyCache.get(t);
+  if(hit&&hit.owner===c.owner&&hit.expires>Date.now())return t;
+ }
+ const who=await owner(t);
+ if(who!==c.owner)throw Error('登入帳號不是原本連接的帳號；停止同步');
+ authVerifyCache.set(t,{owner:who,expires:Date.now()+VIDEO_DIR_TTL});
+ return t;
+}
 async function list(t,q){let out=[],page;do{const p=new URLSearchParams({q:"trashed = false and ("+q+")",fields:'nextPageToken,files(id,name,mimeType,size,modifiedTime,parents,trashed,appProperties)',pageSize:'1000',spaces:'drive'});if(page)p.set('pageToken',page);const r=await json(t,'/files?'+p);out.push(...(r.files||[]));page=r.nextPageToken;}while(page);return out;}
 async function children(t,parent,extra){return list(t,qstr(parent)+' in parents'+(extra?' and '+extra:''));}
 async function folder(t,parent,name,create=false){const matches=await children(t,parent,"mimeType = "+qstr(FOLDER)+" and name = "+qstr(name));if(matches.length>1)throw Error('重複資料夾 '+name+'；請至 Drive 整理');if(matches[0])return matches[0].id;if(!create)return null;const f=await json(t,'/files?fields=id,name',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,mimeType:FOLDER,parents:[parent]})});return f.id;}
-async function checkRoot(t,c){
+async function checkRoot(t,c,useCache=false){
+ const ck=c.owner+':'+c.root;
+ if(useCache){
+  const hit=rootVerifyCache.get(ck);
+  if(hit&&hit>Date.now())return {id:c.root,name:c.rootName};
+ }
  const f=await json(t,'/files/'+encodeURIComponent(c.root)+'?fields=id,name,mimeType,trashed');
  if(f.id!==c.root||f.trashed||f.mimeType!==FOLDER||typeof f.name!=='string'||!f.name)throw Error('指定資料夾已無法存取或不是資料夾，停止同步');
  // Drive folder IDs, not user-editable names, identify the connection.
@@ -115,6 +141,7 @@ async function checkRoot(t,c){
   if(installed?.root===c.root&&installed.owner===c.owner)
    await chrome.storage.local.set({config:{...installed,rootName:f.name}});
  }
+ rootVerifyCache.set(ck,Date.now()+VIDEO_DIR_TTL);
  return f;
 }
 // Human-readable folders use private Drive metadata as their stable identity.
@@ -160,8 +187,13 @@ async function allVideoFolders(t,c,vid){
   const index=await loadRootIndex(t,c).catch(()=>null);
   const row=index?.videos.find(v=>v.videoId===vid&&v.folderId);
   if(row){
-   const meta=await json(t,'/files/'+encodeURIComponent(row.folderId)+'?fields=id,name,mimeType,parents,trashed,appProperties');
-   if(meta.id!==row.folderId||meta.mimeType!==FOLDER||meta.trashed||
+   // Why: index.json keeps the row after a folder is deleted in Drive. Trashed, or purged
+   // later (404), means "no folder", so uploads can recreate it instead of blocking the
+   // queue forever. Moved or mismatched folders still exist and must keep failing below.
+   const meta=await json(t,'/files/'+encodeURIComponent(row.folderId)+'?fields=id,name,mimeType,parents,trashed,appProperties')
+    .catch(e=>{if(e?.status===404)return null;throw e;});
+   if(!meta||meta.trashed)return found;
+   if(meta.id!==row.folderId||meta.mimeType!==FOLDER||
       !meta.parents?.some(p=>roots.includes(p))||
       (meta.appProperties?.[VIDEO_KEY]&&meta.appProperties[VIDEO_KEY]!==vid))
     throw Error('雲端索引的影片資料夾已移動或辨識衝突：'+vid);
@@ -170,7 +202,16 @@ async function allVideoFolders(t,c,vid){
  }
  return found;
 }
-async function videoDirs(t,c,vid){return (await allVideoFolders(t,c,vid)).map(f=>f.id);}
+async function videoDirs(t,c,vid,useCache=false){
+ const ck=c.root+':'+vid;
+ if(useCache){
+  const hit=videoDirsListCache.get(ck);
+  if(hit&&hit.expires>Date.now())return hit.ids;
+ }
+ const ids=(await allVideoFolders(t,c,vid)).map(f=>f.id);
+ if(ids.length)videoDirsListCache.set(ck,{ids,expires:Date.now()+VIDEO_DIR_TTL});
+ return ids;
+}
 async function chooseDisplayName(t,parent,title,vid,excluding=null){
  const base=cleanVideoTitle(title,vid);
  for(let i=1;i<=99;i++){
@@ -268,7 +309,7 @@ async function remoteVideo(t,c,vid){
  for(const dir of await videoDirs(t,c,vid)){
   const files=await children(t,dir),sidecar=await slideSidecar(t,files,vid);
   for(const r of files){
-   if(!NAME.test(r.name)||r.mimeType!=='image/png')continue;
+   if(!NAME.test(r.name)||!SLIDE_MIMES.has(r.mimeType))continue;
    if(result.has(r.name)&&result.get(r.name).driveId!==r.id)throw Error('雲端同名 PNG 重複，請先整理');
    result.set(r.name,cloudMeta(vid,r,sidecar));
   }
@@ -406,7 +447,7 @@ async function scanRootIndex(t,c){
    let record=map.get(vid);if(!record){record={videoId:vid,title:ID.test(dir.name)?'':dir.name,count:0,folderId:dir.id,updatedAt:0,names:new Map()};map.set(vid,record);}
    const found=await children(t,dir.id);
    for(const item of found){
-    if(!NAME.test(item.name)||item.mimeType!=='image/png')continue;
+    if(!NAME.test(item.name)||!SLIDE_MIMES.has(item.mimeType))continue;
     const existing=record.names.get(item.name);if(existing&&existing!==item.id)throw Error('同一影片存在重複 PNG 名稱：'+vid);
     record.names.set(item.name,item.id);
     record.updatedAt=Math.max(record.updatedAt,Date.parse(item.modifiedTime)||now);
@@ -470,39 +511,41 @@ async function syncCloudIndex(){
  try{
    const c=await config();if(!c){await chrome.alarms.clear('slides-index');return;}
    const t=await auth(c);await checkRoot(t,c);
+   const failed=new Map();
    let snapshot=await loadRootIndex(t,c);
    if(!snapshot)snapshot=await scanRootIndex(t,c);
    else{
      const map=new Map(snapshot.videos.map(v=>[v.videoId,v]));
-     for(const vid of ids){
+     for(const vid of ids)try{
        const rows=await records('videoId',vid),old=map.get(vid);
        const folders=await allVideoFolders(t,c,vid);
-       if(!folders.length)throw Error('索引更新時找不到影片資料夾：'+vid);
+       // Deleted in Drive: drop the stale row. IDs with pending images stay dirty (see remaining).
+       if(!folders.length){map.delete(vid);continue;}
        const names=new Map();
        for(const f of folders)for(const item of await children(t,f.id)){
-         if(!NAME.test(item.name)||item.mimeType!=='image/png')continue;
+         if(!NAME.test(item.name)||!SLIDE_MIMES.has(item.mimeType))continue;
          if(names.has(item.name)&&names.get(item.name)!==item.id)throw Error('影片資料夾內發現重複檔名，已停止更新索引');
          names.set(item.name,item.id);
        }
        const title=rows.find(r=>r.title&&r.title!==vid)?.title||old?.title||(!ID.test(folders[0].name)?folders[0].name:'');
        map.set(vid,{videoId:vid,title,count:names.size,folderId:folders[0].id,updatedAt:Date.now()});
-     }
+     }catch(e){if(isGlobalError(e))throw e;failed.set(vid,String(e?.message||e));}
      snapshot.videos=[...map.values()];
    }
-   await saveRootIndex(t,c,snapshot);
+   if(failed.size<ids.length)await saveRootIndex(t,c,snapshot);
    // The index is a snapshot of uploaded PNGs. Retain dirty video IDs with in-flight local PNGs.
    const pendingVideos=new Set((await records('state','pending')).map(r=>r.videoId));
-   const remaining=ids.filter(vid=>pendingVideos.has(vid));
+   const remaining=ids.filter(vid=>pendingVideos.has(vid)||failed.has(vid));
    if(remaining.length){
-     const now=Date.now();
-     const next={ids:remaining,firstAt:now,lastAt:now,retryAt:0};
-     await chrome.storage.local.set({indexDirtyIds:remaining,indexDirtyFirstAt:now,indexDirtyLastAt:now,indexRetryAt:0});
+     const now=Date.now(),retryAt=failed.size?now+INDEX_RETRY:0;
+     const next={ids:remaining,firstAt:now,lastAt:now,retryAt};
+     await chrome.storage.local.set({indexDirtyIds:remaining,indexDirtyFirstAt:now,indexDirtyLastAt:now,indexRetryAt:retryAt});
      await armDirtyIndex(next);
    }else{
      await chrome.storage.local.remove(['indexDirtyIds','indexDirtyFirstAt','indexDirtyLastAt','indexRetryAt']);
      await chrome.alarms.clear('slides-index');
    }
-   await updateHealth({indexError:''});
+   await updateHealth({indexError:[...failed.values()].join('；').slice(0,200)});
  }catch(e){
    const retryAt=Date.now()+INDEX_RETRY;
    await updateHealth({indexError:String(e?.message||e).slice(0,200)});
@@ -510,16 +553,30 @@ async function syncCloudIndex(){
    await armDirtyIndex({...current,retryAt});
  }
 }
+async function listLocal(vid){
+ const local=await records('videoId',vid);
+ return {files:local.map(r=>({name:r.name,size:r.size,modified:r.modified,timestampMs:r.timestampMs,slideId:r.slideId,source:r.source,mode:r.mode,capturedAt:r.capturedAt})),warning:'',state:await state()};
+}
 async function catalog(vid){
  const c=await config();let warning='';
- if(c)try{const t=await auth(c);await checkRoot(t,c);for(const r of await remoteVideo(t,c,vid))await addRemote(r);}catch(e){warning='雲端暫不可用，使用本機索引：'+e.message;}
+ if(c)try{const t=await auth(c,true);await checkRoot(t,c,true);for(const r of await remoteVideo(t,c,vid))await addRemote(r);}catch(e){warning='雲端暫不可用，使用本機索引：'+e.message;}
  const local=await records('videoId',vid);return {files:local.map(r=>({name:r.name,size:r.size,modified:r.modified,timestampMs:r.timestampMs,slideId:r.slideId,source:r.source,mode:r.mode,capturedAt:r.capturedAt})),warning,state:await state()};
 }
-function decode64(raw){if(typeof raw!=='string'||raw.length>Math.ceil(LIMIT/3)*4+4)throw Error('PNG exceeds 24 MiB');const b=Uint8Array.from(atob(raw),v=>v.charCodeAt(0));if(b.length>LIMIT||b.slice(0,8).join(',')!=='137,80,78,71,13,10,26,10')throw Error('Invalid PNG');return new Blob([b],{type:'image/png'});}
-async function encode64(blob){if(blob.size>LIMIT)throw Error('PNG exceeds 24 MiB');const b=new Uint8Array(await blob.arrayBuffer());let str='';for(let i=0;i<b.length;i+=32768)str+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(str);}
+function decode64(raw,expectedExt='png'){
+ if(typeof raw!=='string'||raw.length>Math.ceil(LIMIT/3)*4+4)throw Error('Image exceeds 24 MiB');
+ const b=Uint8Array.from(atob(raw),v=>v.charCodeAt(0));
+ if(b.length>LIMIT)throw Error('Image exceeds 24 MiB');
+ const isPng=b.length>=8&&b.slice(0,8).join(',')==='137,80,78,71,13,10,26,10';
+ const isWebp=b.length>=12&&b[0]===82&&b[1]===73&&b[2]===70&&b[3]===70&&b[8]===87&&b[9]===69&&b[10]===66&&b[11]===80;
+ if(expectedExt==='webp'){if(!isWebp)throw Error('Invalid WebP');return new Blob([b],{type:'image/webp'});}
+ if(!isPng)throw Error('Invalid PNG');
+ return new Blob([b],{type:'image/png'});
+}
+async function encode64(blob){if(blob.size>LIMIT)throw Error('Image exceeds 24 MiB');const b=new Uint8Array(await blob.arrayBuffer());let str='';for(let i=0;i<b.length;i+=32768)str+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(str);}
 async function equal(a,b){if(!a||a.size!==b.size)return false;const [x,y]=await Promise.all([crypto.subtle.digest('SHA-256',await a.arrayBuffer()),crypto.subtle.digest('SHA-256',await b.arrayBuffer())]);return new Uint8Array(x).every((v,i)=>v===new Uint8Array(y)[i]);}
 async function put(m){
- const blob=decode64(m.data),parsed=slideFileInfo(m.name);if(!parsed)throw Error('Invalid slide name');
+ const parsed=slideFileInfo(m.name);if(!parsed)throw Error('Invalid slide name');
+ const blob=decode64(m.data,parsed.ext);
  if(!parsed.legacy&&!SLIDE_ID.test(m.slideId||''))throw Error('Missing slide identity');
  let name=m.name,k=key(m.videoId,name),old=await read('meta',k);
  if(old&&old.slideId&&old.slideId===m.slideId){
@@ -530,7 +587,7 @@ async function put(m){
  if(old&&parsed.legacy){const prior=await read('bytes',k);if(!prior||!await equal(prior,blob))throw Error('舊檔名已存在，未覆寫');return {saved:true,name};}
  if(old){
   for(let serial=2;serial<=9999;serial++){
-   name=slideTimeName(parsed.timestampMs,serial);k=key(m.videoId,name);
+   name=slideTimeName(parsed.timestampMs,serial,parsed.ext);k=key(m.videoId,name);
    if(!await read('meta',k))break;
    if(serial===9999)throw Error('同一時間點圖片過多，無法建立唯一名稱');
   }
@@ -538,13 +595,20 @@ async function put(m){
  const record={key:k,videoId:m.videoId,name,title:String(m.title||'').slice(0,350),size:blob.size,modified:Date.now(),state:'pending',timestampMs:parsed.timestampMs,slideId:m.slideId||parsed.slideId||'',source:['direct','tab'].includes(m.source)?m.source:parsed.source||'',mode:['quick','normal'].includes(m.mode)?m.mode:parsed.mode||'',capturedAt:typeof m.capturedAt==='string'?m.capturedAt.slice(0,50):''};
  await saveRecord(record,blob);return {saved:true,name};
 }
-async function get(m){const k=key(m.videoId,m.name),r=await read('meta',k);if(!r)throw Error('檔案不在已建立的索引內');const local=await read('bytes',k);if(local)return {data:await encode64(local),modified:r.modified};
- if(!r.driveId)throw Error('本機檔案不存在');const c=await config(),t=await auth(c);await checkRoot(t,c);
- const allowed=await videoDirs(t,c,m.videoId),meta=await json(t,'/files/'+encodeURIComponent(r.driveId)+'?fields=id,name,mimeType,size,modifiedTime,parents,trashed');
- if(meta.trashed||meta.name!==m.name||meta.mimeType!=='image/png'||!meta.parents?.some(p=>allowed.includes(p)))throw Error('雲端檔案不在選定的影片資料夾');
- if(Number(meta.size)>LIMIT)throw Error('PNG exceeds 24 MiB');
+async function get(m){
+ const k=key(m.videoId,m.name),r=await read('meta',k);if(!r)throw Error('檔案不在已建立的索引內');
+ const local=await read('bytes',k);if(local)return {data:await encode64(local),modified:r.modified,mime:local.type||mimeForName(m.name)};
+ if(!r.driveId)throw Error('本機檔案不存在');
+ const c=await config(),t=await auth(c,true);await checkRoot(t,c,true);
+ const allowed=await videoDirs(t,c,m.videoId,true);
+ const meta=await json(t,'/files/'+encodeURIComponent(r.driveId)+'?fields=id,name,mimeType,size,modifiedTime,parents,trashed');
+ if(meta.trashed||meta.name!==m.name||!SLIDE_MIMES.has(meta.mimeType)||!meta.parents?.some(p=>allowed.includes(p)))throw Error('雲端檔案不在選定的影片資料夾');
+ if(Number(meta.size)>LIMIT)throw Error('Image exceeds 24 MiB');
  const downloaded=await (await fetchApi(t,API+'/files/'+encodeURIComponent(r.driveId)+'?alt=media')).blob();
- return {data:await encode64(downloaded),modified:Date.parse(meta.modifiedTime)||0};}
+ // Cache verified cloud image locally so reopening the same video is instant.
+ try{await tx(['bytes'],'readwrite',(tr,done)=>{tr.objectStore('bytes').put(downloaded,k);done(true);});}catch(_){}
+ return {data:await encode64(downloaded),modified:Date.parse(meta.modifiedTime)||r.modified||0,mime:meta.mimeType||mimeForName(m.name)};
+}
 async function deleteSlide(m){
  const k=key(m.videoId,m.name),r=await read('meta',k);
  let trashedCloud=false;
@@ -563,7 +627,7 @@ async function deleteSlide(m){
      if(!String(e?.message||'').includes('HTTP 404'))throw e;
     }
     if(meta&&!meta.trashed){
-     if(meta.mimeType!=='image/png'||!meta.parents?.some(p=>allowed.includes(p)))
+     if(!SLIDE_MIMES.has(meta.mimeType)||!meta.parents?.some(p=>allowed.includes(p)))
       throw Error('雲端檔案不在對應影片資料夾，已取消刪除。');
      await json(t,'/files/'+encodeURIComponent(targetId)+'?fields=id,trashed',{
       method:'PATCH',headers:{'Content-Type':'application/json'},
@@ -573,7 +637,7 @@ async function deleteSlide(m){
     }
    }else if(allowed.length){
     for(const dir of allowed){
-     const matches=await children(t,dir,'mimeType = '+qstr('image/png')+' and name = '+qstr(m.name));
+     const matches=await children(t,dir,'(mimeType = '+qstr('image/png')+' or mimeType = '+qstr('image/webp')+') and name = '+qstr(m.name));
      for(const f of matches){
       await json(t,'/files/'+encodeURIComponent(f.id)+'?fields=id,trashed',{
        method:'PATCH',headers:{'Content-Type':'application/json'},
@@ -603,6 +667,61 @@ async function deleteSlide(m){
  await reconcileAlarm();
  return {deleted:true,trashedCloud,remaining,state:await state()};
 }
+async function loadNotes(vid){
+ const keyName=NOTES_PREFIX+vid;
+ const localRaw=(await chrome.storage.local.get(keyName))[keyName];
+ const local=localRaw&&typeof localRaw==='object'&&!Array.isArray(localRaw)?{...localRaw}:{};
+ const c=await config();
+ if(!c)return {notes:local,source:'local'};
+ try{
+  const t=await auth(c,true);await checkRoot(t,c,true);
+  const dirs=await videoDirs(t,c,vid,true);
+  if(!dirs.length)return {notes:local,source:'local'};
+  const files=await children(t,dirs[0],'name = '+qstr(NOTES_NAME)+' and mimeType = '+qstr('application/json'));
+  if(!files.length)return {notes:local,source:'local'};
+  if(Number(files[0].size)>NOTES_MAX)return {notes:local,source:'local'};
+  const raw=await (await fetchApi(t,API+'/files/'+encodeURIComponent(files[0].id)+'?alt=media')).text();
+  if(raw.length>NOTES_MAX)return {notes:local,source:'local'};
+  const data=JSON.parse(raw);
+  if(data?.schema_version!==1||data?.video_id!==vid||!data?.notes||typeof data.notes!=='object')return {notes:local,source:'local'};
+  const merged={...local};
+  for(const [k,v] of Object.entries(data.notes)){
+   if(typeof v==='string'&&v.trim())merged[k]=v.slice(0,300);
+  }
+  await chrome.storage.local.set({[keyName]:merged});
+  return {notes:merged,source:'cloud'};
+ }catch(_){
+  return {notes:local,source:'local'};
+ }
+}
+async function saveNotes(m){
+ const vid=m.videoId,keyName=NOTES_PREFIX+vid;
+ const clean={};
+ if(m.notes&&typeof m.notes==='object'&&!Array.isArray(m.notes)){
+  for(const [k,v] of Object.entries(m.notes)){
+   if(typeof k==='string'&&k.length<=120&&typeof v==='string'&&v.trim())clean[k]=v.slice(0,300);
+  }
+ }
+ await chrome.storage.local.set({[keyName]:clean});
+ const c=await config();
+ if(!c)return {saved:true,synced:false};
+ const t=await auth(c,true);await checkRoot(t,c,true);
+ const dirs=await videoDirs(t,c,vid,true);
+ if(!dirs.length)return {saved:true,synced:false};
+ const dir=dirs[0];
+ const payloadText=JSON.stringify({schema_version:1,video_id:vid,updated_at:Date.now(),notes:clean},null,2)+'\n';
+ if(payloadText.length>NOTES_MAX)throw Error('備註資料超過上限');
+ const files=await children(t,dir,'name = '+qstr(NOTES_NAME)+' and mimeType = '+qstr('application/json'));
+ const blob=new Blob([payloadText],{type:'application/json'});
+ if(files.length){
+  await fetchApi(t,UPLOAD+'/'+encodeURIComponent(files[0].id)+'?uploadType=media&fields=id',{method:'PATCH',headers:{'Content-Type':'application/json'},body:blob});
+ }else if(Object.keys(clean).length){
+  const boundary='nt_'+crypto.randomUUID().replace(/-/g,'');
+  const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name:NOTES_NAME,mimeType:'application/json',parents:[dir]})+'\r\n--'+boundary+'\r\nContent-Type: application/json\r\n\r\n',blob,'\r\n--'+boundary+'--\r\n']);
+  await fetchApi(t,UPLOAD+'?uploadType=multipart&fields=id',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body});
+ }
+ return {saved:true,synced:true};
+}
 async function index(){return cloudIndex(false,false);}
 async function indexQuick(){return cloudIndex(false,true);}
 async function rebuildIndex(){return cloudIndex(true,false);}
@@ -631,7 +750,7 @@ async function disconnect(){
  catch(e){credentialError=String(e?.message||e).slice(0,150);}
  await chrome.storage.local.remove(['config',...CLOUD_DIRTY_KEYS,'indexCache','indexCheckedAt']);
  await chrome.alarms.clear('slides-sync');await chrome.alarms.clear('slides-index');
- videoDirCache.clear();automaticRetryAfter=0;
+ clearRuntimeCaches();automaticRetryAfter=0;
  await updateHealth({checkError:'',syncError:'',indexError:'',lastCheckedAt:0});
  await chrome.storage.local.set({lastSync:''});
  return {...await state(),signedOut:true,credentialError,pending};
@@ -766,13 +885,14 @@ async function uploadOne(t,c,record){
     if(matches.length!==1||matches[0].mimeType!=='image/png'||Number(matches[0].size)!==blob.size)throw Error('舊圖片同名衝突，已停止');
     if(!await equal(await (await fetchApi(t,API+'/files/'+encodeURIComponent(matches[0].id)+'?alt=media')).blob(),blob))throw Error('舊圖片同名衝突，已停止');uploaded=matches[0];break;
    }
-   const candidate=slideTimeName(r.timestampMs,tries+2);
+   const candidate=slideTimeName(r.timestampMs,tries+2,parsed.ext);
    if(await read('meta',key(r.videoId,candidate)))continue;
    r=await renamePendingRecord(r,candidate);continue;
   }
+  const mime=mimeForName(r.name);
   const props={slideId:r.slideId,timestampMs:String(r.timestampMs),source:r.source||'direct',mode:r.mode||'normal',capturedAt:r.capturedAt||new Date(r.modified).toISOString()};
   const boundary='dg_'+crypto.randomUUID().replace(/-/g,'');
-  const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name:r.name,mimeType:'image/png',parents:[dir],appProperties:props})+'\r\n--'+boundary+'\r\nContent-Type: image/png\r\n\r\n',blob,'\r\n--'+boundary+'--\r\n']);
+  const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'+JSON.stringify({name:r.name,mimeType:mime,parents:[dir],appProperties:props})+'\r\n--'+boundary+'\r\nContent-Type: '+mime+'\r\n\r\n',blob,'\r\n--'+boundary+'--\r\n']);
   uploaded=await (await fetchApi(t,UPLOAD+'?uploadType=multipart&fields=id,name,size,modifiedTime,appProperties',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+boundary},body})).json();
   if(!uploaded.id||uploaded.name!==r.name||Number(uploaded.size)!==blob.size)throw Error('Google Drive 未完整確認上傳');
   // Google Drive allows duplicate names. Detect a racing upload and preserve both images.
@@ -781,7 +901,7 @@ async function uploadOne(t,c,record){
    if(parsed.legacy)throw Error('舊版雲端檔名競爭，請人工檢查');
    const used=new Set((await children(t,dir)).map(f=>f.name));
    let newName='';for(let serial=2;serial<=9999;serial++){
-    const candidate=slideTimeName(r.timestampMs,serial);
+    const candidate=slideTimeName(r.timestampMs,serial,parsed.ext);
     if(!used.has(candidate)&&!await read('meta',key(r.videoId,candidate))){newName=candidate;break;}
    }
    if(!newName)throw Error('圖片名稱衝突無法解決');
@@ -798,22 +918,44 @@ async function arm(){if(await config()&&!await chrome.alarms.get('slides-sync'))
 async function reconcileAlarm(){
  if(await config()&&await pendingCount())await arm();else{await chrome.alarms.clear('slides-sync');if(await config()&&await pendingCount())await arm();}
 }
-async function flush(checkWhenEmpty=false){
+const SYNC_BATCH=5,SYNC_NOW_BATCH=30,SYNC_DEADLINE=2*60*1000;
+function syncFailureText(failures){
+ const first=failures.values().next().value;
+ return ((failures.size>1?failures.size+' 支影片有圖片無法同步，例如':'')+'「'+Array.from(first.title).slice(0,60).join('')+'」：'+first.message).slice(0,240);
+}
+// limit: background batches stay small; a manual sync drains more. The deadline keeps one
+// message well under Chrome's 5-minute service worker event limit; the alarm resumes the rest.
+async function flush(checkWhenEmpty=false,limit=SYNC_BATCH){
  const c=await config();if(!c)return state();
  const pending=await records('state','pending');
  if(!pending.length){await reconcileAlarm();if(checkWhenEmpty)await verifyConnection();return state();}
- syncRunning=true;let uploaded=0,verified=false,uploadedIds=new Set();
+ syncRunning=true;let uploaded=0,verified=false;const uploadedIds=new Set(),ready=new Set(),blocked=new Set(),failures=new Map(),startedAt=Date.now();
  try{
   const t=await auth(c);await checkRoot(t,c);verified=true;
   await updateHealth({lastCheckedAt:Date.now(),checkError:''});
-  // Mark the batch durably BEFORE calling Drive, closing the crash window between upload and index scheduling.
-  await markIndexDirty(new Set(pending.slice(0,5).map(r=>r.videoId)),false);
-  for(const r of pending.slice(0,5)){await uploadOne(t,c,r);uploaded++;uploadedIds.add(r.videoId);}
-  await updateHealth({syncError:'',...(uploaded?{lastUploadedAt:Date.now(),lastUploadCount:uploaded}:{})});
-  await chrome.storage.local.set({lastSync:'同步批次完成 '+new Date().toLocaleString()});
+  for(const r of pending){
+   if(uploaded>=limit||Date.now()-startedAt>SYNC_DEADLINE)break;
+   const vid=r.videoId;if(blocked.has(vid))continue;
+   try{
+    if(!ready.has(vid)){
+     // A folder problem blocks every image of this video, so test it once.
+     try{await ensureVideoDir(t,c,vid,r.title);}catch(e){blocked.add(vid);throw e;}
+     // Mark durably BEFORE uploading, closing the crash window between upload and index scheduling.
+     await markIndexDirty([vid],false);ready.add(vid);
+    }
+    await uploadOne(t,c,r);uploaded++;uploadedIds.add(vid);
+   }catch(e){
+    if(isGlobalError(e))throw e;
+    // The cached folder may have been deleted meanwhile; look it up again next time.
+    if(e?.status===404){videoDirCache.delete(vid);videoDirsListCache.delete(c.root+':'+vid);blocked.add(vid);}
+    if(!failures.has(vid))failures.set(vid,{title:r.title||vid,message:String(e?.message||e)});
+   }
+  }
+  await updateHealth({syncError:failures.size?syncFailureText(failures):'',syncErrorKind:failures.size?'video':'',...(uploaded?{lastUploadedAt:Date.now(),lastUploadCount:uploaded}:{})});
+  await chrome.storage.local.set({lastSync:(failures.size?'部分圖片待處理 ':'同步批次完成 ')+new Date().toLocaleString()});
  }catch(e){
   const message=String(e?.message||e).slice(0,240);
-  await updateHealth({syncError:message,...(!verified?{checkError:message}:{}),...(uploaded?{lastUploadedAt:Date.now(),lastUploadCount:uploaded}:{})});
+  await updateHealth({syncError:message,syncErrorKind:'global',...(!verified?{checkError:message}:{}),...(uploaded?{lastUploadedAt:Date.now(),lastUploadCount:uploaded}:{})});
   await chrome.storage.local.set({lastSync:'待同步：'+message});
  }finally{syncRunning=false;if(uploadedIds.size)try{await markIndexDirty(uploadedIds);}catch(e){await updateHealth({indexError:'索引排程失敗：'+String(e?.message||e).slice(0,160)}).catch(()=>{});}await reconcileAlarm();}
  return state();
@@ -827,14 +969,14 @@ function requestImmediateSync(){
    for(let round=0;round<3;round++){
     const before=await pendingCount();if(!before)break;
     const result=await flush();
-    if(result.syncError){automaticRetryAfter=Date.now()+60000;break;}
-    if(result.pending>=before)break;
+    // One stuck video reports an error while others still progress; back off only when stalled.
+    if(result.pending>=before){if(result.syncError)automaticRetryAfter=Date.now()+60000;break;}
    }
   }catch(_){automaticRetryAfter=Date.now()+60000;}
   finally{immediateSyncQueued=false;}
  }).catch(()=>{immediateSyncQueued=false;});
 }
-chrome.alarms.onAlarm.addListener(a=>{if(a.name==='slides-sync')void queue(flush).catch(()=>{});if(a.name==='slides-index')void queue(syncCloudIndex).catch(()=>{});});
+chrome.alarms.onAlarm.addListener(a=>{if(a.name==='slides-sync')void queue(()=>flush()).catch(()=>{});if(a.name==='slides-index')void queue(syncCloudIndex).catch(()=>{});});
 const resumePending=()=>void queue(async()=>{
  const pending=await records('state','pending');
  if(pending.length&&await config()){
@@ -902,9 +1044,19 @@ async function clearSyncedCache(){
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
  if(sender.id!==chrome.runtime.id||!m||typeof m.type!=='string')return false;
  const options=sender.url===chrome.runtime.getURL('options.html'),yt=/^https:\/\/(?:www|m)\.youtube\.com\//.test(sender.url||'');
- if(!options&&!yt)return false;if(['connect','logout','reauthorize','syncNow','details','verify','previewNames','migrateNames','storageStats','clearSyncedCache'].includes(m.type)&&!options)return false;
- if(['put','get','list','deleteSlide'].includes(m.type)&&(!ID.test(m.videoId||'')||(['put','get','deleteSlide'].includes(m.type)&&!NAME.test(m.name||'')))){reply({ok:false,error:'Invalid video or filename'});return false;}
+ if(!options&&!yt)return false;if(['jobSubmit','jobList','jobCancelQueued','bridgeSettings','bridgeSet','bridgePoll'].includes(m.type)&&!options)return false;if(['jobClaim','jobReport','panelJobList','panelJobSubmit'].includes(m.type)&&(!yt||sender.frameId!==0))return false;if(['connect','logout','reauthorize','syncNow','details','verify','previewNames','migrateNames','storageStats','clearSyncedCache'].includes(m.type)&&!options)return false;
+ if(['put','get','list','listLocal','deleteSlide','loadNotes','saveNotes'].includes(m.type)&&(!ID.test(m.videoId||'')||(['put','get','deleteSlide'].includes(m.type)&&!NAME.test(m.name||'')))){reply({ok:false,error:'Invalid video or filename'});return false;}
  (async()=>{let data;switch(m.type){
+ case 'bridgeSettings':data=await bridgeSettings();break;
+ case 'bridgeSet':data=await bridgeSet(m);break;
+ case 'bridgePoll':await bridgePoll();data=await bridgeSettings();break;
+ case 'jobSubmit':data=await jobSubmit({url:m.url,mode:m.mode,interval:m.interval,format:m.format});jobArm();break;
+ case 'jobList':data=await jobRead();break;
+ case 'panelJobSubmit':data=await jobSubmit({url:m.url,mode:m.mode,interval:m.interval,format:m.format});jobArm();data={id:data.id,state:data.state};break;
+ case 'panelJobList':data=(await jobRead()).slice(-12).reverse().map(({videoId,title,state,progress,count,error})=>({videoId,title,state,progress,count,error}));break;
+ case 'jobCancelQueued':data=await jobCancelQueued(m.jobId);break;
+ case 'jobClaim':data=await jobClaim(sender);break;
+ case 'jobReport':data=await jobReport(m,sender);break;
  case 'status':data=await state();break;
  case 'details':data=await details();break;
  case 'verify':data=await queue(verifyConnection);break;
@@ -918,8 +1070,11 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
  case 'reauthorize':data=await queue(reauthorize);break;
  case 'put':data=await queueWrite(()=>put(m));try{await arm();}catch(_){}requestImmediateSync();break;
  case 'deleteSlide':data=await queue(()=>deleteSlide(m));break;
+ case 'loadNotes':data=await loadNotes(m.videoId);break;
+ case 'saveNotes':data=await queue(()=>saveNotes(m));break;
+ case 'listLocal':data=await listLocal(m.videoId);break;
  case 'list':data=await queue(()=>catalog(m.videoId));break;
- case 'get':data=await queue(()=>get(m));break;
+ case 'get':data=await get(m);break;
  case 'index':data=await queue(index);break;
  case 'indexQuick':data=await queue(indexQuick);break;
  case 'historySnapshot':data=await historySnapshot();break;
@@ -927,6 +1082,6 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
 
  case 'rebuildIndex':data=await queue(rebuildIndex);break;
  case 'sync':data=await queue(flush);break;
- case 'syncNow':data=await queue(()=>flush(true));break;
+ case 'syncNow':data=await queue(()=>flush(true,SYNC_NOW_BATCH));break;
  default:throw Error('Unsupported operation');}reply({ok:true,data});})().catch(e=>reply({ok:false,error:String(e.message||e).slice(0,240)}));return true;
 });

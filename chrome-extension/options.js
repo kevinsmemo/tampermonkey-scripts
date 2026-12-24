@@ -71,7 +71,7 @@ function draw(s){
  $('createNew').disabled=busy||!s.clientConfigured||s.connected;
  $('useVisible').disabled=busy||!s.clientConfigured||s.connected;
 
- message($('health'),s.checkError||s.syncError?('最近錯誤：'+[s.checkError,s.syncError].filter((v,i,a)=>v&&a.indexOf(v)===i).join('；')+'。已寫入本機的圖片會保留，請檢查連線或重新授權。'):s.lastSync||'',!!(s.checkError||s.syncError));
+ message($('health'),s.checkError||s.syncError?('最近錯誤：'+[s.checkError,s.syncError].filter((v,i,a)=>v&&a.indexOf(v)===i).join('；')+(!s.checkError&&s.syncErrorKind==='video'?'。圖片仍保留在本機，其他影片不受影響；請檢查這支影片的雲端資料夾，重新授權無法解決此問題。':'。已寫入本機的圖片會保留，請檢查連線或重新授權。')):s.lastSync||'',!!(s.checkError||s.syncError));
  syncCacheButtons();
  namingButtons();
 }
@@ -131,7 +131,7 @@ async function run(type,data){
   }else if(type==='verify'){
    message(outEl,'連線與資料夾檢查正常。');
   }else{
-   message(outEl,s.syncError||s.checkError?'同步尚未完成，請查看最近錯誤。':s.pending?'已完成本次批次，剩餘 '+s.pending+' 張將繼續補傳。':'無待同步圖片。',!!(s.syncError||s.checkError));
+   message(outEl,s.syncError||s.checkError?(!s.checkError&&s.syncErrorKind==='video'?'部分圖片無法同步，尚有 '+s.pending+' 張待傳，請查看最近錯誤。':'同步尚未完成，請查看最近錯誤。'):s.pending?'已完成本次批次，剩餘 '+s.pending+' 張將繼續補傳。':'無待同步圖片。',!!(s.syncError||s.checkError));
   }
  }catch(e){
   message(snapshot?.connected?$('result'):$('loginResult'),e.message,true);
@@ -219,7 +219,7 @@ $('checkUpdate').onclick=async()=>{
   if(!granted){message($('updateResult'),'未授權讀取 GitHub 版本資訊，可直接下載 ZIP。');return;}
   const response=await fetch('https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/chrome-extension-alpha/chrome-extension/manifest.json',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(12000)});
   if(!response.ok)throw Error('GitHub HTTP '+response.status);const info=await response.json();
-  if(info.manifest_version!==3||info.name!==chrome.runtime.getManifest().name||typeof info.version!=='string')throw Error('無法辨識遠端套件');
+  if(info.manifest_version!==3||info.key!==chrome.runtime.getManifest().key||typeof info.version!=='string')throw Error('無法辨識遠端套件');
   const cmp=compareVersion(info.version,version);
   message($('updateResult'),cmp>0?'有新版 v'+info.version+'，請下載 ZIP 並覆蓋更新。':cmp===0?'目前已是最新版 v'+version+'。':'目前版本較遠端版本新。');
  }catch(e){message($('updateResult'),'檢查失敗：'+e.message,true);}
@@ -269,3 +269,31 @@ $('rebuildIndex').onclick=async()=>{
 void display();namingButtons();void refreshStorageStats();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){void display();void refreshStorageStats();}});
 setInterval(()=>{if(!document.hidden)void display();},5000);
+
+// Capture jobs dashboard. Local bridge is separately opt-in.
+const jobLabels={queued:'排隊中',opening:'載入影片',running:'掃描中',paused:'已暫停',saving:'儲存本機',completed:'本機完成',failed:'失敗',interrupted:'中斷',cancelled:'已取消'};
+let jobListBusy=false;
+async function drawJobs(){if(jobListBusy)return;jobListBusy=true;try{
+ const jobs=await rpc('jobList'),list=$('jobList'),frag=document.createDocumentFragment();
+ for(const j of [...jobs].reverse()){
+  const row=document.createElement('div');row.className='metric';
+  const title=document.createElement('strong');title.textContent=j.title||j.videoId;
+  const status=document.createElement('div');status.className='muted';status.textContent=`${jobLabels[j.state]||j.state} · ${j.mode==='subtitle'?'字幕':'投影片'} · ${j.progress.toFixed(1)}% · ${j.count} 張${j.error?' · '+j.error:''}`;
+  const progress=document.createElement('progress');progress.max=100;progress.value=j.progress;progress.style.width='100%';
+  const actions=document.createElement('div');actions.className='row';
+  if(j.tabId!=null&&['opening','running','paused','saving'].includes(j.state)){const open=document.createElement('button');open.type='button';open.textContent='開啟工作分頁';open.onclick=async()=>{try{await chrome.tabs.update(j.tabId,{active:true});}catch(_){message($('jobMessage'),'工作分頁已不存在，請重新提交任務。',true);}};actions.append(open);}
+  if(j.state==='queued'){const cancel=document.createElement('button');cancel.type='button';cancel.textContent='取消排隊';cancel.onclick=async()=>{try{await rpc('jobCancelQueued',{jobId:j.id});await drawJobs();}catch(e){message($('jobMessage'),e.message,true);}};actions.append(cancel);}
+  row.append(title,status,progress,actions);frag.append(row);
+ }
+ if(!jobs.length){const empty=document.createElement('div');empty.className='muted';empty.textContent='尚無擷取任務';frag.append(empty);}list.replaceChildren(frag);
+ }catch(e){message($('jobMessage'),e.message,true);}finally{jobListBusy=false;}}
+$('jobForm').onsubmit=async e=>{e.preventDefault();$('jobSubmit').disabled=true;try{await rpc('jobSubmit',{url:$('jobUrl').value,mode:$('jobMode').value,interval:Number($('jobInterval').value),format:$('jobFormat').value});$('jobUrl').value='';message($('jobMessage'),'已加入擷取任務');await drawJobs();}catch(e){message($('jobMessage'),e.message,true);}finally{$('jobSubmit').disabled=false;}};
+void drawJobs();setInterval(()=>{if(!document.hidden)void drawJobs();},2000);
+
+// Local bridge: explicit permission and opt-in, token never rendered back.
+function showBridge(s){message($('bridgeStatus'),!s.enabled?'未啟用':s.error?'連線錯誤：'+s.error:s.lastOk?'最近連線：'+formatTime(s.lastOk):'已啟用，等待連線',!!s.error);}
+async function refreshBridge(){try{showBridge(await rpc('bridgeSettings'));}catch(e){message($('bridgeStatus'),e.message,true);}}
+$('bridgeEnable').onclick=async()=>{try{const token=$('bridgeToken').value.trim();if(!/^[a-f0-9]{64}$/.test(token))throw Error('金鑰格式錯誤');if(!await chrome.permissions.request({origins:['http://127.0.0.1/*']}))throw Error('未授權本機連線');showBridge(await rpc('bridgeSet',{enabled:true,token}));$('bridgeToken').value='';}catch(e){message($('bridgeStatus'),e.message,true);}};
+$('bridgeDisable').onclick=async()=>{try{showBridge(await rpc('bridgeSet',{enabled:false}));}catch(e){message($('bridgeStatus'),e.message,true);}};
+$('bridgeCheck').onclick=async()=>{try{showBridge(await rpc('bridgePoll'));}catch(e){message($('bridgeStatus'),e.message,true);}};
+void refreshBridge();setInterval(()=>{if(!document.hidden)void refreshBridge();},5000);

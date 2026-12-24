@@ -1,0 +1,28 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+const store={},tabs=new Map(),ev=()=>({addListener(){}});let next=0;
+const chrome={storage:{local:{get:async k=>({[k]:structuredClone(store[k])}),set:async x=>Object.assign(store,structuredClone(x))}},tabs:{create:async o=>{const tab={id:++next,...o};tabs.set(tab.id,tab);return tab;},update:async(id,o)=>{Object.assign(tabs.get(id),o);return tabs.get(id);},get:async id=>{if(!tabs.has(id))throw Error('missing');return tabs.get(id);},onRemoved:ev(),onUpdated:ev()},alarms:{create:async()=>{},onAlarm:ev()},runtime:{onStartup:ev(),onInstalled:ev()}};
+const ctx=vm.createContext({chrome,crypto,URL,Date,structuredClone,console});
+vm.runInContext(fs.readFileSync(__dirname+'/jobs.js','utf8'),ctx);
+const call=(expr)=>vm.runInContext(expr,ctx);const sender=j=>({tab:{id:j.tabId},url:j.url});
+const make=(id)=>({url:'https://www.youtube.com/watch?v='+id,mode:'slides',interval:2,format:'png'});
+(async()=>{
+ assert.equal(ctx.jobVideoId('https://youtu.be/abcdefghijk'),'abcdefghijk');
+ assert.equal(ctx.jobVideoId('https://www.youtube.com/shorts/abcdefghijk'),'abcdefghijk');
+ assert.throws(()=>ctx.jobVideoId('https://youtube.com.evil.test/watch?v=abcdefghijk'));
+ assert.throws(()=>ctx.jobVideoId('https://youtu.be/abcdefghijk/extra'));
+ let a=await ctx.jobSubmit(make('abcdefghijk'));assert.equal(a.state,'opening');assert.equal(tabs.get(a.tabId).active,false);
+ let b=await ctx.jobSubmit(make('lmnopqrstuv'));assert.equal(b.state,'queued');assert.equal(tabs.size,1);
+ await assert.rejects(ctx.jobSubmit(make('abcdefghijk')));
+ assert.equal(await ctx.jobClaim({tab:{id:999},url:a.url}),null);
+ assert.equal((await ctx.jobClaim(sender(a))).id,a.id);
+ assert.equal(await ctx.jobReport({jobId:a.id,state:'running',progress:45,count:2},sender(a)),true);
+ await ctx.jobReport({jobId:a.id,state:'saving',progress:100,count:4},sender(a));
+ assert.equal(await ctx.jobReport({jobId:a.id,state:'running',progress:50,count:2},sender(a)),false);
+ assert.equal((await ctx.jobRead()).find(j=>j.id===b.id).state,'queued');
+ await ctx.jobReport({jobId:a.id,state:'completed',progress:100,count:4},sender(a));
+ b=(await ctx.jobRead()).find(j=>j.id===b.id);assert.equal(b.state,'opening');assert.equal(tabs.size,2);
+ let c=await ctx.jobSubmit(make('12345678901'));assert.equal(c.state,'queued');await ctx.jobCancelQueued(c.id);assert.equal((await ctx.jobRead()).find(j=>j.id===c.id).state,'cancelled');
+ await ctx.jobReport({jobId:b.id,state:'running',progress:25,count:1},sender(b));await ctx.jobInterrupted(b.tabId,'closed');assert.equal((await ctx.jobRead()).find(j=>j.id===b.id).state,'interrupted');
+ let d=await ctx.jobSubmit(make('22222222222'));await ctx.jobStartup();assert.equal((await ctx.jobRead()).find(j=>j.id===d.id).state,'interrupted');
+ console.log('PASS: URL validation, duplicate rejection, inactive tab, serialized queue, sender binding, progress, save gate, next job, cancellation, interruption, restart');
+})().catch(e=>{console.error(e);process.exitCode=1;});

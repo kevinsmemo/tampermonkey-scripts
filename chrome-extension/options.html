@@ -44,6 +44,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(-
 .message{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;color:var(--muted);margin-top:10px}
 .message:empty{display:none}
 .message[data-error=true]{color:var(--bad)}
+#jobSubmit{margin:14px 0 12px}
 [hidden]{display:none!important}
 footer{font-size:12px;color:var(--muted);text-align:center;margin-top:6px}
 @media(max-width:520px){main{padding:18px 14px}.card{padding:16px}.metrics{grid-template-columns:1fr}}
@@ -53,6 +54,26 @@ footer{font-size:12px;color:var(--muted);text-align:center;margin-top:6px}
   <div><h1>YouTube Slides Extractor</h1><div class="muted">Google Drive 同步與本機空間</div></div>
   <span class="badge" id="version">—</span>
 </header>
+
+<section class="card" aria-labelledby="jobsHeading">
+  <h2 id="jobsHeading">網址擷取任務（測試版）</h2>
+  <p class="muted">貼上網址後自動開啟背景分頁，依序快速掃描。完成代表原圖已儲存在本機，雲端同步另依既有機制進行。</p>
+  <form id="jobForm">
+    <label for="jobUrl">YouTube 網址</label><input id="jobUrl" class="field" type="url" required placeholder="https://www.youtube.com/watch?v=...">
+    <div class="row"><label>模式 <select id="jobMode"><option value="slides">投影片</option><option value="subtitle">硬字幕</option></select></label>
+    <label>間隔 <select id="jobInterval"><option value="1">1 秒</option><option value="2" selected>2 秒</option><option value="3">3 秒</option><option value="5">5 秒</option><option value="10">10 秒</option></select></label>
+    <label>格式 <select id="jobFormat"><option value="png">PNG</option><option value="webp">WebP</option></select></label></div>
+    <button class="primary" id="jobSubmit" type="submit">新增擷取任務</button>
+  </form>
+  <div id="jobMessage" class="message" role="status"></div>
+  <details><summary>本機 API / MCP 連線（選用）</summary>
+   <p class="muted">先啟動 local_bridge.py；服務僅監聽 127.0.0.1:8765。金鑰請勿分享。</p>
+   <input id="bridgeToken" class="field" type="password" placeholder="本機橋接金鑰" autocomplete="off">
+   <div class="row"><button id="bridgeEnable" type="button">啟用橋接</button><button id="bridgeDisable" type="button">停用</button><button id="bridgeCheck" type="button">立即檢查</button></div>
+   <div id="bridgeStatus" class="message" role="status"></div>
+  </details>
+  <div id="jobList" style="display:grid;gap:8px;margin-top:12px" aria-live="polite"></div>
+</section>
 
 <!-- 已連線主卡 -->
 <section class="card" id="connectedCard" aria-labelledby="syncHeading">
