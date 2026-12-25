@@ -37,5 +37,43 @@ const many=(v,n)=>Array.from({length:n},(_,i)=>[v,v[0]+i]);
   assert.deepEqual([...e.store.indexDirtyIds],[A]);assert.ok(e.store.indexRetryAt>Date.now());assert.equal(e.store.syncHealth.indexError,'衝突');
   e.store.indexDirtyIds=[A,B];e.store.indexDirtyFirstAt=e.store.indexDirtyLastAt=1;e.store.indexRetryAt=0;
   e.ctx.allVideoFolders=async()=>{throw http(503);};await e.ctx.syncCloudIndex();assert.equal(saved,1);assert.deepEqual([...e.store.indexDirtyIds],[A,B]);}
+ // Keep time deterministic at the exact boundary and exercise both checks before PATCH.
+ {
+  const {ctx,store}=load(),week=7*86400000,folderId='folder123456';
+  let now=1700000000000,patches=0,reads=0,pending=false,page={files:[]};
+  ctx.Date=class extends Date{static now(){return now;}};
+  store.config.scope='https://www.googleapis.com/auth/drive';
+  const row={videoId:A,count:0,folderId};
+  const dir={id:folderId,mimeType:'application/vnd.google-apps.folder',ownedByMe:true,shared:false,
+   trashed:false,parents:['root'],appProperties:{youtubeVideoId:A},modifiedTime:new Date(now).toISOString()};
+  ctx.loadRootIndex=async()=>({videos:[row]});
+  ctx.records=async()=>pending?[{state:'pending'}]:[];
+  ctx.json=async(t,path,opts)=>{
+   if(opts){
+    assert.equal(opts.method,'PATCH');assert.deepEqual(JSON.parse(opts.body),{trashed:true});
+    assert.equal(path,'/files/'+folderId+'?fields=id,trashed');
+    assert.deepEqual([...store.indexDirtyIds],[A]);patches++;return {id:folderId,trashed:true};
+   }
+   if(path.startsWith('/files?')){reads++;return page;}
+   return dir;
+  };
+  const run=()=>ctx.cleanEmptyFolders();
+  await run();now+=week;await run();assert.equal(patches,0);
+  now++;pending=true;await run();pending=false;await run();
+  assert.equal(patches,0);
+  for(const blocked of [{files:[{id:'note'}]},{files:[],nextPageToken:'more'},{files:[],incompleteSearch:true},{}]){
+   now+=week+1;page=blocked;await run();page={files:[]};await run();assert.equal(patches,0);
+  }
+  for(const change of [{shared:true},{ownedByMe:false},{parents:['other']},{appProperties:{youtubeVideoId:B}},{trashed:true}]){
+   const original={...dir};now+=week+1;Object.assign(dir,change);await run();Object.assign(dir,original);await run();assert.equal(patches,0);
+  }
+  now+=week+1;dir.modifiedTime=new Date(now).toISOString();await run();assert.equal(patches,0);
+  now+=week+1;const initial=reads;
+  ctx.records=async()=>reads===initial+2?[{state:'pending'}]:[];
+  await run();assert.equal(patches,0);
+  await run();now+=week+1;await run();assert.equal(patches,1);
+  assert.equal(Object.keys(store.emptySince).length,0);
+  console.log('PASS: seven-day grace, child files, incomplete lists, identity, ownership, pending race and trash reconciliation');
+ }
  console.log('PASS: bad video/image isolated, folder tested once, global errors stop, 404 rechecks, batch limits, index isolated');
 })().catch(e=>{console.error(e);process.exitCode=1;});

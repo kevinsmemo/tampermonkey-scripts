@@ -977,6 +977,69 @@ function requestImmediateSync(){
  }).catch(()=>{immediateSyncQueued=false;});
 }
 chrome.alarms.onAlarm.addListener(a=>{if(a.name==='slides-sync')void queue(()=>flush()).catch(()=>{});if(a.name==='slides-index')void queue(syncCloudIndex).catch(()=>{});});
+// Folder timestamps do not tell us when the last child disappeared.
+const EMPTY_GRACE=7*86400000;
+async function emptyFolderStamp(t,c,v){
+ const dir=await json(t,'/files/'+encodeURIComponent(v.folderId)+'?fields=id,mimeType,parents,trashed,ownedByMe,shared,modifiedTime,appProperties');
+ if(dir.id!==v.folderId||dir.mimeType!==FOLDER||dir.trashed!==false||dir.ownedByMe!==true||
+    dir.shared!==false||dir.parents?.length!==1||dir.parents[0]!==c.root||
+    dir.appProperties?.[VIDEO_KEY]!==v.videoId||!Date.parse(dir.modifiedTime))return null;
+ // Include notes, subfolders and unknown files. An incomplete response proves nothing.
+ const p=new URLSearchParams({q:qstr(dir.id)+' in parents and trashed = false',pageSize:'1',fields:'files(id),nextPageToken,incompleteSearch'});
+ const page=await json(t,'/files?'+p);
+ if(page.incompleteSearch||page.nextPageToken||!Array.isArray(page.files)||page.files.length)return null;
+ if((await records('videoId',v.videoId)).some(r=>r.state!=='cloud'))return null;
+ return dir.modifiedTime;
+}
+async function cleanEmptyFolders(){
+ const c=await config();
+ // drive.file can hide children created outside the extension.
+ if(!c||c.scope!==ALL_SCOPE)return;
+ const t=await auth(c);await checkRoot(t,c);
+ const snapshot=await loadRootIndex(t,c);
+ const previous=(await chrome.storage.local.get('emptySince')).emptySince||{};
+ const next={},errors=[];
+ for(const v of snapshot?.videos||[]){
+  if(v.count!==0||!/^[-\w]{10,}$/.test(v.folderId)||v.folderId===c.root||
+     snapshot.videos.some(x=>x!==v&&x.folderId===v.folderId))continue;
+  const k=JSON.stringify([c.owner,c.root,v.videoId,v.folderId]);
+  try{
+   const stamp=await emptyFolderStamp(t,c,v);
+   if(!stamp)continue;
+   const now=Date.now(),old=previous[k];
+   if(old?.stamp!==stamp||!Number.isSafeInteger(old.since)||old.since<=0||old.since>now){
+    next[k]={stamp,since:now};continue;
+   }
+   if(now-old.since<=EMPTY_GRACE){next[k]=old;continue;}
+   const latest=await loadRootIndex(t,c);
+   const matches=latest?.videos.filter(x=>x.folderId===v.folderId);
+   if(matches?.length!==1||matches[0].videoId!==v.videoId||matches[0].count!==0)continue;
+   // Persist reconciliation before PATCH so an interrupted response cannot strand either index.
+   await markIndexDirty([v.videoId]);
+   await queueWrite(async()=>{
+    if(await emptyFolderStamp(t,c,v)!==stamp)return;
+    videoDirCache.delete(v.videoId);videoDirsListCache.delete(c.root+':'+v.videoId);
+    const result=await json(t,'/files/'+encodeURIComponent(v.folderId)+'?fields=id,trashed',{
+     method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({trashed:true})
+    });
+    if(result.id!==v.folderId||!result.trashed)throw Error('未確認資料夾已移至垃圾桶');
+   });
+  }catch(e){
+   if(isGlobalError(e))throw e;
+   errors.push(v.videoId+' '+e.message);
+  }
+ }
+ await chrome.storage.local.set({emptySince:next});
+ if(errors.length)throw Error(errors.join('；'));
+}
+function armCleanup(){
+ return chrome.alarms.create('slides-cleanup',{delayInMinutes:1,periodInMinutes:1440});
+}
+chrome.alarms.onAlarm.addListener(a=>{
+ if(a.name==='slides-cleanup')void queue(cleanEmptyFolders).catch(e=>console.error('投影片空資料夾清理失敗',e));
+});
+chrome.runtime.onStartup.addListener(armCleanup);
+chrome.runtime.onInstalled.addListener(armCleanup);
 const resumePending=()=>void queue(async()=>{
  const pending=await records('state','pending');
  if(pending.length&&await config()){
