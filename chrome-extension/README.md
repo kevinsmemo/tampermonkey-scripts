@@ -1,4 +1,8 @@
-# YouTube Slides Extractor — Chrome Extension v0.8.16
+# YouTube Slides Extractor — Chrome Extension v0.8.17
+
+## v0.8.17 — 新手操作導覽
+- 更新後第一次開啟 YouTube 影片時，以 7 個步驟標出開始擷取、面板、裁切與截圖、擷取方式、匯出、Google Drive 與分頁。可隨時略過，不會自動開始擷取，也不擋影片操作；全螢幕與背景擷取分頁不顯示。
+- 完成或略過後不再出現；設定頁「進階」的「操作導覽」可重看。測試：`node test-tour.cjs`。
 
 ## v0.8.16 — 移除設定頁重複功能
 - 設定頁移除「從網址擷取」，改由 YouTube 面板的「網址擷取」統一處理；取消排隊功能移到面板，未完成的任務一律列出，並移除「完整任務管理」連結。

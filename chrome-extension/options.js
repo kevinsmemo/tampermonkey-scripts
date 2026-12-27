@@ -148,6 +148,12 @@ $('logout').onclick=()=>{
 $('sync').onclick=()=>void run('syncNow');
 $('verify').onclick=()=>void run('verify');
 
+// Same key as TOUR_KEY in content.js; open YouTube tabs react to its removal.
+$('replayTour').onclick=async()=>{
+ try{await chrome.storage.local.remove('dg-slides-tour-seen-v1');message($('tourResult'),'切換到任一 YouTube 影片分頁，就會開始導覽。');}
+ catch(e){message($('tourResult'),'無法重設導覽：'+e.message,true);}
+};
+
 // 套件更新檢查
 function compareVersion(a,b){if(!/^\d+(?:\.\d+){1,3}$/.test(a)||!/^\d+(?:\.\d+){1,3}$/.test(b))throw Error('無法辨識版本格式');const aa=a.split('.').map(Number),bb=b.split('.').map(Number);for(let i=0;i<Math.max(aa.length,bb.length);i++){const n=(aa[i]||0)-(bb[i]||0);if(n)return Math.sign(n);}return 0;}
 $('checkUpdate').onclick=async()=>{

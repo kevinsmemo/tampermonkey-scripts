@@ -1,0 +1,8 @@
+{
+  "name": "SlideShelf",
+  "shortDescriptionZh": "播放影片時自動擷取投影片，存成圖片、ZIP 或 PDF，也可以備份到自己的 Google Drive。適用於 YouTube。",
+  "version": "1.0.0",
+  "storePublicKey": "",
+  "oauthClientId": "",
+  "privacyUrl": ""
+}

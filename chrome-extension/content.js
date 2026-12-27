@@ -143,7 +143,37 @@
   function pillOffsets(pos,{width,height,pillWidth,pillHeight}){
     return {right:clamp(pos.right,8,Math.max(8,width-pillWidth-8)),bottom:clamp(pos.bottom,8,Math.max(8,height-pillHeight-8))};
   }
-  if(typeof module!=='undefined'&&module.exports){module.exports={pillOffsets,PILL_HOME,FS_HOME,createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
+  // First-run tour. Steps only point at controls; they never start a capture.
+  const TOUR_STEPS=[
+    {target:'#quickLive',title:'開始擷取',text:'這個工具會把影片裡的投影片存成圖片。按下後播放影片，畫面換頁時就會自動截圖，再按一次停止。'},
+    {target:'#toggle',title:'Slides 面板',text:'點一下開關面板，拖曳可以移動位置。全螢幕時會縮成小按鈕「‹」，點它就能展開。'},
+    {target:'.action-grid',panel:true,title:'裁切與截圖',text:'用「裁切範圍」框出要截的區域，例如避開講者畫面。想立刻截一張，按「截圖」或 Alt+S。'},
+    {target:'.seg',panel:true,title:'兩種擷取方式',text:'「即時自動擷取」會邊播邊截。「快速掃描」不用看完影片，會自動掃過整部或指定區間。'},
+    {target:'.toolbar',panel:true,title:'匯出圖片',text:'截好的圖片會列在這裡。勾選要留的，按「匯出 ZIP」就能下載到電腦，也可以存成 PDF。不需要登入。'},
+    {target:'#cloudBar',panel:true,title:'雲端備份（選用）',text:'想在別台電腦也看得到圖片，可以按「設定」登入 Google Drive，之後會自動備份。不登入也能正常使用。'},
+    {target:'#viewTabs',panel:true,title:'更多功能',text:'「網址擷取」可以一次貼上多個網址，在背景依序擷取。「歷史紀錄」可以找回擷取過的影片。想重看導覽，到設定頁的「進階」。'}
+  ];
+  // The card goes beside the panel or pills so it never covers what it explains.
+  function tourPlacement(target,area,card,view){
+    const gap=12,edge=8,available=view.height-2*edge;
+    // Pause when even a small scrollable card would block the control.
+    if(available<64||view.width<2*edge+64)return null;
+    const height=Math.min(card.height,available);
+    const fit=(left,top,h=height)=>({
+      left:clamp(left,edge,Math.max(edge,view.width-card.width-edge)),
+      top:clamp(top,edge,view.height-h-edge),
+      ...(h<card.height?{maxHeight:h}:{})
+    });
+    if(area.left-gap-card.width>=edge)return fit(area.left-gap-card.width,target.top);
+    if(area.right+gap+card.width<=view.width-edge)return fit(area.right+gap,target.top);
+    const below=Math.min(available,view.height-edge-target.bottom-gap);
+    const above=Math.min(available,target.top-gap-edge);
+    const down=below>=height||(above<height&&below>=above);
+    const h=Math.min(height,down?below:above);
+    if(h<Math.min(64,card.height))return null;
+    return fit(target.right-card.width,down?target.bottom+gap:target.top-gap-h,h);
+  }
+  if(typeof module!=='undefined'&&module.exports){module.exports={pillOffsets,tourPlacement,TOUR_STEPS,PILL_HOME,FS_HOME,createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
   if(window.top!==window.self||document.getElementById('dg-slides-host'))return;
   const extVersion=chrome.runtime?.getManifest?.()?.version||'0.5.0';
   let jobProbePending=true,assignedJob=null,quickLivePending=null;
@@ -290,6 +320,14 @@
   .histtitle{flex:1;min-width:0;overflow-wrap:anywhere;font-weight:600;font-size:12.5px}
   .histcount{white-space:nowrap;color:#93c5fd;font-size:12px}
   .histmeta{color:#8b9bb4;font-size:11px;margin-top:3px}
+
+  #tourRing{position:fixed;z-index:3;pointer-events:none;border:2px solid #fbbf24;border-radius:12px;box-shadow:0 0 0 4px rgba(251,191,36,.28)}
+  #tour{position:fixed;overflow:auto;overscroll-behavior:contain;z-index:4;width:min(280px,calc(100vw - 16px));background:#181e27;border:1px solid #fbbf24;border-radius:12px;padding:12px 13px;box-shadow:0 12px 38px rgba(0,0,0,.55)}
+  #tourTitle{font-size:14px;font-weight:700}
+  #tourText{margin:4px 0 10px;color:#d6deeb;line-height:1.55}
+  #tourStep{font-variant-numeric:tabular-nums}
+  .tour-actions{display:flex;align-items:center;gap:6px}
+  :is(#tour,#tourRing)[hidden],:host([data-pill]) :is(#tour,#tourRing){display:none}
 
   #lightbox{position:fixed;inset:0;z-index:2147483647;background:rgba(8,11,17,.9);backdrop-filter:blur(4px);display:flex;flex-direction:column;padding:16px;gap:12px}
   #lightbox[hidden]{display:none}
@@ -493,6 +531,19 @@
       ]]
     ]]
   ]],
+  ["div",{"id":"tourRing","hidden":""},[]],
+  ["div",{"id":"tour","hidden":"","role":"dialog","aria-labelledby":"tourTitle","aria-describedby":"tourText"},[
+    ["div",{"aria-live":"polite"},[
+      ["div",{"id":"tourTitle"},[]],
+      ["div",{"id":"tourText"},[]]
+    ]],
+    ["div",{"class":"tour-actions"},[
+      ["span",{"id":"tourStep","class":"muted grow"},[]],
+      ["button",{"id":"tourSkip","type":"button","class":"ghost sm"},["略過"]],
+      ["button",{"id":"tourBack","type":"button","class":"sm"},["上一步"]],
+      ["button",{"id":"tourNext","type":"button","class":"primary sm"},["下一步"]]
+    ]]
+  ]],
   ["div",{"id":"quickLiveNotice","role":"status","aria-live":"polite","hidden":""},[]],
   ["div",{"class":"right","id":"floatingActions","role":"group","aria-label":"Slides 擷取控制","data-running":"false"},[
     ["button",{"id":"quickLive","type":"button","aria-pressed":"false","aria-label":"開始目前影片的即時自動擷取","title":"請先開啟影片","disabled":""},["▶ 開始擷取"]],
@@ -516,9 +567,10 @@
   const ad=()=>!!document.querySelector('#movie_player.ad-showing,#movie_player.ad-interrupting');
 
   // Preferences persistence in chrome.storage.local
-  const PREFS_KEY='dg-slides-prefs-v1',AUTO_CHANNELS_KEY='dg-slides-auto-channels-v1',TOGGLE_POS_KEY='dg-slides-toggle-pos-v2',FS_POS_KEY='dg-slides-fs-pos-v1';
+  const PREFS_KEY='dg-slides-prefs-v1',AUTO_CHANNELS_KEY='dg-slides-auto-channels-v1',TOGGLE_POS_KEY='dg-slides-toggle-pos-v2',FS_POS_KEY='dg-slides-fs-pos-v1',TOUR_KEY='dg-slides-tour-seen-v1';
   // v2 deliberately ignores v1 positions: those drifted by the scrollbar width
   // on every drag and could keep the pills parked in the middle of the page.
+  let tourSeen=null;
   let togglePos={...PILL_HOME},fsPos={...FS_HOME},pillMini=false;
   let autoExportTouched=false,autoChannels=new Set();
   function syncAutoChannelUI(){
@@ -584,7 +636,8 @@
   }
   async function loadPrefs(){
     try{
-      const data=await chrome.storage.local.get([PREFS_KEY,AUTO_CHANNELS_KEY,TOGGLE_POS_KEY,FS_POS_KEY]);
+      const data=await chrome.storage.local.get([PREFS_KEY,AUTO_CHANNELS_KEY,TOGGLE_POS_KEY,FS_POS_KEY,TOUR_KEY]);
+      tourSeen=!!data[TOUR_KEY];
       if(Array.isArray(data[AUTO_CHANNELS_KEY]))autoChannels=new Set(data[AUTO_CHANNELS_KEY].filter(x=>typeof x==='string'));
       syncAutoChannelUI();
       const stored=data[PREFS_KEY];
@@ -947,6 +1000,8 @@
     if(id){if(!sessions.has(id))sessions.set(id,newSession(id,titleOf()||id));current=sessions.get(id);void titles.resolve(id);if(!current.loaded&&!current.loading)current.loadAttempted=false;}
     else current=null;
     setCropUnits(selectedCrop());setHistoryView(!id,false);releaseInactive();render();queueBadgeScan(document);
+    // Autoplay just closed the panel under the tour; leaving videos restarts it on the next one.
+    if(tour){tour.panelWasOpen=false;if(id)showTourStep(tour.index);else closeTour();}
   }
   function drawTest(v){const c=document.createElement('canvas');c.width=c.height=4;const ctx=c.getContext('2d');ctx.drawImage(v,0,0,4,4);ctx.getImageData(0,0,4,4);}
   // Crop selection uses integer tenths of a percent.
@@ -2205,6 +2260,75 @@
     }else{closeLightbox();}
   }
 
+  // Tour: runs once per profile, again when the settings page clears TOUR_KEY.
+  // tourSeen stays null until storage was read, so a failed read never shows it.
+  let tour=null;
+  function maybeStartTour(){
+    if(tour||tourSeen!==false||jobProbePending||assignedJob||document.hidden||isFullscreen()||lbState)return;
+    if(!current||current.id!==activeId()||location.pathname.startsWith('/shorts'))return;
+    tour={index:0,panelWasOpen:!$('panel').hidden,timer:setInterval(placeTour,250)};
+    showTourStep(0);
+  }
+  function showTourStep(index){
+    if(!tour)return;
+    const step=TOUR_STEPS[index],last=index===TOUR_STEPS.length-1;tour.index=index;
+    if(step.panel){
+      if($('panel').hidden)togglePanel(true);
+      if(historyView||jobsView)setHistoryView(false);
+    }else if(!tour.panelWasOpen&&!$('panel').hidden)togglePanel(false);
+    $('tourTitle').textContent=step.title;$('tourText').textContent=step.text;
+    $('tourStep').textContent=(index+1)+' / '+TOUR_STEPS.length;
+    $('tourBack').hidden=!index;$('tourSkip').hidden=last;$('tourNext').textContent=last?'完成':'下一步';
+    $('tour').hidden=false;
+    $('tour').scrollTop=0;
+    const body=$('panelBody'),el=shadow.querySelector(step.target);
+    if(step.panel&&body.contains(el)){
+      const r=el.getBoundingClientRect(),b=body.getBoundingClientRect();
+      if(r.top<b.top)body.scrollTop-=b.top-r.top+8;else if(r.bottom>b.bottom)body.scrollTop+=r.bottom-b.bottom+8;
+    }
+    placeTour();
+  }
+  // Polled while the tour is open: the panel, pills and video can all move under it.
+  function placeTour(){
+    if(!tour||isFullscreen())return;
+    const step=TOUR_STEPS[tour.index],el=shadow.querySelector(step.target),shown=el.checkVisibility();
+    const area=(step.panel&&!$('panel').hidden?$('panel'):$('floatingActions')).getBoundingClientRect();
+    const t=shown?el.getBoundingClientRect():area,box=$('tour'),ring=$('tourRing'),view=viewport();
+    // Measure unconstrained each time so resizing restores the natural height.
+    const scroll=box.scrollTop;
+    box.style.maxWidth=Math.max(0,view.width-16)+'px';
+    box.style.maxHeight='';
+    const at=tourPlacement(t,area,box.getBoundingClientRect(),view);
+    box.style.visibility=at?'':'hidden';
+    if(!at){ring.hidden=true;return;}
+    if(at.maxHeight!=null)box.style.maxHeight=at.maxHeight+'px';
+    box.style.left=at.left+'px';box.style.top=at.top+'px';
+    box.scrollTop=scroll;
+    ring.hidden=!shown;
+    Object.assign(ring.style,{left:t.left-5+'px',top:t.top-5+'px',width:t.width+10+'px',height:t.height+10+'px'});
+  }
+  function closeTour(){
+    if(tour){
+      clearInterval(tour.timer);const close=!tour.panelWasOpen&&!$('panel').hidden;tour=null;
+      $('tour').hidden=true;$('tourRing').hidden=true;
+      if(close)togglePanel(false);
+    }
+  }
+  function endTour(save=true){
+    closeTour();tourSeen=true;
+    if(save)try{void chrome.storage.local.set({[TOUR_KEY]:true}).catch(()=>{});}catch(_){}
+  }
+  $('tourSkip').onclick=()=>endTour();
+  $('tourBack').onclick=()=>{if(tour?.index)showTourStep(tour.index-1);};
+  $('tourNext').onclick=()=>{if(!tour)return;if(tour.index<TOUR_STEPS.length-1)showTourStep(tour.index+1);else endTour();};
+  // Keep YouTube's own shortcuts from reacting while the card has focus.
+  $('tour').addEventListener('keydown',ev=>{ev.stopPropagation();if(ev.key==='Escape'){ev.preventDefault();endTour();}});
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area!=='local'||!changes[TOUR_KEY])return;
+    // Finishing in one tab closes it in the others; a reset starts it again.
+    if(changes[TOUR_KEY].newValue)endTour(false);else{tourSeen=false;maybeStartTour();}
+  });
+
   // Draggable floating toggle pill (click opens panel, drag > 5px moves button & saves position)
   let toggleDrag=null,suppressToggleClick=false;
   // The small fullscreen button is the only thing visible while collapsed, so it drags too.
@@ -2387,7 +2511,7 @@
 
   window.addEventListener('yt-navigate-finish',route);document.addEventListener('fullscreenchange',()=>{previous=null;syncPillMode();});window.addEventListener('pagehide',()=>{hideCropEditor();hideCropPreview();closeLightbox();stop();});window.addEventListener('beforeunload',e=>{if(folderPending||[...sessions.values()].some(s=>s.frames.some(f=>!f.saved))){e.preventDefault();e.returnValue='';}});// YouTube navigation events handle normal routes; a lightweight 3-second
   // fallback repairs the host or missed navigation, without capture polling.
-  function repairRoute(){if(!host.isConnected)(document.body||document.documentElement).append(host);route();maybeAutoStart();}
+  function repairRoute(){if(!host.isConnected)(document.body||document.documentElement).append(host);route();maybeAutoStart();maybeStartTour();}
   let captureTimer=null;
   function endCaptureTimer(){if(captureTimer!==null){clearInterval(captureTimer);captureTimer=null;}}
   function beginCaptureTimer(){
