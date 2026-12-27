@@ -137,13 +137,13 @@
   // Resolves the wanted corner offsets for the current viewport. The wanted
   // position is never overwritten by the clamp, so a small window or fullscreen
   // cannot leave the pills stranded away from the corner afterwards.
-  // Fullscreen keeps clear of YouTube's own control bar (exit button, progress).
-  const PILL_HOME={right:16,bottom:22},FS_CLEAR=184;
-  function pillOffsets(pos,{width,height,pillWidth,pillHeight,fullscreen}){
-    const minB=fullscreen?FS_CLEAR:8;
-    return {right:clamp(pos.right,8,Math.max(8,width-pillWidth-8)),bottom:clamp(pos.bottom,minB,Math.max(minB,height-pillHeight-8))};
+  // The fullscreen default sits above YouTube's control bar, action row and
+  // channel watermark; it is only a default, so dragging lower stays possible.
+  const PILL_HOME={right:16,bottom:22},FS_HOME={right:16,bottom:184};
+  function pillOffsets(pos,{width,height,pillWidth,pillHeight}){
+    return {right:clamp(pos.right,8,Math.max(8,width-pillWidth-8)),bottom:clamp(pos.bottom,8,Math.max(8,height-pillHeight-8))};
   }
-  if(typeof module!=='undefined'&&module.exports){module.exports={pillOffsets,PILL_HOME,FS_CLEAR,createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
+  if(typeof module!=='undefined'&&module.exports){module.exports={pillOffsets,PILL_HOME,FS_HOME,createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
   if(window.top!==window.self||document.getElementById('dg-slides-host'))return;
   const extVersion=chrome.runtime?.getManifest?.()?.version||'0.5.0';
   let jobProbePending=true,assignedJob=null,quickLivePending=null;
@@ -195,7 +195,7 @@
   #toggle[data-dragging=true]{cursor:grabbing;filter:brightness(.96)}
   #quickLive:disabled{opacity:1;background:var(--pill-bg);color:#ffffff85;cursor:default}
   #toggle:focus-visible,#quickLive:focus-visible{outline:2px solid #fff;outline-offset:-4px}
-  #pillHide{display:none;flex:0 0 28px;width:28px;height:28px;padding:0;align-items:center;justify-content:center;border:1px solid #ffffff59;border-radius:999px;background:#181e27;color:#fff;font-size:16px;line-height:1;opacity:.75;transition:opacity .15s}
+  #pillHide{display:none;touch-action:none;user-select:none;flex:0 0 28px;width:28px;height:28px;padding:0;align-items:center;justify-content:center;border:1px solid #ffffff59;border-radius:999px;background:#181e27;color:#fff;font-size:16px;line-height:1;opacity:.75;transition:opacity .15s}
   #pillHide:hover:not(:disabled),#pillHide:focus-visible{opacity:1;background:#2a3340}
   :host([data-pill]) #pillHide{display:inline-flex}
   :host([data-pill]) #floatingActions{width:min(284px,calc(100vw - 16px))}
@@ -452,7 +452,7 @@
           ]],
           ["div",{"id":"panelJobMessage","class":"muted","role":"status","style":"white-space:pre-wrap;margin-top:6px"},[]]
         ]],
-        ["div",{"class":"row"},[["span",{"class":"grow muted"},["擷取任務"]],["button",{"id":"panelJobManage","class":"sm"},["完整任務管理 ↗"]]]],
+        ["div",{"class":"muted"},["擷取任務"]],
         ["div",{"id":"panelJobList","aria-live":"polite"},[]]
       ]],
       ["div",{"id":"viewHistory","hidden":""},[
@@ -516,10 +516,10 @@
   const ad=()=>!!document.querySelector('#movie_player.ad-showing,#movie_player.ad-interrupting');
 
   // Preferences persistence in chrome.storage.local
-  const PREFS_KEY='dg-slides-prefs-v1',AUTO_CHANNELS_KEY='dg-slides-auto-channels-v1',TOGGLE_POS_KEY='dg-slides-toggle-pos-v2',PILL_MINI_KEY='dg-slides-fs-mini-v1';
+  const PREFS_KEY='dg-slides-prefs-v1',AUTO_CHANNELS_KEY='dg-slides-auto-channels-v1',TOGGLE_POS_KEY='dg-slides-toggle-pos-v2',FS_POS_KEY='dg-slides-fs-pos-v1';
   // v2 deliberately ignores v1 positions: those drifted by the scrollbar width
   // on every drag and could keep the pills parked in the middle of the page.
-  let togglePos={...PILL_HOME},fsPos=null,pillMini=false;
+  let togglePos={...PILL_HOME},fsPos={...FS_HOME},pillMini=false;
   let autoExportTouched=false,autoChannels=new Set();
   function syncAutoChannelUI(){
     const chk=$('autoStartChannel'),lbl=$('autoStartChannelLabel');
@@ -542,24 +542,25 @@
   // Fixed offsets are measured without the scrollbar, unlike innerWidth.
   const viewport=()=>({width:document.documentElement.clientWidth||innerWidth,height:innerHeight});
   function placePills(){
-    const fullscreen=isFullscreen(),box=$('floatingActions').getBoundingClientRect();
-    const at=pillOffsets(fullscreen?fsPos||PILL_HOME:togglePos,{...viewport(),pillWidth:box.width,pillHeight:Math.max(44,box.height),fullscreen});
+    const box=$('floatingActions').getBoundingClientRect();
+    const at=pillOffsets(isFullscreen()?fsPos:togglePos,{...viewport(),pillWidth:box.width,pillHeight:Math.max(28,box.height)});
     host.style.right=at.right+'px';host.style.bottom=at.bottom+'px';
   }
   function applyTogglePos(pos){
     if(!pos||!Number.isFinite(pos.right)||!Number.isFinite(pos.bottom))return;
-    // Fullscreen always starts in the corner; a drag there lasts until it ends.
+    // Fullscreen remembers its own position, separate from normal pages.
     if(isFullscreen())fsPos=pos;else togglePos=pos;
     placePills();
   }
   function syncPillMode(){
     const fs=document.fullscreenElement;
-    if(!fs)fsPos=null;
+    // Every entry into fullscreen starts collapsed; expanding lasts until it ends.
+    if(fs&&!host.dataset.pill)pillMini=true;
     // Only descendants of the fullscreen element are painted.
     const home=fs&&fs.tagName!=='VIDEO'?fs:document.body||document.documentElement;
     if(fs?!home.contains(host):host.parentNode!==home)home.append(host);
     if(fs)host.dataset.pill=pillMini?'mini':'full';else delete host.dataset.pill;
-    const btn=$('pillHide'),label=pillMini?'展開 Slides 按鈕':'隱藏 Slides 按鈕（縮成小按鈕）';
+    const btn=$('pillHide'),label=pillMini?'展開 Slides 按鈕（可拖曳移動）':'隱藏 Slides 按鈕（縮成小按鈕，可拖曳移動）';
     btn.textContent=pillMini?'‹':'›';btn.title=label;btn.setAttribute('aria-label',label);
     placePills();
   }
@@ -567,9 +568,8 @@
     pillMini=!!mini;
     if(pillMini&&!$('panel').hidden)togglePanel(false);
     syncPillMode();
-    try{void chrome.storage.local.set({[PILL_MINI_KEY]:pillMini});}catch(_){}
   }
-  function saveTogglePos(pos){try{void chrome.storage.local.set({[TOGGLE_POS_KEY]:pos});}catch(_){}}
+  function saveTogglePos(pos){try{void chrome.storage.local.set({[isFullscreen()?FS_POS_KEY:TOGGLE_POS_KEY]:pos});}catch(_){}}
   function savePrefs(){
     const payload={
       interval:$('interval').value,
@@ -584,13 +584,15 @@
   }
   async function loadPrefs(){
     try{
-      const data=await chrome.storage.local.get([PREFS_KEY,AUTO_CHANNELS_KEY,TOGGLE_POS_KEY,PILL_MINI_KEY]);
+      const data=await chrome.storage.local.get([PREFS_KEY,AUTO_CHANNELS_KEY,TOGGLE_POS_KEY,FS_POS_KEY]);
       if(Array.isArray(data[AUTO_CHANNELS_KEY]))autoChannels=new Set(data[AUTO_CHANNELS_KEY].filter(x=>typeof x==='string'));
       syncAutoChannelUI();
       const stored=data[PREFS_KEY];
       const pos=data[TOGGLE_POS_KEY];
       if(pos&&Number.isFinite(pos.right)&&Number.isFinite(pos.bottom))togglePos=pos;
-      pillMini=data[PILL_MINI_KEY]===true;syncPillMode();
+      const fpos=data[FS_POS_KEY];
+      if(fpos&&Number.isFinite(fpos.right)&&Number.isFinite(fpos.bottom))fsPos=fpos;
+      syncPillMode();
       if(!stored||typeof stored!=='object'){maybeAutoStart();return;}
       if(['1','2','3','5','10'].includes(stored.interval))$('interval').value=stored.interval;
       if(['0.022','0.045','0.085'].includes(stored.sensitivity))$('sensitivity').value=stored.sensitivity;
@@ -2162,11 +2164,13 @@
     try{
       const jobs=await rpc('panelJobList'),frag=document.createDocumentFragment();
       if(!jobs.length){const empty=document.createElement('div');empty.className='muted';empty.textContent='尚無擷取任務';frag.append(empty);}
-      for(const j of jobs){const row=document.createElement('div');row.className='card';const name=document.createElement('div');name.textContent=j.title||j.videoId;const label=document.createElement('div');label.className='muted';label.textContent=`${panelJobLabels[j.state]||j.state} · ${Number(j.progress||0).toFixed(1)}% · ${j.count||0} 張${j.error?' · '+j.error:''}`;const progress=document.createElement('progress');progress.max=100;progress.value=j.progress||0;progress.style.width='100%';row.append(name,label,progress);frag.append(row);}
+      for(const j of jobs){const row=document.createElement('div');row.className='card';const name=document.createElement('div');name.textContent=j.title||j.videoId;const label=document.createElement('div');label.className='muted';label.textContent=`${panelJobLabels[j.state]||j.state} · ${Number(j.progress||0).toFixed(1)}% · ${j.count||0} 張${j.error?' · '+j.error:''}`;const progress=document.createElement('progress');progress.max=100;progress.value=j.progress||0;progress.style.width='100%';row.append(name,label,progress);
+        // Queued work has no tab of its own yet, so this list is the only place to cancel it.
+        if(j.state==='queued'){const cancel=document.createElement('button');cancel.type='button';cancel.className='sm';cancel.textContent='取消排隊';cancel.onclick=async()=>{cancel.disabled=true;try{await rpc('panelJobCancel',{jobId:j.id});$('panelJobMessage').textContent='';}catch(e){$('panelJobMessage').textContent=errorText(e);}await renderPanelJobs();};row.append(cancel);}
+        frag.append(row);}
       $('panelJobList').replaceChildren(frag);
     }catch(e){$('panelJobList').textContent='任務讀取失敗：'+errorText(e);}finally{panelJobsBusy=false;}
   }
-  $('panelJobManage').onclick=()=>void rpc('options').catch(e=>{$('panelJobMessage').textContent=errorText(e);});
   $('panelJobForm').onsubmit=async e=>{
     e.preventDefault();const input=$('panelJobUrls'),btn=$('panelJobSubmit');if(btn.disabled)return;
     const urls=[...new Set(input.value.split(/\s+/).map(x=>x.trim()).filter(Boolean))];
@@ -2186,8 +2190,10 @@
 
   function togglePanel(forceOpen){
     route();
-    const nextHidden=typeof forceOpen==='boolean'?!forceOpen:!$('panel').hidden;
-    if(!nextHidden&&isFullscreen()&&pillMini)setPillMini(false);
+    // A panel left open is invisible while collapsed, so the shortcut must open it.
+    const collapsed=isFullscreen()&&pillMini;
+    const nextHidden=typeof forceOpen==='boolean'?!forceOpen:!collapsed&&!$('panel').hidden;
+    if(!nextHidden&&collapsed)setPillMini(false);
     $('panel').hidden=nextHidden;
     $('toggle').setAttribute('aria-expanded',String(!nextHidden));
     if(!nextHidden){
@@ -2201,36 +2207,42 @@
 
   // Draggable floating toggle pill (click opens panel, drag > 5px moves button & saves position)
   let toggleDrag=null,suppressToggleClick=false;
-  $('toggle').addEventListener('pointerdown',ev=>{
-    if(ev.button!==0)return;
-    const r=host.getBoundingClientRect();
-    toggleDrag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,right:viewport().width-r.right,bottom:viewport().height-r.bottom,moved:false};
-    try{$('toggle').setPointerCapture(ev.pointerId);}catch(_){}
-  });
-  $('toggle').addEventListener('pointermove',ev=>{
-    if(!toggleDrag||toggleDrag.id!==ev.pointerId)return;
-    const dx=ev.clientX-toggleDrag.x,dy=ev.clientY-toggleDrag.y;
-    if(!toggleDrag.moved&&Math.hypot(dx,dy)<6)return;
-    toggleDrag.moved=true;$('toggle').dataset.dragging='true';
-    applyTogglePos({right:toggleDrag.right-dx,bottom:toggleDrag.bottom-dy});
-  });
-  function endToggleDrag(ev){
-    if(!toggleDrag||toggleDrag.id!==ev.pointerId)return;
-    const moved=toggleDrag.moved;toggleDrag=null;
-    delete $('toggle').dataset.dragging;
-    try{if($('toggle').hasPointerCapture(ev.pointerId))$('toggle').releasePointerCapture(ev.pointerId);}catch(_){}
-    if(moved){
-      suppressToggleClick=true;setTimeout(()=>{suppressToggleClick=false;},80);
-      const r=host.getBoundingClientRect(),v=viewport();
-      const pos={right:Math.round(v.width-r.right),bottom:Math.round(v.height-r.bottom)};
-      applyTogglePos(pos);if(!isFullscreen())saveTogglePos(pos);
-    }
+  // The small fullscreen button is the only thing visible while collapsed, so it drags too.
+  for(const btn of [$('toggle'),$('pillHide')]){
+    // Without this Chrome may start a native drag of selected page content,
+    // which cancels the pointer after one move and leaves the pills stuck.
+    btn.addEventListener('mousedown',ev=>{if(ev.button===0)ev.preventDefault();});
+    btn.addEventListener('pointerdown',ev=>{
+      if(ev.button!==0)return;
+      const r=host.getBoundingClientRect();
+      toggleDrag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,right:viewport().width-r.right,bottom:viewport().height-r.bottom,moved:false};
+      try{btn.setPointerCapture(ev.pointerId);}catch(_){}
+    });
+    btn.addEventListener('pointermove',ev=>{
+      if(!toggleDrag||toggleDrag.id!==ev.pointerId)return;
+      const dx=ev.clientX-toggleDrag.x,dy=ev.clientY-toggleDrag.y;
+      if(!toggleDrag.moved&&Math.hypot(dx,dy)<6)return;
+      toggleDrag.moved=true;btn.dataset.dragging='true';
+      applyTogglePos({right:toggleDrag.right-dx,bottom:toggleDrag.bottom-dy});
+    });
+    const endToggleDrag=ev=>{
+      if(!toggleDrag||toggleDrag.id!==ev.pointerId)return;
+      const moved=toggleDrag.moved;toggleDrag=null;
+      delete btn.dataset.dragging;
+      try{if(btn.hasPointerCapture(ev.pointerId))btn.releasePointerCapture(ev.pointerId);}catch(_){}
+      if(moved){
+        suppressToggleClick=true;setTimeout(()=>{suppressToggleClick=false;},80);
+        const r=host.getBoundingClientRect(),v=viewport();
+        const pos={right:Math.round(v.width-r.right),bottom:Math.round(v.height-r.bottom)};
+        applyTogglePos(pos);saveTogglePos(pos);
+      }
+    };
+    btn.addEventListener('pointerup',endToggleDrag);
+    btn.addEventListener('pointercancel',endToggleDrag);
   }
-  $('toggle').addEventListener('pointerup',endToggleDrag);
-  $('toggle').addEventListener('pointercancel',endToggleDrag);
   $('toggle').onclick=()=>{if(suppressToggleClick)return;togglePanel();};
   $('quickLive').onclick=()=>void quickLiveAction();
-  $('pillHide').onclick=()=>{setPillMini(!pillMini);$('pillHide').blur();};
+  $('pillHide').onclick=()=>{if(suppressToggleClick)return;setPillMini(!pillMini);$('pillHide').blur();};
   // Inside the player, a click on the pills must not also pause or resize the video.
   for(const type of ['click','dblclick'])host.addEventListener(type,ev=>{if(isFullscreen())ev.stopPropagation();});
   window.addEventListener('resize',placePills);

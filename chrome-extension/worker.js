@@ -236,47 +236,6 @@ async function ensureVideoDir(t,c,vid,title){
  videoDirCache.set(vid,{id:file.id,root:c.root,expires:Date.now()+VIDEO_DIR_TTL});
  return file.id;
 }
-async function legacyCandidates(t,c){
- const roots=[c.root],legacy=await folder(t,c.root,'slides-v1');if(legacy)roots.push(legacy);
- const result=[];
- for(const root of roots)for(const f of await children(t,root,'mimeType = '+qstr(FOLDER))){
-  if(!ID.test(f.name)||f.appProperties?.[VIDEO_KEY])continue;
-  const rows=await records('videoId',f.name);
-  const raw=rows.find(r=>typeof r.title==='string'&&r.title.trim())?.title||'';
-  const title=raw?cleanVideoTitle(raw,f.name):'';
-  result.push({folderId:f.id,videoId:f.name,title,parent:root,ready:!!title&&title!==f.name});
- }
- return result;
-}
-async function previewNames(){
- const c=await config();if(!c)throw Error('尚未連接 Google Drive');
- const t=await auth(c);await checkRoot(t,c);
- const rows=await legacyCandidates(t,c);
- return {ready:rows.filter(r=>r.ready).length,missingTitle:rows.filter(r=>!r.ready).length,folders:rows.map(({videoId,title,ready})=>({videoId,title,ready})),pending:await pendingCount()};
-}
-async function migrateNames(m){
- const c=await config();if(!c)throw Error('尚未連接 Google Drive');
- if(await pendingCount())throw Error('仍有待上傳的圖片，請先完成同步');
- const t=await auth(c);await checkRoot(t,c);
- const rows=await legacyCandidates(t,c);let renamed=0,skipped=0;
- const titles=m?.titles&&typeof m.titles==='object'&&!Array.isArray(m.titles)?m.titles:{};
- for(const r of rows){
-  if(Object.prototype.hasOwnProperty.call(titles,r.videoId)&&typeof titles[r.videoId]==='string'&&titles[r.videoId].trim()){
-   r.title=cleanVideoTitle(titles[r.videoId].slice(0,350),r.videoId);
-   r.ready=r.title!==r.videoId;
-  }
-  if(!r.ready){skipped++;continue;}
-  const old=await json(t,'/files/'+encodeURIComponent(r.folderId)+'?fields=id,name,mimeType,parents,trashed,appProperties');
-  if(old.trashed||old.mimeType!==FOLDER||old.name!==r.videoId||!old.parents?.includes(r.parent)||old.appProperties?.[VIDEO_KEY])throw Error('資料夾在整理期間發生變化，已停止；已整理 '+renamed+' 個');
-  const siblings=await allVideoFolders(t,c,r.videoId);
-  if(siblings.some(f=>f.id!==r.folderId&&f.appProperties?.[VIDEO_KEY]))throw Error('同一影片已存在標記資料夾，已停止；已整理 '+renamed+' 個');
-  const newName=await chooseDisplayName(t,r.parent,r.title,r.videoId,r.folderId);
-  const changed=await json(t,'/files/'+encodeURIComponent(r.folderId)+'?fields=id,name,appProperties',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:newName,appProperties:{[VIDEO_KEY]:r.videoId}})});
-  if(changed.id!==r.folderId||changed.name!==newName||changed.appProperties?.[VIDEO_KEY]!==r.videoId)throw Error('更新後無法驗證隱藏 ID，已整理 '+renamed+' 個');
-  renamed++;
- }
- return {renamed,skipped};
-}
 function slideMetaFromDrive(vid,r,sidecar){
  const parsed=slideFileInfo(r.name),props=r.appProperties||{},archived=sidecar?.get(r.id);
  if(!parsed)return null;
@@ -1107,24 +1066,20 @@ async function clearSyncedCache(){
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
  if(sender.id!==chrome.runtime.id||!m||typeof m.type!=='string')return false;
  const options=sender.url===chrome.runtime.getURL('options.html'),yt=/^https:\/\/(?:www|m)\.youtube\.com\//.test(sender.url||'');
- if(!options&&!yt)return false;if(['jobSubmit','jobList','jobCancelQueued','bridgeSettings','bridgeSet','bridgePoll'].includes(m.type)&&!options)return false;if(['jobClaim','jobReport','panelJobList','panelJobSubmit'].includes(m.type)&&(!yt||sender.frameId!==0))return false;if(['connect','logout','reauthorize','syncNow','details','verify','previewNames','migrateNames','storageStats','clearSyncedCache'].includes(m.type)&&!options)return false;
+ if(!options&&!yt)return false;if(['bridgeSettings','bridgeSet','bridgePoll'].includes(m.type)&&!options)return false;if(['jobClaim','jobReport','panelJobList','panelJobSubmit','panelJobCancel'].includes(m.type)&&(!yt||sender.frameId!==0))return false;if(['connect','logout','reauthorize','syncNow','details','verify','storageStats','clearSyncedCache'].includes(m.type)&&!options)return false;
  if(['put','get','list','listLocal','deleteSlide','loadNotes','saveNotes'].includes(m.type)&&(!ID.test(m.videoId||'')||(['put','get','deleteSlide'].includes(m.type)&&!NAME.test(m.name||'')))){reply({ok:false,error:'Invalid video or filename'});return false;}
  (async()=>{let data;switch(m.type){
  case 'bridgeSettings':data=await bridgeSettings();break;
  case 'bridgeSet':data=await bridgeSet(m);break;
  case 'bridgePoll':await bridgePoll();data=await bridgeSettings();break;
- case 'jobSubmit':data=await jobSubmit({url:m.url,mode:m.mode,interval:m.interval,format:m.format});jobArm();break;
- case 'jobList':data=await jobRead();break;
  case 'panelJobSubmit':data=await jobSubmit({url:m.url,mode:m.mode,interval:m.interval,format:m.format});jobArm();data={id:data.id,state:data.state};break;
- case 'panelJobList':data=(await jobRead()).slice(-12).reverse().map(({videoId,title,state,progress,count,error})=>({videoId,title,state,progress,count,error}));break;
- case 'jobCancelQueued':data=await jobCancelQueued(m.jobId);break;
+ case 'panelJobList':data=(await jobRead()).filter((j,i,all)=>!JOB_FINAL.has(j.state)||i>=all.length-12).reverse().map(({id,videoId,title,state,progress,count,error})=>({id,videoId,title,state,progress,count,error}));break;
+ case 'panelJobCancel':data=await jobCancelQueued(m.jobId);break;
  case 'jobClaim':data=await jobClaim(sender);break;
  case 'jobReport':data=await jobReport(m,sender);break;
  case 'status':data=await state();break;
  case 'details':data=await details();break;
  case 'verify':data=await queue(verifyConnection);break;
- case 'previewNames':data=await queue(previewNames);break;
- case 'migrateNames':data=await queue(()=>migrateNames(m));break;
  case 'storageStats':data=await storageStats();break;
  case 'clearSyncedCache':data=await queue(clearSyncedCache);break;
  case 'options':await chrome.runtime.openOptionsPage();data=true;break;

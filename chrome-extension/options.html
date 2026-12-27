@@ -1,222 +1,153 @@
 <!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YouTube Slides Extractor</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f6fa;--surface:#fff;--soft:#eef3fb;--fg:#182230;--muted:#667085;--border:#dce3ed;--accent:#2563eb;--good:#057a55;--good-bg:#ecfdf5;--warn:#b45309;--warn-bg:#fffbeb;--bad:#be123c;--bad-bg:#fff1f2;--shadow:0 6px 24px rgba(15,23,42,.06)}
-@media(prefers-color-scheme:dark){:root{--bg:#11161f;--surface:#1a222f;--soft:#222e40;--fg:#e6ecf5;--muted:#98a6bc;--border:#2c384b;--accent:#60a5fa;--good:#6ee7b7;--good-bg:rgba(16,185,129,.14);--warn:#fcd34d;--warn-bg:rgba(245,158,11,.14);--bad:#fda4af;--bad-bg:rgba(244,63,94,.14);--shadow:none}}
+:root{color-scheme:light dark;--bg:#f4f6fa;--surface:#fff;--soft:#eef3fb;--fg:#182230;--muted:#5b677a;--border:#dce3ed;--accent:#2563eb;--good:#057a55;--good-bg:#ecfdf5;--warn:#b45309;--warn-bg:#fffbeb;--bad:#be123c;--bad-bg:#fff1f2}
+@media(prefers-color-scheme:dark){:root{--bg:#11161f;--surface:#1a222f;--soft:#222e40;--fg:#e6ecf5;--muted:#98a6bc;--border:#2c384b;--accent:#60a5fa;--good:#6ee7b7;--good-bg:rgba(16,185,129,.14);--warn:#fcd34d;--warn-bg:rgba(245,158,11,.14);--bad:#fda4af;--bad-bg:rgba(244,63,94,.14)}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 system-ui,-apple-system,sans-serif}
-main{max-width:720px;margin:0 auto;padding:30px 20px 44px}
-header{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-bottom:20px}
-h1{font-size:22px;letter-spacing:-.3px;line-height:1.25;margin:0}
-h2{font-size:16px;margin:0 0 10px}
-p{margin:6px 0 10px}
-.muted,small{color:var(--muted);font-size:12.5px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:14px;box-shadow:var(--shadow)}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+::selection{background:var(--accent);color:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--fg);accent-color:var(--accent);font:14px/1.6 system-ui,-apple-system,sans-serif}
+main{max-width:600px;margin:0 auto;padding:32px 20px 48px}
+header{display:flex;gap:12px;align-items:baseline;justify-content:space-between;margin-bottom:16px}
+h1{font-size:20px;letter-spacing:-.01em;line-height:1.3;margin:0}
+h2{font-size:16px;line-height:1.4;margin:0}
+p{margin:0}
+.muted{color:var(--muted);font-size:13px}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .spread{justify-content:space-between}
-.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 11px;font-size:12.5px;font-weight:600;color:var(--muted);background:var(--soft);white-space:nowrap}
-.dot{width:8px;height:8px;border-radius:50%;background:currentColor}
+.stack{display:grid;gap:12px}
+.item{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap}
+.item>:first-child{flex:1;min-width:200px}
+.item strong{font-weight:600}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:13px;font-weight:600;color:var(--muted);background:var(--soft);white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor}
 .badge[data-tone=good]{color:var(--good);background:var(--good-bg)}
 .badge[data-tone=warn]{color:var(--warn);background:var(--warn-bg)}
 .badge[data-tone=bad]{color:var(--bad);background:var(--bad-bg)}
-.folder-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:10px;background:var(--soft);margin:14px 0}
-.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0 16px}
-.metric{border:1px solid var(--border);padding:12px 14px;border-radius:10px;min-width:0}
-.number{font-size:24px;font-weight:700;line-height:1.25;margin:4px 0;font-variant-numeric:tabular-nums}
-.time{font-size:14px;font-weight:600;margin:6px 0 4px;overflow-wrap:anywhere}
-button,.button{font:inherit;cursor:pointer;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--fg);padding:8px 14px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;font-weight:500;transition:background .15s,border-color .15s}
-button:hover:not(:disabled),.button:hover{background:var(--soft)}
+button,select{font:inherit;color:var(--fg);border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+button{cursor:pointer;padding:7px 14px;font-weight:500;white-space:nowrap;transition:background .15s,border-color .15s}
+button:hover:not(:disabled){background:var(--soft)}
 button:disabled{opacity:.45;cursor:default}
+select{padding:6px 8px;background:var(--bg)}
 .primary{background:#2563eb;color:#fff;border-color:#2563eb}
 .primary:hover:not(:disabled){background:#1d4ed8}
-.ghost{border-color:transparent;background:transparent;color:var(--muted);padding:6px 10px;font-size:13px}
-.ghost:hover:not(:disabled){color:var(--fg);background:var(--soft)}
-.danger-text:hover:not(:disabled){color:var(--bad);background:var(--bad-bg)}
-a{color:var(--accent);text-decoration:none;font-weight:500}
+.danger:hover:not(:disabled){color:var(--bad);background:var(--bad-bg)}
+a{color:var(--accent);font-weight:500;text-decoration:none;text-underline-offset:3px}
 a:hover{text-decoration:underline}
-button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.field{display:block;width:100%;border:1px solid var(--border);border-radius:8px;padding:9px 12px;background:var(--bg);color:var(--fg);font:inherit;margin:8px 0 10px}
-.choice{border:1.5px solid var(--border);border-radius:12px;padding:14px 16px;margin-top:12px;cursor:pointer;transition:border-color .15s,background .15s}
-.choice[data-selected=true]{border-color:var(--accent);background:var(--soft)}
-.maint-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
-.maint-row:last-child{border-bottom:0;padding-bottom:2px}
-.maint-info{flex:1;min-width:220px}
-.message{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;color:var(--muted);margin-top:10px}
-.message:empty{display:none}
+:is(button,a,input,select,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.field{display:block;width:100%;min-width:0;border:1px solid var(--border);border-radius:8px;padding:8px 12px;background:var(--bg);color:var(--fg);font:inherit}
+.field::placeholder{color:var(--muted);opacity:1}
+.check{display:flex;gap:8px;align-items:center;font-size:13px;cursor:pointer}
+summary{cursor:pointer;font-weight:600;font-size:15px;border-radius:6px}
+details[open]>summary{margin-bottom:16px}
+.sub>summary{font-size:13px;font-weight:500;color:var(--muted)}
+.sub[open]>summary{margin-bottom:12px}
+.tools>*+*{border-top:1px solid var(--border);margin-top:16px;padding-top:16px}
+.message{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;color:var(--muted)}
+.message:empty,#candidateList:empty{display:none}
 .message[data-error=true]{color:var(--bad)}
-#jobSubmit{margin:14px 0 12px}
 [hidden]{display:none!important}
-footer{font-size:12px;color:var(--muted);text-align:center;margin-top:6px}
-@media(max-width:520px){main{padding:18px 14px}.card{padding:16px}.metrics{grid-template-columns:1fr}}
+@media(max-width:520px){main{padding:20px 14px}.panel{padding:16px}}
 </style></head>
 <body><main>
-<header>
-  <div><h1>YouTube Slides Extractor</h1><div class="muted">Google Drive 同步與本機空間</div></div>
-  <span class="badge" id="version">—</span>
-</header>
+<header><h1>YouTube Slides Extractor</h1><span class="muted" id="version"></span></header>
 
-<section class="card" aria-labelledby="jobsHeading">
-  <h2 id="jobsHeading">網址擷取任務（測試版）</h2>
-  <p class="muted">貼上網址後自動開啟背景分頁，依序快速掃描。完成代表原圖已儲存在本機，雲端同步另依既有機制進行。</p>
-  <form id="jobForm">
-    <label for="jobUrl">YouTube 網址</label><input id="jobUrl" class="field" type="url" required placeholder="https://www.youtube.com/watch?v=...">
-    <div class="row"><label>模式 <select id="jobMode"><option value="slides">投影片</option><option value="subtitle">硬字幕</option></select></label>
-    <label>間隔 <select id="jobInterval"><option value="1">1 秒</option><option value="2" selected>2 秒</option><option value="3">3 秒</option><option value="5">5 秒</option><option value="10">10 秒</option></select></label>
-    <label>格式 <select id="jobFormat"><option value="png">PNG</option><option value="webp">WebP</option></select></label></div>
-    <button class="primary" id="jobSubmit" type="submit">新增擷取任務</button>
-  </form>
-  <div id="jobMessage" class="message" role="status"></div>
-  <details><summary>本機 API / MCP 連線（選用）</summary>
-   <p class="muted">先啟動 local_bridge.py；服務僅監聽 127.0.0.1:8765。金鑰請勿分享。</p>
-   <input id="bridgeToken" class="field" type="password" placeholder="本機橋接金鑰" autocomplete="off">
-   <div class="row"><button id="bridgeEnable" type="button">啟用橋接</button><button id="bridgeDisable" type="button">停用</button><button id="bridgeCheck" type="button">立即檢查</button></div>
-   <div id="bridgeStatus" class="message" role="status"></div>
-  </details>
-  <div id="jobList" style="display:grid;gap:8px;margin-top:12px" aria-live="polite"></div>
-</section>
-
-<!-- 已連線主卡 -->
-<section class="card" id="connectedCard" aria-labelledby="syncHeading">
+<section class="panel stack" id="connectedCard" aria-labelledby="syncHeading" hidden>
   <div class="row spread">
-    <h2 id="syncHeading" style="margin:0">Google Drive 同步</h2>
+    <h2 id="syncHeading">Google Drive</h2>
     <span class="badge" id="connectionBadge" role="status"><span class="dot"></span><span id="connectionLabel">讀取中…</span></span>
   </div>
-  <div class="folder-box" id="folderSummary" hidden>
-    <div style="min-width:0">
-      <div class="muted" id="modeLabel">同步資料夾</div>
-      <strong id="folderName" style="font-size:15px">—</strong>
+  <div class="item">
+    <div>
+      <div><strong id="folderName"></strong> <a id="folderLink" target="_blank" rel="noopener noreferrer">開啟</a></div>
+      <div class="muted" id="syncSummary"></div>
     </div>
-    <a id="folderLink" target="_blank" rel="noopener noreferrer" style="white-space:nowrap">開啟 Drive ↗</a>
-  </div>
-  <div class="metrics">
-    <div class="metric"><div class="muted">待同步圖片</div><div class="number" id="pending">—</div><small>成功上傳後自動減少</small></div>
-    <div class="metric"><div class="muted">最近成功上傳</div><div class="time" id="uploadedAt">尚無紀錄</div><small id="checkedAt">尚未檢查連線</small></div>
-  </div>
-  <div class="row spread">
     <div class="row">
-      <button class="primary" id="sync" disabled>立即同步</button>
-      <button id="verify" disabled>檢查連線</button>
-    </div>
-    <div class="row" style="gap:4px">
-      <button class="ghost" id="reauth" hidden disabled>重新授權</button>
-      <button class="ghost danger-text" id="logout" hidden disabled title="清除本套件的 Google 授權與連線；不刪除圖片">登出</button>
+      <button id="reauthMain" type="button" hidden>重新授權</button>
+      <button class="primary" id="sync" type="button" disabled>立即同步</button>
     </div>
   </div>
   <div class="message" id="result" role="status"></div>
   <div class="message" id="health" role="status"></div>
 </section>
 
-<!-- 未連線二選一引導卡 -->
-<section class="card" id="loginCard" hidden>
-  <div class="row spread" style="margin-bottom:4px">
-    <h2 style="margin:0">連接 Google Drive</h2>
-    <span class="badge"><span class="dot"></span>尚未登入</span>
+<section class="panel stack" id="loginCard" aria-labelledby="loginHeading" hidden>
+  <h2 id="loginHeading">連接 Google Drive</h2>
+  <p class="muted">登入後會自動找到你的「YouTube Slides」資料夾。不登入也能截圖和匯出 ZIP。</p>
+  <div><button class="primary" id="login" type="button" disabled>使用 Google 帳號登入</button></div>
+  <div class="stack" id="noFolderChoices" hidden>
+    <div class="message" id="noFolderMessage"></div>
+    <div class="stack" id="candidateList"></div>
+    <div><button id="createNew" type="button">建立新資料夾</button></div>
   </div>
-  <div class="muted">選擇一種連接方式；不登入也能離線截圖與匯出 ZIP。</div>
-
-  <div class="choice" id="choiceAuto" data-selected="true">
-    <div class="row spread">
-      <strong>登入 Google 並自動讀取「YouTube Slides」資料夾</strong>
-      <span class="badge" data-tone="good">推薦 · 自動同步</span>
+  <details class="sub">
+    <summary>改用其他資料夾</summary>
+    <div class="stack">
+      <input class="field" id="folder" aria-label="Google Drive 資料夾網址或 ID" placeholder="Google Drive 資料夾網址或 ID" autocomplete="off">
+      <label class="check"><input type="checkbox" id="confirm">同意授權存取完整 Google Drive</label>
+      <div><button id="connectExisting" type="button" disabled>連接</button></div>
     </div>
-    <div class="muted" style="margin:4px 0 10px">登入後會直接搜尋你 Google Drive 裡既有的 YouTube Slides 資料夾並自動連接；若有多個同名資料夾會讓你選擇。</div>
-    <div id="autoBody">
-      <button class="primary" id="login" disabled>使用 Google 帳號登入</button>
-      <div id="noFolderChoices" hidden style="margin-top:10px">
-        <div class="message" id="noFolderMessage">在 Google Drive 找不到「YouTube Slides」資料夾。</div>
-        <div id="candidateList" style="display:grid;gap:8px;margin-top:8px"></div>
-        <div class="row" style="margin-top:8px">
-          <button id="useVisible" type="button" hidden>使用找到的資料夾</button>
-          <button id="createNew" type="button">建立全新的 YouTube Slides 資料夾</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="choice" id="choiceExisting" data-selected="false">
-    <div class="row spread">
-      <strong>手動指定其他名稱的 Google Drive 資料夾</strong>
-      <span class="muted">貼上網址或 ID</span>
-    </div>
-    <div class="muted" style="margin-top:4px">如果你的資料夾不是命名為 YouTube Slides，直接貼上網址即可連接。</div>
-    <div id="existingBody" hidden style="margin-top:10px">
-      <input class="field" id="folder" placeholder="貼上 https://drive.google.com/drive/folders/…" autocomplete="off">
-      <label class="row" style="font-size:12.5px;margin-bottom:10px;cursor:pointer">
-        <input type="checkbox" id="confirm"><span>同意完整 Drive 授權以存取指定資料夾</span>
-      </label>
-      <button class="primary" id="connectExisting" disabled>連接指定資料夾</button>
-    </div>
-  </div>
+  </details>
   <div class="message" id="loginResult" role="status"></div>
 </section>
 
-<!-- 維護工具（不折疊，置於本機空間之前） -->
-<section class="card" aria-labelledby="maintHeading">
-  <h2 id="maintHeading">維護工具</h2>
-
-  <div class="maint-row" id="switchRow" hidden>
-    <div class="maint-info">
-      <strong>切換資料夾</strong>
-      <div class="muted">僅在目前資料夾為空且無待同步圖片時允許切換，不會搬移或刪除檔案。</div>
-      <input class="field" id="switchFolder" placeholder="貼上新資料夾網址或 ID…" autocomplete="off" style="margin:6px 0">
-      <label class="row" style="font-size:12.5px;cursor:pointer">
-        <input type="checkbox" id="switchConfirm"><span>同意完整 Drive 授權以切換至指定資料夾</span>
-      </label>
-    </div>
-    <button id="switchConnect" disabled>檢查並切換</button>
-  </div>
-
-  <div class="maint-row">
-    <div class="maint-info">
-      <strong>修復雲端索引</strong>
-      <div class="muted">重新掃描 Google Drive 內所有影片資料夾與 PNG，重建 index.json 與 INDEX.md。</div>
-      <div class="message" id="rebuildResult" role="status"></div>
-    </div>
-    <button id="rebuildIndex" disabled>完整修復</button>
-  </div>
-
-  <div class="maint-row" id="namingRow" hidden>
-    <div class="maint-info">
-      <strong>舊資料夾改名</strong>
-      <div class="muted">將舊版純影片 ID 資料夾改為可讀標題，不移動或刪除圖片。</div>
-      <div class="message" id="namingStatus" role="status"></div>
-      <div id="namingList" style="display:grid;gap:8px;margin-top:8px"></div>
-    </div>
-    <div class="row">
-      <button id="previewNames">檢查舊資料夾</button>
-      <button id="migrateNames" disabled>重新命名</button>
-    </div>
-  </div>
-
-  <div class="maint-row">
-    <div class="maint-info">
-      <strong>套件更新</strong>
-      <div class="muted">未封裝版可比對 GitHub 最新版本；下載覆蓋後至 chrome://extensions 重新載入即可（勿移除）。</div>
-      <div class="message" id="updateResult" role="status"></div>
-    </div>
-    <div class="row">
-      <button id="checkUpdate">檢查更新</button>
-      <a class="button" href="https://github.com/kevinsmemo/tampermonkey-scripts/archive/refs/heads/chrome-extension-alpha.zip" target="_blank" rel="noopener noreferrer">下載 ZIP ↗</a>
-    </div>
-  </div>
-</section>
-
-<!-- 本機空間 -->
-<section class="card" aria-labelledby="cacheHeading">
-  <div class="row spread" style="margin-bottom:6px">
-    <h2 id="cacheHeading" style="margin:0">本機空間</h2>
-    <button class="ghost" id="refreshCache" style="padding:4px 8px;font-size:12px">↻ 重新計算</button>
-  </div>
-  <div class="metrics" style="margin-top:8px">
-    <div class="metric"><div class="muted">已同步快取（可安全清理）</div><div class="number" id="cachedCloudSize">—</div><small id="cachedCloudCount">讀取中…</small></div>
-    <div class="metric"><div class="muted">待同步原圖（受保護）</div><div class="number" id="pendingSize">—</div><small id="pendingBytesNote">尚未上傳前絕不清除</small></div>
-  </div>
-  <div class="row">
-    <button id="clearCache" disabled>清理已同步本機快取</button>
-    <span class="muted">清理不影響 Google Drive；重開舊影片時自動按需載入。</span>
+<section class="panel stack" aria-label="本機快取">
+  <div class="item">
+    <div><strong>本機快取</strong><div class="muted" id="cacheSummary">讀取中…</div></div>
+    <button id="clearCache" type="button" disabled>清理</button>
   </div>
   <div class="message" id="cacheResult" role="status"></div>
 </section>
 
-<footer>本機擷取優先 · 原圖保留 · 雲端同步需要網路與有效授權</footer>
+<details class="panel" id="advanced">
+  <summary>進階</summary>
+  <div class="tools">
+    <div class="stack" id="connectionRow" hidden>
+      <div class="item">
+        <div><strong>連線</strong><div class="muted" id="checkedAt"></div></div>
+        <div class="row">
+          <button id="verify" type="button" disabled>檢查</button>
+          <button id="reauth" type="button" disabled>重新授權</button>
+          <button class="danger" id="logout" type="button" disabled>登出</button>
+        </div>
+      </div>
+      <details class="sub" id="switchRow">
+        <summary>更換同步資料夾</summary>
+        <div class="stack">
+          <p class="muted">目前的資料夾必須是空的，而且沒有待同步的圖片。</p>
+          <input class="field" id="switchFolder" aria-label="新資料夾網址或 ID" placeholder="新資料夾網址或 ID" autocomplete="off">
+          <label class="check"><input type="checkbox" id="switchConfirm">同意授權存取完整 Google Drive</label>
+          <div><button id="switchConnect" type="button" disabled>更換</button></div>
+        </div>
+      </details>
+      <div class="message" id="advResult" role="status"></div>
+    </div>
+
+    <div class="stack" id="indexRow" hidden>
+      <div class="item">
+        <div><strong>重建雲端索引</strong><div class="muted">影片清單缺漏或張數不對時使用</div></div>
+        <button id="rebuildIndex" type="button" disabled>重建</button>
+      </div>
+      <div class="message" id="rebuildResult" role="status"></div>
+    </div>
+
+    <div class="stack">
+      <div class="item">
+        <div><strong>套件更新</strong><div class="muted"><a href="https://github.com/kevinsmemo/tampermonkey-scripts/archive/refs/heads/chrome-extension-alpha.zip" target="_blank" rel="noopener noreferrer">下載最新版 ZIP</a></div></div>
+        <button id="checkUpdate" type="button">檢查更新</button>
+      </div>
+      <div class="message" id="updateResult" role="status"></div>
+    </div>
+
+    <details class="sub">
+      <summary>本機 API / MCP 連線</summary>
+      <div class="stack">
+        <p class="muted">先執行 local_bridge.py，再貼上它的金鑰。</p>
+        <input id="bridgeToken" class="field" type="password" aria-label="本機橋接金鑰" placeholder="本機橋接金鑰" autocomplete="off">
+        <div class="row"><button id="bridgeEnable" type="button">啟用</button><button id="bridgeDisable" type="button">停用</button><button id="bridgeCheck" type="button">檢查</button></div>
+        <div id="bridgeStatus" class="message" role="status"></div>
+      </div>
+    </details>
+  </div>
+</details>
 </main><script src="options.js"></script></body></html>
