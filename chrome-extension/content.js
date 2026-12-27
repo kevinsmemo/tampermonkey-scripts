@@ -134,7 +134,16 @@
       }
     };
   }
-  if(typeof module!=='undefined'&&module.exports){module.exports={createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
+  // Resolves the wanted corner offsets for the current viewport. The wanted
+  // position is never overwritten by the clamp, so a small window or fullscreen
+  // cannot leave the pills stranded away from the corner afterwards.
+  // Fullscreen keeps clear of YouTube's own control bar (exit button, progress).
+  const PILL_HOME={right:16,bottom:22},FS_CLEAR=184;
+  function pillOffsets(pos,{width,height,pillWidth,pillHeight,fullscreen}){
+    const minB=fullscreen?FS_CLEAR:8;
+    return {right:clamp(pos.right,8,Math.max(8,width-pillWidth-8)),bottom:clamp(pos.bottom,minB,Math.max(minB,height-pillHeight-8))};
+  }
+  if(typeof module!=='undefined'&&module.exports){module.exports={pillOffsets,PILL_HOME,FS_CLEAR,createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
   if(window.top!==window.self||document.getElementById('dg-slides-host'))return;
   const extVersion=chrome.runtime?.getManifest?.()?.version||'0.5.0';
   let jobProbePending=true,assignedJob=null,quickLivePending=null;
@@ -186,6 +195,15 @@
   #toggle[data-dragging=true]{cursor:grabbing;filter:brightness(.96)}
   #quickLive:disabled{opacity:1;background:var(--pill-bg);color:#ffffff85;cursor:default}
   #toggle:focus-visible,#quickLive:focus-visible{outline:2px solid #fff;outline-offset:-4px}
+  #pillHide{display:none;flex:0 0 28px;width:28px;height:28px;padding:0;align-items:center;justify-content:center;border:1px solid #ffffff59;border-radius:999px;background:#181e27;color:#fff;font-size:16px;line-height:1;opacity:.75;transition:opacity .15s}
+  #pillHide:hover:not(:disabled),#pillHide:focus-visible{opacity:1;background:#2a3340}
+  :host([data-pill]) #pillHide{display:inline-flex}
+  :host([data-pill]) #floatingActions{width:min(284px,calc(100vw - 16px))}
+  :host([data-pill]) #panel{max-height:74vh}
+  :host([data-pill=mini]) #floatingActions{width:28px}
+  :host([data-pill=mini]) :is(#panel,#toggle,#quickLive){display:none}
+  :host([data-pill=mini]) #pillHide:not(:hover):not(:focus-visible){opacity:.4}
+  :host([data-pill=mini]) #floatingActions[data-running=true] #pillHide{border-color:#f87171;box-shadow:0 0 0 1px #f87171}
   #quickLiveNotice[hidden]{display:none}
   #quickLiveNotice{max-width:min(300px,calc(100vw - 16px));margin:0 0 6px auto;padding:7px 10px;border:1px solid #475569;border-radius:8px;background:#181e27;color:#e7eaf0;overflow-wrap:anywhere;font-size:12px;box-shadow:0 4px 12px rgba(0,0,0,.35)}
 
@@ -478,7 +496,8 @@
   ["div",{"id":"quickLiveNotice","role":"status","aria-live":"polite","hidden":""},[]],
   ["div",{"class":"right","id":"floatingActions","role":"group","aria-label":"Slides 擷取控制","data-running":"false"},[
     ["button",{"id":"quickLive","type":"button","aria-pressed":"false","aria-label":"開始目前影片的即時自動擷取","title":"請先開啟影片","disabled":""},["▶ 開始擷取"]],
-    ["button",{"id":"toggle","aria-expanded":"false","title":"點擊開關面板；拖曳可移動位置（Alt+Shift+S）"},["Slides · 0"]]
+    ["button",{"id":"toggle","aria-expanded":"false","title":"點擊開關面板；拖曳可移動位置（Alt+Shift+S）"},["Slides · 0"]],
+    ["button",{"id":"pillHide","type":"button"},["›"]]
   ]]]);
   (document.body||document.documentElement).append(host);
   console.info("[YouTube Slides Extractor] v"+extVersion+" ready");
@@ -497,7 +516,10 @@
   const ad=()=>!!document.querySelector('#movie_player.ad-showing,#movie_player.ad-interrupting');
 
   // Preferences persistence in chrome.storage.local
-  const PREFS_KEY='dg-slides-prefs-v1',AUTO_CHANNELS_KEY='dg-slides-auto-channels-v1',TOGGLE_POS_KEY='dg-slides-toggle-pos-v1';
+  const PREFS_KEY='dg-slides-prefs-v1',AUTO_CHANNELS_KEY='dg-slides-auto-channels-v1',TOGGLE_POS_KEY='dg-slides-toggle-pos-v2',PILL_MINI_KEY='dg-slides-fs-mini-v1';
+  // v2 deliberately ignores v1 positions: those drifted by the scrollbar width
+  // on every drag and could keep the pills parked in the middle of the page.
+  let togglePos={...PILL_HOME},fsPos=null,pillMini=false;
   let autoExportTouched=false,autoChannels=new Set();
   function syncAutoChannelUI(){
     const chk=$('autoStartChannel'),lbl=$('autoStartChannelLabel');
@@ -516,12 +538,36 @@
     status(enable?`已設定「${ch.name}」未來開啟影片時自動開始擷取。`:`已取消「${ch.name}」的自動開始擷取。`);
     if(enable){if(current)current.autoStartSuppressed=false;maybeAutoStart();}
   }
+  const isFullscreen=()=>!!document.fullscreenElement;
+  // Fixed offsets are measured without the scrollbar, unlike innerWidth.
+  const viewport=()=>({width:document.documentElement.clientWidth||innerWidth,height:innerHeight});
+  function placePills(){
+    const fullscreen=isFullscreen(),box=$('floatingActions').getBoundingClientRect();
+    const at=pillOffsets(fullscreen?fsPos||PILL_HOME:togglePos,{...viewport(),pillWidth:box.width,pillHeight:Math.max(44,box.height),fullscreen});
+    host.style.right=at.right+'px';host.style.bottom=at.bottom+'px';
+  }
   function applyTogglePos(pos){
     if(!pos||!Number.isFinite(pos.right)||!Number.isFinite(pos.bottom))return;
-    const actions=$('floatingActions');
-    const maxR=Math.max(8,innerWidth-Math.max(120,actions?.getBoundingClientRect().width||0)-8),maxB=Math.max(8,innerHeight-Math.max(56,actions?.getBoundingClientRect().height||0)-8);
-    host.style.right=clamp(pos.right,8,maxR)+'px';
-    host.style.bottom=clamp(pos.bottom,8,maxB)+'px';
+    // Fullscreen always starts in the corner; a drag there lasts until it ends.
+    if(isFullscreen())fsPos=pos;else togglePos=pos;
+    placePills();
+  }
+  function syncPillMode(){
+    const fs=document.fullscreenElement;
+    if(!fs)fsPos=null;
+    // Only descendants of the fullscreen element are painted.
+    const home=fs&&fs.tagName!=='VIDEO'?fs:document.body||document.documentElement;
+    if(fs?!home.contains(host):host.parentNode!==home)home.append(host);
+    if(fs)host.dataset.pill=pillMini?'mini':'full';else delete host.dataset.pill;
+    const btn=$('pillHide'),label=pillMini?'展開 Slides 按鈕':'隱藏 Slides 按鈕（縮成小按鈕）';
+    btn.textContent=pillMini?'‹':'›';btn.title=label;btn.setAttribute('aria-label',label);
+    placePills();
+  }
+  function setPillMini(mini){
+    pillMini=!!mini;
+    if(pillMini&&!$('panel').hidden)togglePanel(false);
+    syncPillMode();
+    try{void chrome.storage.local.set({[PILL_MINI_KEY]:pillMini});}catch(_){}
   }
   function saveTogglePos(pos){try{void chrome.storage.local.set({[TOGGLE_POS_KEY]:pos});}catch(_){}}
   function savePrefs(){
@@ -538,12 +584,13 @@
   }
   async function loadPrefs(){
     try{
-      const data=await chrome.storage.local.get([PREFS_KEY,AUTO_CHANNELS_KEY,TOGGLE_POS_KEY]);
+      const data=await chrome.storage.local.get([PREFS_KEY,AUTO_CHANNELS_KEY,TOGGLE_POS_KEY,PILL_MINI_KEY]);
       if(Array.isArray(data[AUTO_CHANNELS_KEY]))autoChannels=new Set(data[AUTO_CHANNELS_KEY].filter(x=>typeof x==='string'));
       syncAutoChannelUI();
       const stored=data[PREFS_KEY];
-      const pos=data[TOGGLE_POS_KEY]||stored?.togglePos;
-      if(pos&&Number.isFinite(pos.right)&&Number.isFinite(pos.bottom)){applyTogglePos(pos);if(!data[TOGGLE_POS_KEY])saveTogglePos(pos);}
+      const pos=data[TOGGLE_POS_KEY];
+      if(pos&&Number.isFinite(pos.right)&&Number.isFinite(pos.bottom))togglePos=pos;
+      pillMini=data[PILL_MINI_KEY]===true;syncPillMode();
       if(!stored||typeof stored!=='object'){maybeAutoStart();return;}
       if(['1','2','3','5','10'].includes(stored.interval))$('interval').value=stored.interval;
       if(['0.022','0.045','0.085'].includes(stored.sensitivity))$('sensitivity').value=stored.sensitivity;
@@ -2140,6 +2187,7 @@
   function togglePanel(forceOpen){
     route();
     const nextHidden=typeof forceOpen==='boolean'?!forceOpen:!$('panel').hidden;
+    if(!nextHidden&&isFullscreen()&&pillMini)setPillMini(false);
     $('panel').hidden=nextHidden;
     $('toggle').setAttribute('aria-expanded',String(!nextHidden));
     if(!nextHidden){
@@ -2156,7 +2204,7 @@
   $('toggle').addEventListener('pointerdown',ev=>{
     if(ev.button!==0)return;
     const r=host.getBoundingClientRect();
-    toggleDrag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,right:innerWidth-r.right,bottom:innerHeight-r.bottom,moved:false};
+    toggleDrag={id:ev.pointerId,x:ev.clientX,y:ev.clientY,right:viewport().width-r.right,bottom:viewport().height-r.bottom,moved:false};
     try{$('toggle').setPointerCapture(ev.pointerId);}catch(_){}
   });
   $('toggle').addEventListener('pointermove',ev=>{
@@ -2173,15 +2221,19 @@
     try{if($('toggle').hasPointerCapture(ev.pointerId))$('toggle').releasePointerCapture(ev.pointerId);}catch(_){}
     if(moved){
       suppressToggleClick=true;setTimeout(()=>{suppressToggleClick=false;},80);
-      const r=host.getBoundingClientRect();
-      saveTogglePos({right:Math.round(innerWidth-r.right),bottom:Math.round(innerHeight-r.bottom)});
+      const r=host.getBoundingClientRect(),v=viewport();
+      const pos={right:Math.round(v.width-r.right),bottom:Math.round(v.height-r.bottom)};
+      applyTogglePos(pos);if(!isFullscreen())saveTogglePos(pos);
     }
   }
   $('toggle').addEventListener('pointerup',endToggleDrag);
   $('toggle').addEventListener('pointercancel',endToggleDrag);
   $('toggle').onclick=()=>{if(suppressToggleClick)return;togglePanel();};
   $('quickLive').onclick=()=>void quickLiveAction();
-  window.addEventListener('resize',()=>applyTogglePos({right:parseFloat(host.style.right),bottom:parseFloat(host.style.bottom)}));
+  $('pillHide').onclick=()=>{setPillMini(!pillMini);$('pillHide').blur();};
+  // Inside the player, a click on the pills must not also pause or resize the video.
+  for(const type of ['click','dblclick'])host.addEventListener(type,ev=>{if(isFullscreen())ev.stopPropagation();});
+  window.addEventListener('resize',placePills);
   $('panelClose').onclick=()=>togglePanel(false);
 
   $('modeTabLive').onclick=()=>setCaptureTab('live');
@@ -2321,7 +2373,7 @@
     else if(ev.code==='KeyS'&&!ev.shiftKey){ev.preventDefault();void snapNow();}
   });
 
-  window.addEventListener('yt-navigate-finish',route);document.addEventListener('fullscreenchange',()=>{previous=null;});window.addEventListener('pagehide',()=>{hideCropEditor();hideCropPreview();closeLightbox();stop();});window.addEventListener('beforeunload',e=>{if(folderPending||[...sessions.values()].some(s=>s.frames.some(f=>!f.saved))){e.preventDefault();e.returnValue='';}});// YouTube navigation events handle normal routes; a lightweight 3-second
+  window.addEventListener('yt-navigate-finish',route);document.addEventListener('fullscreenchange',()=>{previous=null;syncPillMode();});window.addEventListener('pagehide',()=>{hideCropEditor();hideCropPreview();closeLightbox();stop();});window.addEventListener('beforeunload',e=>{if(folderPending||[...sessions.values()].some(s=>s.frames.some(f=>!f.saved))){e.preventDefault();e.returnValue='';}});// YouTube navigation events handle normal routes; a lightweight 3-second
   // fallback repairs the host or missed navigation, without capture polling.
   function repairRoute(){if(!host.isConnected)(document.body||document.documentElement).append(host);route();maybeAutoStart();}
   let captureTimer=null;
@@ -2332,5 +2384,5 @@
       const now=performance.now();if(now-lastTick>=Number($('interval').value)*1000){lastTick=now;void sample();}
     },250);
   }
-  wireCropEditor();installBadgeLayer();applyTogglePos({right:parseFloat(host.style.right),bottom:parseFloat(host.style.bottom)});const jobPrefsReady=loadPrefs();void initializeHistory();setInterval(()=>{repairRoute();void pollCloudStatus();},3000);route();update();const jobFolderReady=initFolder();void Promise.allSettled([jobPrefsReady,jobFolderReady]).then(probeCaptureJob);setTimeout(()=>{void quickHistorySync();},1400);
+  wireCropEditor();installBadgeLayer();syncPillMode();const jobPrefsReady=loadPrefs();void initializeHistory();setInterval(()=>{repairRoute();void pollCloudStatus();},3000);route();update();const jobFolderReady=initFolder();void Promise.allSettled([jobPrefsReady,jobFolderReady]).then(probeCaptureJob);setTimeout(()=>{void quickHistorySync();},1400);
 })();
