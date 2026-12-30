@@ -53,7 +53,11 @@ check(a.cardIdentity(card)?.id==='123','analytics identifies outer tweet despite
 const local=node(card,'',true),media=node(local);
 check(a.tileOwned(media,card,{id:'123'}),'role-link media without nested permalink allowed');
 const foreign=node(card,'https://x.com/other/status/999/photo/1'),foreignMedia=node(foreign);
-check(!a.tileOwned(foreignMedia,card,{id:'123'}),'other tweet media excluded');
+check(a.tileOwned(foreignMedia,card,{id:'123'}),'reused media permalink from the original post stays owned by this card');
+const quoted=node(card,'https://x.com/other/status/999/photo/1'),quotedMedia=node(quoted);
+quoted.matches=sel=>sel==='[data-testid="quoteTweet"],[data-testid="quotedTweet"],[data-slot="embedded-tweet-frame"]'||sel==='[role="link"]'||(sel==='a[href]');
+quoted.querySelector=sel=>sel==='[data-testid="tweetText"]'||sel==='a[href*="/status/"]'?{}:null;
+check(!a.tileOwned(quotedMedia,card,{id:'123'}),'quoted tweet media stays excluded from the outer post');
 check(a.uniqueIdentity([{id:'1'},{id:'2'}])===null,'ambiguous identity rejected');
 check(source.includes('檢查腳本執行狀態'),'runtime status menu');
 
@@ -70,7 +74,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.14")&&source.includes("const VERSION='1.2.14'"),'version consistent');
+check(source.includes("// @version      1.2.15")&&source.includes("const VERSION='1.2.15'"),'version consistent');
 check(/makeGroup\(id,\['current','all'\]/.test(source)&&source.includes('function visibleTile('),'timeline action row offers current and all downloads');
 check(source.includes('https://platform.twitter.com')&&/function syndicationSignature\(/.test(source),'syndication lookup sends the embed origin and tweet signature');
 const kings=a.identity('https://x.com/KingsShowYoo/status/2138008496797057486');

@@ -108,6 +108,113 @@ function makePhotoTweet(id){
   mountBar(article,id);
   return article;
 }
+function mountGif(article,href,thumbOnly){
+  const link=document.createElement('a');
+  link.href=href;
+  if(thumbOnly){
+    const img=document.createElement('img');
+    img.src='https://pbs.twimg.com/tweet_video_thumb/HaqJsFSWUAIt7cC.jpg';
+    Object.defineProperty(img,'complete',{configurable:true,get(){return true;}});
+    Object.defineProperty(img,'naturalWidth',{configurable:true,get(){return 396;}});
+    Object.defineProperty(img,'naturalHeight',{configurable:true,get(){return 360;}});
+    link.appendChild(img);
+  }else{
+    const player=document.createElement('div');
+    player.setAttribute('data-testid','videoPlayer');
+    const video=document.createElement('video');
+    video.poster='https://pbs.twimg.com/tweet_video_thumb/HaqJsFSWUAIt7cC.jpg';
+    video.src='https://video.twimg.com/tweet_video/HaqJsFSWUAIt7cC.mp4';
+    player.appendChild(video);
+    link.appendChild(player);
+  }
+  article._outer.appendChild(link);
+}
+function makeGifTweet(id,href,thumbOnly){
+  const article=makeTweet(id,{noBar:true});
+  article._outer.innerHTML='';
+  mountGif(article,href,thumbOnly);
+  mountBar(article,id);
+  return article;
+}
+function makeQuoteTweet(id,opts={}){
+  const article=document.createElement('article');
+  article.setAttribute('data-testid','tweet');
+  article.setAttribute('role','article');
+  const permalink=document.createElement('a');
+  permalink.href='https://x.com/test/status/'+id;
+  permalink.appendChild(document.createElement('time'));
+  article.appendChild(permalink);
+  if(opts.nested){
+    const frame=document.createElement('div');
+    frame.setAttribute('data-slot','embedded-tweet-frame');
+    const inner=document.createElement('article');
+    inner.setAttribute('data-testid','tweet');
+    inner.setAttribute('role','article');
+    const innerLink=document.createElement('a');
+    innerLink.href='https://x.com/other/status/999';
+    innerLink.appendChild(document.createElement('time'));
+    inner.appendChild(innerLink);
+    const photo=document.createElement('a');
+    photo.href='https://x.com/other/status/999/photo/1';
+    photo.setAttribute('data-testid','tweetPhoto');
+    photo.appendChild(fakePhoto('quoted'));
+    inner.appendChild(photo);
+    frame.appendChild(inner);
+    article.appendChild(frame);
+  }else{
+    const quote=document.createElement('div');
+    quote.setAttribute('role','link');
+    quote.setAttribute('data-testid','quoteTweet');
+    const text=document.createElement('div');
+    text.setAttribute('data-testid','tweetText');
+    text.textContent='quoted post';
+    quote.appendChild(text);
+    const quotedLink=document.createElement('a');
+    quotedLink.href='https://x.com/other/status/999';
+    quotedLink.appendChild(document.createElement('time'));
+    quote.appendChild(quotedLink);
+    const photo=document.createElement('a');
+    photo.href='https://x.com/other/status/999/photo/1';
+    photo.setAttribute('data-testid','tweetPhoto');
+    photo.appendChild(fakePhoto('quoted'));
+    quote.appendChild(photo);
+    article.appendChild(quote);
+  }
+  mountBar(article,id);
+  return article;
+}
+function makeReplyTweet(id,opts={}){
+  const article=document.createElement('article');
+  article.setAttribute('data-testid','tweet');
+  article.setAttribute('role','article');
+  const permalink=document.createElement('a');
+  permalink.href='https://x.com/test/status/'+id;
+  permalink.appendChild(document.createElement('time'));
+  article.appendChild(permalink);
+  const replyTo=document.createElement('div');
+  const parent=document.createElement('a');
+  parent.href='https://x.com/other/status/999';
+  parent.textContent='Replying to @other';
+  replyTo.appendChild(parent);
+  article.appendChild(replyTo);
+  article._outer=document.createElement('div');
+  article.appendChild(article._outer);
+  if(opts.gif)mountGif(article,'https://x.com/amx_zaxtr/status/2137672392860389458/video/1');
+  else{
+    const photo=document.createElement('a');
+    photo.href='https://x.com/test/status/'+id+'/photo/1';
+    photo.setAttribute('data-testid','tweetPhoto');
+    photo.appendChild(fakePhoto('reply'));
+    article._outer.appendChild(photo);
+  }
+  mountBar(article,id);
+  if(opts.pluralReply){
+    const reply=article.querySelector('[data-testid="reply"]');
+    reply.removeAttribute('data-testid');
+    reply.setAttribute('aria-label','11 Replies');
+  }
+  return article;
+}
 function makeTweet(id,opts={}){
   const article=document.createElement('article');
   article.setAttribute('data-testid','tweet');
@@ -209,6 +316,19 @@ window.__run=async function(script){
   photos.querySelector('.kevin-xmd-actions button[title="下載此貼文全部媒體"]').click();
   for(let i=0;i<20&&window.__downloads.length<2;i++)await wait(50);
   await record('multi-photo-all');
+  const extra=async(name,node)=>{
+    document.getElementById('timeline').innerHTML='';
+    window.__control=null;
+    await wait(200);
+    document.getElementById('timeline').appendChild(node);
+    await record(name);
+  };
+  await extra('gif-foreign-permalink',makeGifTweet('2137923890345349300','https://x.com/amx_zaxtr/status/2137672392860389458/video/1'));
+  await extra('gif-thumb-only',makeGifTweet('2137923890345349301','https://x.com/liuxq9109/status/2137923890345349301/video/1',true));
+  await extra('quote-quoted-media',makeQuoteTweet('4234567890123456789'));
+  await extra('quote-nested-article',makeQuoteTweet('5234567890123456789',{nested:true}));
+  await extra('reply-foreign-gif',makeReplyTweet('6234567890123456789',{gif:true}));
+  await extra('reply-plural-label',makeReplyTweet('7234567890123456789',{pluralReply:true}));
   return steps;
 };
 </script></body></html>`;
@@ -277,6 +397,12 @@ async function waitChrome(port){
     check(onActionRow(byName['multi-photo']),'multi-photo tweet shows current and all download buttons beside Share');
     check(byName['multi-photo-current'].downloads.length===1&&/media\/bbb/.test(byName['multi-photo-current'].downloads[0]),'current download saves the visible photo');
     check(byName['multi-photo-all'].downloads.length===2&&byName['multi-photo-all'].downloads.some(u=>/media\/aaa/.test(u))&&byName['multi-photo-all'].downloads.some(u=>/media\/bbb/.test(u)),'all download saves every photo on the post');
+    check(onActionRow(byName['gif-foreign-permalink'])&&byName['gif-foreign-permalink'].titles.includes('下載 GIF（轉檔）'),'GIF whose media permalink names the original post still shows action-row buttons');
+    check(onActionRow(byName['gif-thumb-only']),'GIF thumbnail without a player still shows action-row buttons');
+    check(onActionRow(byName['quote-quoted-media']),'quote tweet with only quoted media shows action-row buttons');
+    check(onActionRow(byName['quote-nested-article']),'quote tweet with a nested quoted article shows action-row buttons');
+    check(onActionRow(byName['reply-foreign-gif']),'reply that reuses another post GIF shows action-row buttons');
+    check(onActionRow(byName['reply-plural-label']),'reply action row labelled Replies still shows action-row buttons');
     ws.close();
     console.log(n+' button lifecycle checks passed');
   }finally{

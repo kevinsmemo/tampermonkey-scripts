@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.14
+# Twitter Media Downloader 1.2.15
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.15: keep action-row buttons on GIF, quote, and reply posts
+
+Some posts hid both action-row buttons. Reused GIFs keep the original post's `/video/` permalink, so the media was treated as foreign. GIF thumbnails without a player were not recognised as video. Quote tweets whose only media sits in the quoted post, including a nested quoted article, had no owned media. Reply rows labelled `Replies` were not recognised as the action bar. Those posts now keep current and all download buttons beside Share. GIF conversion is unchanged. Viewer controls are unchanged. No new permissions.
 
 ## 1.2.14: current and all action-row buttons
 
