@@ -1,0 +1,220 @@
+// Media Downloader-only placement: Instagram and Threads home-feed cards
+// keep the two download buttons at the bottom-right of the post, off the
+// media. Every other Meta view, including opened posts and Stories, stays
+// on the published Meta Media Downloader 8.6.1 layout.
+function replaceOnce(source,from,to,label){
+  const i=source.indexOf(from);
+  if(i<0)throw Error('home-feed patch missed '+label);
+  if(source.indexOf(from,i+from.length)>=0)throw Error('home-feed patch found duplicate '+label);
+  return source.slice(0,i)+to+source.slice(i+from.length);
+}
+
+function applyHomeFeedPatch(metaBody){
+  let src=metaBody;
+
+  src=replaceOnce(src,
+    "      '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',",
+    "      '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',\n"+
+    "      '.'+CLASS+'-home-feed{position:absolute!important;top:auto;right:auto;left:0;z-index:6;background:transparent;padding:0;border:0;border-radius:0;box-shadow:none;gap:8px}',\n"+
+    "      '.'+CLASS+'-home-feed button{color:inherit;width:28px;height:28px;min-width:28px;padding:3px}',\n"+
+    "      '.'+CLASS+'-home-feed button:hover{background:rgba(128,128,128,.15)}',\n"+
+    "      '.'+CLASS+'-home-feed svg{width:22px;height:22px}',\n"+
+    "      '.'+CLASS+'-home-feed button:focus-visible{outline-color:currentColor}',\n"+
+    "      '.'+CLASS+'-home-feed[hidden]{display:none!important}',",
+    'Instagram home-feed CSS');
+
+  src=replaceOnce(src,
+    "    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',",
+    "    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',\n"+
+    "    '.'+BTN+'.tm-threads-home-feed{position:absolute!important;right:12px;top:auto;left:auto;z-index:6;color:inherit;background:transparent;padding:0;border:0;box-shadow:none}',\n"+
+    "    '.'+BTN+'.tm-threads-home-feed[hidden]{display:none!important}',",
+    'Threads home-feed CSS');
+
+  src=replaceOnce(src,
+    `    function controls(scope,key,resolver,owner,options={}){
+      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false,gridPortal=false,stillResolver=null}=options;
+      if((thumbnail||key.startsWith('avatar:'))?!settings.thumbnails:!settings.fullMedia)return;
+      const mediaOverlay=!floating&&!portal&&!gridPortal&&!key.startsWith('avatar:');
+      // Post buttons belong to the media, never the native header menu.
+      const slot=!mediaOverlay&&!gridPortal&&more?menuInsertion(more,scope):null;
+      const existing=scope?bound.get(scope):null;
+      if(existing?.key===key&&existing.group.isConnected&&existing.host===host&&(mediaOverlay||existing.more===more)&&
+         (!slot||existing.group.parentElement===slot.parent))return existing.group;`,
+    `    function igHomeFeedBrowsing(scope){
+      if(storyIdentity())return false;
+      const path=(location.pathname||'/').replace(/\\/+$/,'')||'/';
+      if(path!=='/')return false;
+      if(scope?.closest?.('[role="dialog"],[aria-modal="true"]'))return false;
+      return true;
+    }
+    function controls(scope,key,resolver,owner,options={}){
+      const {host=scope,floating=false,validate=()=>true,allResolver=null,more=null,portal=false,thumbnail=false,gridPortal=false,stillResolver=null}=options;
+      if((thumbnail||key.startsWith('avatar:'))?!settings.thumbnails:!settings.fullMedia)return;
+      const mediaOverlay=!floating&&!portal&&!gridPortal&&!key.startsWith('avatar:');
+      const homeFeed=mediaOverlay&&igHomeFeedBrowsing(scope);
+      // Post buttons belong to the media, never the native header menu.
+      const slot=!mediaOverlay&&!gridPortal&&more?menuInsertion(more,scope):null;
+      const existing=scope?bound.get(scope):null;
+      if(existing?.key===key&&existing.group.isConnected&&existing.host===host&&(mediaOverlay||existing.more===more)&&
+         (!slot||existing.group.parentElement===slot.parent)&&
+         existing.group.classList.contains(CLASS+'-home-feed')===homeFeed)return existing.group;`,
+    'Instagram home-feed controls guard');
+
+  src=replaceOnce(src,
+    "      group.className=CLASS+(gridPortal?' '+CLASS+'-grid-portal':portal?' '+CLASS+'-video-portal':floating?' '+CLASS+'-floating':mediaOverlay?' '+CLASS+'-media-overlay':slot?' '+CLASS+'-header':'');",
+    "      group.className=CLASS+(gridPortal?' '+CLASS+'-grid-portal':portal?' '+CLASS+'-video-portal':floating?' '+CLASS+'-floating':homeFeed?' '+CLASS+'-home-feed':mediaOverlay?' '+CLASS+'-media-overlay':slot?' '+CLASS+'-header':'');",
+    'Instagram home-feed class');
+
+  src=replaceOnce(src,
+    `      else{
+        if(getComputedStyle(host).position==='static')host.classList.add('meta-media-ig-anchor');
+        host.append(group);
+      }`,
+    `      else if(homeFeed){
+        const article=scope.closest('article')||scope;
+        if(getComputedStyle(article).position==='static')article.classList.add('meta-media-ig-anchor');
+        article.append(group);
+      }
+      else{
+        if(getComputedStyle(host).position==='static')host.classList.add('meta-media-ig-anchor');
+        host.append(group);
+      }`,
+    'Instagram home-feed mount');
+
+  src=replaceOnce(src,
+    `    function positionMediaOverlay(entry){
+      const {scope,host,group}=entry;
+      if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
+      if(!entry.validate()){group.hidden=true;return;}`,
+    `    function positionHomeFeedButtons(entry){
+      const {scope,host,group}=entry;
+      if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
+      if(!igHomeFeedBrowsing(scope)||!entry.validate()){group.hidden=true;return;}
+      const article=scope.closest('article')||scope;
+      let selected=captureCurrent(host);
+      if(!selected){
+        selected=(host.matches('a[href]')?[...host.querySelectorAll('img,video')]:mediaNodes(host)).map(node=>({node,rect:clippedRect(node,host)}))
+          .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
+      }
+      if(!selected){group.hidden=true;return;}
+      const media=selected.node.getBoundingClientRect();
+      if(media.width<80||media.height<45||media.bottom<=0||media.top>=innerHeight){group.hidden=true;return;}
+      group.hidden=false;
+      const w=group.offsetWidth||68,h=group.offsetHeight||28;
+      if(getComputedStyle(article).position==='static')article.classList.add('meta-media-ig-anchor');
+      const box=article.getBoundingClientRect();
+      const left=Math.round(Math.min(box.right,media.right)-w-12-box.left-(article.clientLeft||0)+(article.scrollLeft||0));
+      const top=Math.round(media.bottom-box.top-(article.clientTop||0)+(article.scrollTop||0)+8);
+      if(top<Math.round(media.bottom-box.top)+4){group.hidden=true;return;}
+      if(group.style.right!=='auto')group.style.right='auto';
+      if(group.style.left!==left+'px')group.style.left=left+'px';
+      if(group.style.top!==top+'px')group.style.top=top+'px';
+    }
+    function positionMediaOverlay(entry){
+      const {scope,host,group}=entry;
+      if(!group.isConnected||!host.isConnected||!scope.isConnected){mediaToolbars.delete(group);group.remove();return;}
+      if(group.classList.contains(CLASS+'-home-feed')){positionHomeFeedButtons(entry);return;}
+      if(!entry.validate()){group.hidden=true;return;}`,
+    'Instagram home-feed position');
+
+  src=replaceOnce(src,
+    `  function attach(anchor,visited){
+    if(!settings.thumbnails||captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
+    if(!nearViewport(anchor,innerHeight*2))return;
+    const identity=identityFrom(anchor.href);
+    let cached=threadCardCache.get(anchor),card=cached?.code===identity.code?cached.card:null;
+    if(!card?.isConnected||!card.contains(anchor)||!validCard(card,identity)){
+      card=findCard(anchor,identity);
+      if(card)threadCardCache.set(anchor,{code:identity.code,card});
+    }
+    if(!validCard(card,identity)||visited.has(card))return;
+    visited.add(card);`,
+    `  const threadsHomeFeedEntries=new Map();
+  function threadsHomeFeedBrowsing(){
+    const path=(location.pathname||'/').replace(/\\/+$/,'')||'/';
+    return path==='/';
+  }
+  function clearThreadsHomeFeed(){
+    for(const entry of threadsHomeFeedEntries.values())entry.group.remove();
+    threadsHomeFeedEntries.clear();
+  }
+  function layoutThreadsHomeFeed(){
+    if(!threadsHomeFeedBrowsing()){clearThreadsHomeFeed();return;}
+    for(const [card,entry] of threadsHomeFeedEntries){
+      if(!card.isConnected||!entry.group.isConnected||!validCard(card,entry.identity)||card.closest('[role="dialog"],[aria-modal="true"]')||viewerEntry){
+        entry.group.remove();threadsHomeFeedEntries.delete(card);continue;
+      }
+      const media=[...card.querySelectorAll(MEDIA_SELECTOR)].map(node=>({node,rect:node.getBoundingClientRect()}))
+        .filter(x=>x.rect.width>=80&&x.rect.height>=45)
+        .sort((a,b)=>b.rect.width*b.rect.height-a.rect.width*a.rect.height)[0];
+      if(!media||media.rect.bottom<=0||media.rect.top>=innerHeight){entry.group.hidden=true;continue;}
+      entry.group.hidden=false;
+      if(getComputedStyle(card).position==='static')card.style.position='relative';
+      const box=card.getBoundingClientRect();
+      const top=Math.round(media.rect.bottom-box.top+8);
+      if(entry.group.style.top!==top+'px')entry.group.style.top=top+'px';
+      if(entry.group.style.right!=='12px')entry.group.style.right='12px';
+    }
+  }
+  function bindThreadsHomeFeed(card,identity){
+    const existing=threadsHomeFeedEntries.get(card);
+    if(existing?.group.isConnected&&existing.identity.code===identity.code){layoutThreadsHomeFeed();return;}
+    if(existing){existing.group.remove();threadsHomeFeedEntries.delete(card);}
+    const group=document.createElement('div');
+    group.className=BTN+' tm-threads-home-feed';
+    group.dataset.metaMediaKey='post:'+identity.code;
+    for(const mode of ['current','all']){
+      const button=document.createElement('button');button.type='button';button.dataset.action=mode;
+      const label=mode==='current'?'下載當前圖片／影片':'下載此貼文全部圖片／影片';
+      button.title=label;button.setAttribute('aria-label',label);downloadIcon(button,mode);
+      button.addEventListener('click',e=>downloadPost(e,card,identity,group,button,mode),true);
+      group.appendChild(button);
+    }
+    if(getComputedStyle(card).position==='static')card.style.position='relative';
+    card.appendChild(group);
+    threadsHomeFeedEntries.set(card,{card,identity,group});
+    layoutThreadsHomeFeed();
+  }
+  function attach(anchor,visited){
+    if(captureMode||anchor.closest('[role="dialog"],[aria-modal="true"]')||!isTimeLink(anchor))return;
+    if(!nearViewport(anchor,innerHeight*2))return;
+    const identity=identityFrom(anchor.href);
+    let cached=threadCardCache.get(anchor),card=cached?.code===identity.code?cached.card:null;
+    if(!card?.isConnected||!card.contains(anchor)||!validCard(card,identity)){
+      card=findCard(anchor,identity);
+      if(card)threadCardCache.set(anchor,{code:identity.code,card});
+    }
+    if(!validCard(card,identity)||visited.has(card))return;
+    visited.add(card);
+    if(threadsHomeFeedBrowsing()&&!card.closest('[role="dialog"],[aria-modal="true"]')){
+      if(settings.fullMedia)bindThreadsHomeFeed(card,identity);
+      return;
+    }
+    if(!settings.thumbnails)return;`,
+    'Threads home-feed attach');
+
+  src=replaceOnce(src,
+    `    for(const anchor of pending)if(anchor.isConnected)attach(anchor,visited);
+    if(viewerMayBeOpen())syncViewer();
+    scheduleThumbLayout();`,
+    `    for(const anchor of pending)if(anchor.isConnected)attach(anchor,visited);
+    if(viewerMayBeOpen())syncViewer();
+    if(threadsHomeFeedBrowsing()){clearThumbLayer();layoutThreadsHomeFeed();}
+    else clearThreadsHomeFeed();
+    scheduleThumbLayout();`,
+    'Threads home-feed scan');
+
+  src=replaceOnce(src,
+    `    document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
+    stopViewerObservation();
+    clearThumbLayer();`,
+    `    document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
+    stopViewerObservation();
+    clearThumbLayer();
+    clearThreadsHomeFeed();`,
+    'Threads home-feed copy capture');
+
+  return src;
+}
+
+module.exports={applyHomeFeedPatch};
