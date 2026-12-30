@@ -74,7 +74,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.16")&&source.includes("const VERSION='1.2.16'"),'version consistent');
+check(source.includes("// @version      1.2.17")&&source.includes("const VERSION='1.2.17'"),'version consistent');
 check(/makeGroup\(id,\['current','all'\]/.test(source)&&source.includes('function visibleTile('),'timeline action row offers current and all downloads');
 check(source.includes('https://platform.twitter.com')&&/function syndicationSignature\(/.test(source),'syndication lookup sends the embed origin and tweet signature');
 const kings=a.identity('https://x.com/KingsShowYoo/status/2138008496797057486');

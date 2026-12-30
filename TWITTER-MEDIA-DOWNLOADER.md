@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.16
+# Twitter Media Downloader 1.2.17
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.17: reused GIF identity and Share spacing
+
+Reused GIF posts keep GIF, current download, and download all. The card is identified by this post's own timestamp and Views permalink. A foreign `/status/` link on the GIF source label no longer drops the card. On the current X action row, GIF, current, and all stay the same size as Share, sit immediately after Share, and keep a small equal gap. The stretched space-between gaps from Reply, Repost, and Like are not copied. GIF conversion is unchanged. Viewer controls are unchanged. No new permissions.
 
 ## 1.2.16: gray GIF icon matching Share
 

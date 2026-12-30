@@ -22,6 +22,9 @@ article{width:560px;padding:12px}
 video,.poster{width:480px;height:270px;display:block}
 [role="group"]{display:flex;align-items:center;gap:18px;margin-top:10px}
 [role="group"]>button,[role="group"]>a{width:36px;height:36px}
+.space-between-bar{display:flex;align-items:center;justify-content:space-between;width:560px;margin-top:10px}
+.space-between-bar button{width:36px;height:36px}
+.trail{display:flex;align-items:center}
 </style></head><body><div id="timeline"></div>
 <script>
 window.GM_getValue=()=>({metadata:false,progress:false,debug:false});
@@ -215,6 +218,61 @@ function makeReplyTweet(id,opts={}){
   }
   return article;
 }
+function makeNewUiGifTweet(id,sourceHref){
+  const article=document.createElement('article');
+  // Live X wraps the GIF, timestamp, and Views permalink together. The
+  // action row sits outside that column, so identity must keep those
+  // permalinks even though the same column also contains the video.
+  const column=document.createElement('div');
+  column.className='flex flex-col gap-3';
+  const text=document.createElement('div');
+  text.textContent='reused gif';
+  column.appendChild(text);
+  const media=document.createElement('div');
+  media.style.cssText='position:relative;width:396px;height:360px;background:#111';
+  const video=document.createElement('video');
+  video.poster='https://pbs.twimg.com/tweet_video_thumb/HaqJsFSWUAIt7cC.jpg';
+  video.src='https://video.twimg.com/tweet_video/HaqJsFSWUAIt7cC.mp4';
+  media.appendChild(video);
+  const overlay=document.createElement('div');
+  overlay.setAttribute('data-press-control','');
+  const badge=document.createElement('div');
+  badge.textContent='GIF';
+  overlay.appendChild(badge);
+  const source=document.createElement('a');
+  source.href=sourceHref;
+  source.textContent='ZaxtR';
+  overlay.appendChild(source);
+  media.appendChild(overlay);
+  column.appendChild(media);
+  const permalink=document.createElement('a');
+  permalink.href='https://x.com/test/status/'+id;
+  permalink.textContent='9:05 AM · Dec 29, 2026';
+  column.appendChild(permalink);
+  const views=document.createElement('a');
+  views.href='https://x.com/test/status/'+id;
+  views.textContent='1.3M Views';
+  column.appendChild(views);
+  article.appendChild(column);
+  const bar=document.createElement('div');
+  bar.setAttribute('role','group');
+  bar.className='space-between-bar';
+  bar.setAttribute('aria-label','781 replies, 3950 reposts, 32786 likes, 5034 bookmarks, 1329179 views');
+  for(const label of ['781 Replies. Reply','3950 reposts. Repost','32786 Likes. Like']){
+    const b=document.createElement('button');
+    b.setAttribute('aria-label',label);bar.appendChild(b);
+  }
+  const trail=document.createElement('div');
+  trail.className='trail';
+  const bookmark=document.createElement('button');
+  bookmark.setAttribute('aria-label','Bookmark');
+  const share=document.createElement('button');
+  share.setAttribute('aria-label','Share');
+  trail.appendChild(bookmark);trail.appendChild(share);
+  bar.appendChild(trail);
+  article.appendChild(bar);
+  return article;
+}
 function makeTweet(id,opts={}){
   const article=document.createElement('article');
   article.setAttribute('data-testid','tweet');
@@ -251,7 +309,7 @@ function snapshot(){
       const box=el=>{const r=el.getBoundingClientRect();return {w:Math.round(r.width),h:Math.round(r.height)};};
       const current=document.querySelector('.kevin-xmd-actions button[title="下載當前媒體"]');
       const all=document.querySelector('.kevin-xmd-actions button[title="下載此貼文全部媒體"]');
-      const share=document.querySelector('[role="group"] button[aria-label="Share post"]');
+      const share=document.querySelector('[role="group"] button[aria-label="Share post"],[role="group"] button[aria-label="Share"]');
       const gap=(a,c)=>a&&c?Math.round(c.getBoundingClientRect().left-a.getBoundingClientRect().right):null;
       return {
         text:(b.textContent||'').trim(),
@@ -270,7 +328,8 @@ function snapshot(){
     placements:groups.map(g=>({
       overlay:g.classList.contains('kevin-xmd-overlay'),
       actions:g.classList.contains('kevin-xmd-actions'),
-      parent:g.parentElement&&(g.parentElement.getAttribute('data-testid')||g.parentElement.getAttribute('role')||g.parentElement.className)
+      parent:g.parentElement&&(g.parentElement.getAttribute('data-testid')||g.parentElement.getAttribute('role')||g.parentElement.className),
+      afterShare:!!g.previousElementSibling&&/share|分享/i.test(g.previousElementSibling.getAttribute('aria-label')||g.previousElementSibling.getAttribute('title')||'')
     })),
     downloads:window.__downloads.slice()
   };
@@ -351,6 +410,8 @@ window.__run=async function(script){
   await extra('quote-nested-article',makeQuoteTweet('5234567890123456789',{nested:true}));
   await extra('reply-foreign-gif',makeReplyTweet('6234567890123456789',{gif:true}));
   await extra('reply-plural-label',makeReplyTweet('7234567890123456789',{pluralReply:true}));
+  await extra('new-ui-reused-gif',makeNewUiGifTweet('2137837490728022041','https://x.com/AmX_ZaxTr/status/2137672392860389458'));
+  await extra('new-ui-own-gif',makeNewUiGifTweet('2137912431292866978','https://x.com/QiaoKeKai999/status/2137912431292866978'));
   return steps;
 };
 </script></body></html>`;
@@ -400,7 +461,7 @@ async function waitChrome(port){
     const byName=Object.fromEntries(steps.map(s=>[s.name,s]));
     const oneVisible=step=>step.total===1&&step.downloadButtons>=2;
     const pair=step=>step.titles.includes('下載當前媒體')&&step.titles.includes('下載此貼文全部媒體');
-    const onActionRow=step=>oneVisible(step)&&pair(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&p.parent==='group');
+    const onActionRow=step=>oneVisible(step)&&pair(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&(p.parent==='group'||p.afterShare));
     const staysMounted=step=>onActionRow(step)&&step.sameNode;
     check(onActionRow(byName.initial),'single-video tweet shows current and all download buttons beside Share');
     check(byName.initial.overlays===0,'timeline control is not placed on the video');
@@ -431,6 +492,15 @@ async function waitChrome(port){
     check(onActionRow(byName['quote-nested-article']),'quote tweet with a nested quoted article shows action-row buttons');
     check(onActionRow(byName['reply-foreign-gif']),'reply that reuses another post GIF shows action-row buttons');
     check(onActionRow(byName['reply-plural-label']),'reply action row labelled Replies still shows action-row buttons');
+    check(onActionRow(byName['new-ui-reused-gif'])&&byName['new-ui-reused-gif'].titles.includes('下載 GIF（轉檔）'),'new X UI reused GIF with a foreign source label still shows GIF, current, and all buttons');
+    check(byName['new-ui-reused-gif'].placements.every(p=>p.afterShare),'reused GIF controls sit immediately after Share');
+    const reusedUi=byName['new-ui-reused-gif'].gif;
+    check(reusedUi&&reusedUi.share&&reusedUi.button.w===reusedUi.share.w&&reusedUi.current.w===reusedUi.share.w&&reusedUi.all.w===reusedUi.share.w,'reused GIF buttons match the Share button size');
+    check(reusedUi.gaps.shareGif===reusedUi.gaps.gifCurrent&&reusedUi.gaps.gifCurrent===reusedUi.gaps.currentAll&&reusedUi.gaps.shareGif>0&&reusedUi.gaps.shareGif<=12,'reused GIF keeps a small equal gap after Share');
+    check(onActionRow(byName['new-ui-own-gif'])&&byName['new-ui-own-gif'].titles.includes('下載 GIF（轉檔）'),'new X UI original GIF shows GIF, current, and all buttons');
+    const ownUi=byName['new-ui-own-gif'].gif;
+    check(ownUi&&ownUi.gaps.shareGif===ownUi.gaps.gifCurrent&&ownUi.gaps.gifCurrent===ownUi.gaps.currentAll&&ownUi.gaps.shareGif>0&&ownUi.gaps.shareGif<=12,'space-between action rows keep a small equal gap instead of the stretched native gaps');
+    check(byName['new-ui-own-gif'].placements.every(p=>p.afterShare),'original GIF controls sit immediately after Share');
     ws.close();
     console.log(n+' button lifecycle checks passed');
   }finally{
