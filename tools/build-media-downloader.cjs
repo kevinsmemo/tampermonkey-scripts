@@ -21,7 +21,7 @@ function body(file){
 const header=`// ==UserScript==
 // @name         Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.0.3
+// @version      1.0.4
 // @description  Download original X/Twitter, Instagram, and Threads media locally and on demand.
 // @author       StevenJon0826 (original Threads); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts

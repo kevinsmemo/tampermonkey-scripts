@@ -61,8 +61,8 @@ article{width:470px;margin:20px auto;background:#111;color:#fff}
 .media{position:relative;width:470px;height:470px;background:#222}
 img,video{width:470px;height:470px;display:block}
 .actions{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 8px}
-.left{display:flex;align-items:center;gap:8px}
-.actions [role="button"]{width:40px;height:40px;display:flex;align-items:center;justify-content:center}
+.left{display:flex;align-items:center;gap:16px}
+.actions [role="button"]{width:24px;height:40px;display:flex;align-items:center;justify-content:center}
 .actions svg{width:24px;height:24px;display:block}
 .story{width:360px;height:640px;margin:40px auto;background:#222}
 .story img{width:360px;height:640px}
@@ -298,7 +298,10 @@ async function waitChrome(port){
         titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
         group:box(group),media:box(media),article:box(article),like:box(like),likeIcon:box(likeIcon),save:box(save),icon:box(icon),
         align:group&&like?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(like.getBoundingClientRect().top+like.getBoundingClientRect().height/2))):null,
-        iconAlign:icon&&likeIcon?Math.round(Math.abs((icon.getBoundingClientRect().top+icon.getBoundingClientRect().height/2)-(likeIcon.getBoundingClientRect().top+likeIcon.getBoundingClientRect().height/2))):null
+        iconAlign:icon&&likeIcon?Math.round(Math.abs((icon.getBoundingClientRect().top+icon.getBoundingClientRect().height/2)-(likeIcon.getBoundingClientRect().top+likeIcon.getBoundingClientRect().height/2))):null,
+        saveAlign:group&&save?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(save.getBoundingClientRect().top+save.getBoundingClientRect().height/2))):null,
+        downloadGap:group&&group.querySelectorAll('svg').length>1?Math.round(group.querySelectorAll('svg')[1].getBoundingClientRect().left-group.querySelectorAll('svg')[0].getBoundingClientRect().right):null,
+        saveGap:group&&save&&group.querySelectorAll('svg').length?Math.round(save.querySelector('svg').getBoundingClientRect().left-group.querySelectorAll('svg')[group.querySelectorAll('svg').length-1].getBoundingClientRect().right):null
       };
     })()`,returnByValue:true});
     const igHome=igHomeEval.result.value;
@@ -309,6 +312,8 @@ async function waitChrome(port){
     check(igHome.align===0&&igHome.iconAlign===0,'Instagram home feed buttons align with the left action icons');
     check(igHome.icon&&igHome.likeIcon&&igHome.icon.w===igHome.likeIcon.w&&igHome.icon.h===igHome.likeIcon.h,'Instagram home feed icons match the left action icon size');
     check(igHome.group&&igHome.save&&igHome.group.right<=igHome.save.left,'Instagram home feed buttons stay on the action row without covering Save');
+    check(igHome.saveAlign===0,'Instagram home feed buttons align with Save');
+    check(igHome.downloadGap>0&&igHome.downloadGap===igHome.saveGap,'Instagram home feed download icons and Save keep equal gaps');
 
     await send('Page.navigate',{url:'https://www.instagram.com:'+sitePort+'/p/ABC123xyz/'});
     await new Promise(r=>setTimeout(r,400));
