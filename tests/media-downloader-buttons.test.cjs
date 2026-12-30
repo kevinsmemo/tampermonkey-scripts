@@ -227,6 +227,9 @@ async function waitChrome(port){
     await new Promise((res,rej)=>{ws.addEventListener('open',res);ws.addEventListener('error',rej);});
     const send=cdp(ws);
     await send('Page.enable');await send('Runtime.enable');
+    // Two home-feed posts do not both fit in the default headless viewport.
+    // Off-screen posts hide their buttons, and a hidden group reports top 0.
+    await send('Emulation.setDeviceMetricsOverride',{width:900,height:1400,deviceScaleFactor:1,mobile:false});
 
     await send('Page.navigate',{url:'https://x.com:'+sitePort+'/'});
     await new Promise(r=>setTimeout(r,400));
@@ -312,6 +315,7 @@ async function waitChrome(port){
         const icons=group?[...group.querySelectorAll('svg')]:[];
         return {
           home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
+          hidden:!!(group&&group.hidden),
           overlay:!!group&&group.classList.contains('meta-media-ig-tools-media-overlay'),
           titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
           group:box(group),media:box(media),like:box(like),likeIcon:box(likeIcon),save:box(save),icon:box(icon),
@@ -342,7 +346,7 @@ async function waitChrome(port){
     check(igHome.path==='/'&&igHome.home&&!igHome.overlay,'Instagram home feed uses the bottom-right post buttons');
     check(igHome.groups===2&&igHome.posts.length===2,'Instagram home feed keeps one button group per post');
     check(igHome.posts.every(post=>post.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片'),'Instagram home feed keeps current and all buttons');
-    check(igHome.posts.every(post=>post.group&&post.media&&post.group.top>=post.media.bottom),'Instagram home feed buttons stay off the media');
+    check(igHome.posts.every(post=>post.group&&post.media&&!post.hidden&&post.group.top>=post.media.bottom),'Instagram home feed buttons stay off the media');
     check(igHome.posts.every(post=>post.align===0&&post.iconAlign===0),'Instagram home feed buttons align with the left action icons');
     check(igHome.posts.every(post=>post.icon&&post.likeIcon&&post.icon.w===post.likeIcon.w&&post.icon.h===post.likeIcon.h),'Instagram home feed icons match the left action icon size');
     check(igHome.posts.every(post=>post.group&&post.save&&post.group.right<=post.save.left),'Instagram home feed buttons stay on the action row without covering Save');
