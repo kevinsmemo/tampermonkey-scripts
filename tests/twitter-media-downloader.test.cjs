@@ -3,7 +3,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
 const marker='  start();\n})();';
 assert.ok(source.includes(marker));
-const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,gifDelta,gifEncodeFrame,gifWorkerSource,createGifWorker,makeGroup};\n})();').replace('(() => {','return (() => {');
+const instrument=source.replace(marker,'  return {identity,photo,mp4,posterKey,bestVideo,parseRecord,filename,matchFile,xmpPacket,xmpEmbed,videoKey,sameBox,uniqueIdentity,cardIdentity,tileOwned,prefs,save,gifSource,gifButtonFor,gifFile,mp4FrameRate,gifPlan,gifTarget,gifDelay,gifQuantize,gifTemporalChoice,gifLZW,gifBlocks,gifHeader,gifFrame,gifDelta,gifEncodeFrame,gifWorkerSource,createGifWorker,makeGroup,syndicationURL,syndicationSignature};\n})();').replace('(() => {','return (() => {');
 const a=new Function('GM_getValue',instrument)(()=>({}));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 const id=a.identity('https://x.com/test/status/1234567890123456789/photo/3?s=20');
@@ -70,7 +70,16 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.12")&&source.includes("const VERSION='1.2.12'"),'version consistent');
+check(source.includes("// @version      1.2.13")&&source.includes("const VERSION='1.2.13'"),'version consistent');
+check(source.includes('https://platform.twitter.com')&&/function syndicationSignature\(/.test(source),'syndication lookup sends the embed origin and tweet signature');
+const kings=a.identity('https://x.com/KingsShowYoo/status/2138008496797057486');
+const kingsPoster='https://pbs.twimg.com/amplify_video_thumb/2138007928984756224/img/Km7GTwuztVcW84b3.jpg';
+const kingsBest='https://video.twimg.com/amplify_video/2138007928984756224/vid/avc1/1080x1080/7hJBUqvtacv9l47I.mp4';
+const kingsRecord=a.parseRecord({id_str:kings.id,user:{screen_name:'KingsShowYoo'},created_at:'2026-12-29T20:25:22.000Z',text:'video',mediaDetails:[{type:'video',media_url_https:kingsPoster,video_info:{variants:[{url:'https://video.twimg.com/amplify_video/2138007928984756224/vid/avc1/320x320/rOR3i_4tXzcGPoFJ.mp4',content_type:'video/mp4',bitrate:432000},{url:kingsBest,content_type:'video/mp4',bitrate:8768000},{url:'https://video.twimg.com/amplify_video/2138007928984756224/pl/e2sfI5-8JfJBblv0.m3u8',content_type:'application/x-mpegURL'}]}}]},kings);
+check(kingsRecord?.files[0]?.url===kingsBest,'status video tweet selects the highest progressive MP4');
+check(a.matchFile(kingsRecord,{type:'video',verified:true,poster:a.posterKey(kingsPoster),key:null,url:null})?.url===kingsBest,'blob video tile still matches the syndication MP4 by poster');
+const kingsLookup=new URL(a.syndicationURL(kings.id));
+check(kingsLookup.origin==='https://cdn.syndication.twimg.com'&&kingsLookup.searchParams.get('id')===kings.id&&[...kingsLookup.searchParams.keys()].some(k=>!['id','lang','token'].includes(k)),'syndication URL includes tweet signature parameters');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){
