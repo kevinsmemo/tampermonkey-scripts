@@ -88,14 +88,42 @@ body{margin:0;background:#000;color:#fff}
 
 const threadsHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#fff;color:#111}
-.card{width:520px;margin:20px auto;padding:12px 12px 56px;position:relative}
+.card{width:520px;margin:20px auto;padding:12px 12px 16px;position:relative}
 picture,img{display:block;width:480px;height:360px;background:#ddd}
+.card [aria-label]{width:36px;height:36px}
 </style></head><body>
 <div class="card">
   <a href="/@nasa/post/ABC123xyz"><time datetime="2026-12-29T00:00:00.000Z">1h</time></a>
   <a href="/@nasa/post/ABC123xyz/media"><picture>
     <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Photo by nasa">
   </picture></a>
+  <div>
+    <button aria-label="Like">Like</button>
+    <button aria-label="Reply">Reply</button>
+    <button aria-label="Repost">Repost</button>
+    <button aria-label="Share">Share</button>
+  </div>
+</div>
+<script>${gmStub}</script>
+</body></html>`;
+
+const threadsVideoHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#fff;color:#111}
+.card{width:520px;margin:20px auto;padding:12px;position:relative}
+.wrap{position:relative;width:480px;height:360px}
+video{display:block;width:480px;height:360px;background:#111}
+.player,.overlay{position:absolute;inset:0}
+.overlay{z-index:2}
+.page-layer{position:fixed;inset:0;z-index:1}
+</style></head><body>
+<div class="page-layer"></div>
+<div class="card">
+  <a href="/@nasa/post/ABC123xyz"><time datetime="2026-12-29T00:00:00.000Z">1h</time></a>
+  <div class="wrap">
+    <video src="/fixture.mp4" width="480" height="360" muted autoplay playsinline></video>
+    <div class="player" role="group" aria-label="Video player"></div>
+    <div class="overlay"></div>
+  </div>
   <div>
     <button aria-label="Like">Like</button>
     <button aria-label="Reply">Reply</button>
@@ -138,12 +166,19 @@ async function waitChrome(port){
 (async()=>{
   const certDir=fs.mkdtempSync(path.join(os.tmpdir(),'xmd-meta-cert-'));
   const keyPath=path.join(certDir,'key.pem'),certPath=path.join(certDir,'cert.pem');
+  const videoPath=path.join(certDir,'fixture.mp4');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-keyout',keyPath,'-out',certPath,'-days','1','-nodes','-subj','/CN=localhost'],{stdio:'ignore'});
+  execFileSync('ffmpeg',['-y','-f','lavfi','-i','color=c=black:s=480x360:d=1','-pix_fmt','yuv420p',videoPath],{stdio:'ignore'});
   const server=https.createServer({key:fs.readFileSync(keyPath),cert:fs.readFileSync(certPath)},(req,res)=>{
     const host=String(req.headers.host||'');
-    res.writeHead(200,{'content-type':'text/html; charset=utf-8'});
     const pathName=String(req.url||'/').split('?')[0];
-    if(host.startsWith('www.threads.com')||host.startsWith('threads.com')||host.startsWith('www.threads.net')||host.startsWith('threads.net'))res.end(threadsHtml);
+    if(pathName==='/fixture.mp4'){
+      res.writeHead(200,{'content-type':'video/mp4'});
+      res.end(fs.readFileSync(videoPath));
+      return;
+    }
+    res.writeHead(200,{'content-type':'text/html; charset=utf-8'});
+    if(host.startsWith('www.threads.com')||host.startsWith('threads.com')||host.startsWith('www.threads.net')||host.startsWith('threads.net'))res.end(pathName.includes('/post/')?threadsVideoHtml:threadsHtml);
     else if(host.startsWith('www.instagram.com')||host.startsWith('instagram.com'))res.end(pathName.startsWith('/stories/')?instagramStoryHtml:instagramHtml);
     else res.end(twitterHtml);
   });
@@ -311,14 +346,16 @@ async function waitChrome(port){
         const group=document.querySelector('.tm-threads-home-feed');
         const media=document.querySelector('.card img');
         const card=document.querySelector('.card');
-        const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};};
+        const like=document.querySelector('[aria-label="Like"]');
+        const icon=group&&group.querySelector('svg');
+        const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right),h:Math.round(r.height),w:Math.round(r.width)};};
         resolve({
           host:location.hostname,
           path:location.pathname,
           titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
           thumbs:document.querySelectorAll('.tm-threads-media-thumb').length,
           groups:document.querySelectorAll('.tm-threads-home-feed').length,
-          group:box(group),media:box(media),card:box(card)
+          group:box(group),media:box(media),card:box(card),like:box(like),icon:box(icon)
         });
       },900));
     })()`,awaitPromise:true,returnByValue:true});
@@ -329,6 +366,8 @@ async function waitChrome(port){
     check(thHome.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片','Threads home feed keeps current and all buttons');
     check(thHome.group&&thHome.media&&thHome.group.top>=thHome.media.bottom,'Threads home feed buttons stay off the media');
     check(thHome.group&&thHome.card&&thHome.card.right-thHome.group.right<=24,'Threads home feed buttons sit at the bottom-right of the post');
+    check(thHome.group&&thHome.like&&Math.abs((thHome.group.top+thHome.group.h/2)-(thHome.like.top+thHome.like.h/2))<=2,'Threads home feed buttons align with the action icons');
+    check(thHome.icon&&thHome.icon.w===20&&thHome.icon.h===20,'Threads home feed icons match the 20px action icons');
 
     await send('Page.navigate',{url:'https://www.threads.com:'+sitePort+'/@nasa'});
     await new Promise(r=>setTimeout(r,400));
@@ -348,6 +387,33 @@ async function waitChrome(port){
     const thProfile=thProfileEval.result.value;
     check(thProfile.path==='/@nasa'&&thProfile.home===0,'Threads profile does not use home-feed buttons');
     check(thProfile.thumbs>=1,'Threads profile keeps the current thumbnail buttons');
+
+    await send('Page.navigate',{url:'https://www.threads.com:'+sitePort+'/@nasa/post/ABC123xyz'});
+    await new Promise(r=>setTimeout(r,400));
+    const thPostEval=await send('Runtime.evaluate',{expression:`(() => {
+      const s=document.createElement('script');
+      s.textContent=${JSON.stringify(userscript)};
+      document.body.appendChild(s);
+      return new Promise(resolve=>setTimeout(()=>{
+        const video=document.querySelector('video');
+        const group=document.querySelector('.tm-threads-media-thumb');
+        const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right),w:Math.round(r.width),h:Math.round(r.height)};};
+        resolve({
+          path:location.pathname,
+          home:document.querySelectorAll('.tm-threads-home-feed').length,
+          thumbs:document.querySelectorAll('.tm-threads-media-thumb').length,
+          hidden:!!(group&&group.hidden),
+          ready:!!(video&&video.readyState>=1&&video.videoWidth>0),
+          group:box(group),video:box(video)
+        });
+      },1200));
+    })()`,awaitPromise:true,returnByValue:true});
+    if(thPostEval.exceptionDetails)throw new Error(thPostEval.exceptionDetails.text+' '+JSON.stringify(thPostEval.exceptionDetails.exception||{}));
+    const thPost=thPostEval.result.value;
+    check(thPost.path==='/@nasa/post/ABC123xyz'&&thPost.home===0,'opened Threads posts do not use home-feed buttons');
+    check(thPost.ready,'opened Threads video fixture is ready');
+    check(thPost.thumbs>=1&&!thPost.hidden&&thPost.group&&thPost.group.w>0,'opened Threads video posts keep a visible media download button');
+    check(thPost.group&&thPost.video&&thPost.group.top<thPost.video.bottom&&thPost.group.right<=thPost.video.right+8,'opened Threads video buttons stay on the media');
     ws.close();
     console.log(n+' combined button checks passed');
   }finally{

@@ -26,7 +26,9 @@ function applyHomeFeedPatch(metaBody){
   src=replaceOnce(src,
     "    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',",
     "    '.'+THUMB+' svg,.'+THUMB+' svg *{pointer-events:none}',\n"+
-    "    '.'+BTN+'.tm-threads-home-feed{position:absolute!important;right:12px;top:auto;left:auto;z-index:6;color:inherit;background:transparent;padding:0;border:0;box-shadow:none}',\n"+
+    "    '.'+BTN+'.tm-threads-home-feed{position:absolute!important;right:12px;top:auto;left:auto;z-index:6;color:inherit;background:transparent;padding:0;border:0;box-shadow:none;align-items:center}',\n"+
+    "    '.'+BTN+'.tm-threads-home-feed button{width:36px;height:36px;min-width:36px;padding:8px}',\n"+
+    "    '.'+BTN+'.tm-threads-home-feed svg{width:20px;height:20px}',\n"+
     "    '.'+BTN+'.tm-threads-home-feed[hidden]{display:none!important}',",
     'Threads home-feed CSS');
 
@@ -151,7 +153,13 @@ function applyHomeFeedPatch(metaBody){
       entry.group.hidden=false;
       if(getComputedStyle(card).position==='static')card.style.position='relative';
       const box=card.getBoundingClientRect();
-      const top=Math.round(media.rect.bottom-box.top+8);
+      const actionNodes=[...card.querySelectorAll('[aria-label="Like"],[aria-label="讚"],[aria-label="喜欢"],[aria-label="Comment"],[aria-label="回覆"],[aria-label="Reply"]')];
+      const fallbackNodes=actionNodes.length?actionNodes:[...card.querySelectorAll('[role="button"],button')].filter(node=>node.querySelector('svg'));
+      const action=fallbackNodes.map(node=>node.getBoundingClientRect())
+        .filter(rect=>rect.width>=12&&rect.height>=12&&rect.top>=media.rect.bottom-4)
+        .sort((a,b)=>a.left-b.left)[0];
+      const groupH=entry.group.offsetHeight||36;
+      const top=action?Math.round(action.top+(action.height-groupH)/2-box.top):Math.round(media.rect.bottom-box.top+8);
       if(entry.group.style.top!==top+'px')entry.group.style.top=top+'px';
       if(entry.group.style.right!=='12px')entry.group.style.right='12px';
     }
@@ -203,6 +211,35 @@ function applyHomeFeedPatch(metaBody){
     else clearThreadsHomeFeed();
     scheduleThumbLayout();`,
     'Threads home-feed scan');
+
+  src=replaceOnce(src,
+    `    if(!top||!card.contains(top)||top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]'))return null;
+    const control=top.closest('button,[role="button"],a[href]');
+    if(control&&!control.contains(node)&&!node.contains(control))return null;
+    // The image/video may have a native transparent click layer above it.
+    // Require its own media to be in the hit stack or contain the hit.
+    if(!stack.includes(node)&&!node.contains(top)&&!top.contains(node))return null;`,
+    `    if(!top||top.closest('header,nav,aside,[role="menu"],[role="dialog"],[aria-modal="true"]'))return null;
+    // Threads can paint a page-level layout wrapper above the post. That
+    // wrapper is outside the card, so keep the button when this media or
+    // its player is still in the hit stack and the wrapper is not a control.
+    const cardTop=stack.find(el=>!el.closest('.'+THUMB_LAYER)&&card.contains(el));
+    if(!cardTop)return null;
+    if(!card.contains(top)&&!top.contains(card)&&top.closest('button,[role="button"],a[href]'))return null;
+    const control=cardTop.closest('button,[role="button"],a[href]');
+    if(control&&!control.contains(node)&&!node.contains(control))return null;
+    // The image/video may have a native transparent click layer above it.
+    // Threads video players also sit beside the video, so accept that player.
+    const playerSel='[aria-label="Video player"],[aria-label="影片播放器"],[aria-label="视频播放器"]';
+    const player=node.closest(playerSel)||[...card.querySelectorAll(playerSel)].find(el=>{
+      const p=el.getBoundingClientRect();
+      const overlap=Math.max(0,Math.min(p.right,rect.right)-Math.max(p.left,rect.left))*Math.max(0,Math.min(p.bottom,rect.bottom)-Math.max(p.top,rect.top));
+      return overlap>=Math.min(p.width*p.height,rect.width*rect.height)*0.5;
+    });
+    const mediaHit=stack.includes(node)||node.contains(cardTop)||cardTop.contains(node)||
+      !!(player&&card.contains(player)&&(stack.includes(player)||player.contains(cardTop)||cardTop.contains(player)));
+    if(!mediaHit)return null;`,
+    'Threads video player hit test');
 
   src=replaceOnce(src,
     `    document.querySelectorAll('.' + BTN+',.mmd-runtime-notice').forEach(button => button.remove());
