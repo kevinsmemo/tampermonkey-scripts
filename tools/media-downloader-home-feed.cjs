@@ -16,7 +16,7 @@ function applyHomeFeedPatch(metaBody){
     "      '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',",
     "      '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',\n"+
     "      '.'+CLASS+'-home-feed{position:absolute!important;top:auto;right:auto;left:0;z-index:6;background:transparent;padding:0;border:0;border-radius:0;box-shadow:none;gap:8px}',\n"+
-    "      '.'+CLASS+'-home-feed button{color:inherit;width:40px;height:40px;min-width:40px;padding:0}',\n"+
+    "      '.'+CLASS+'-home-feed button{color:inherit;width:24px;height:24px;min-width:24px;padding:0}',\n"+
     "      '.'+CLASS+'-home-feed button:hover{background:rgba(128,128,128,.15)}',\n"+
     "      '.'+CLASS+'-home-feed svg{width:24px;height:24px}',\n"+
     "      '.'+CLASS+'-home-feed button:focus-visible{outline-color:currentColor}',\n"+
@@ -122,7 +122,8 @@ function applyHomeFeedPatch(metaBody){
       const action=actions[0];
       const iconRect=action?.icon?.getBoundingClientRect();
       const iconSize=iconRect&&iconRect.width>=16&&iconRect.width<=32?Math.round(iconRect.width):24;
-      const control=action&&action.rect.height>=24&&action.rect.height<=48?Math.round(action.rect.height):40;
+      // Size the home-feed buttons to the icon so every post keeps the same 8px gap.
+      const control=iconSize;
       for(const button of group.querySelectorAll('button')){
         button.style.width=control+'px';
         button.style.height=control+'px';
@@ -132,12 +133,10 @@ function applyHomeFeedPatch(metaBody){
         if(svg){svg.style.width=iconSize+'px';svg.style.height=iconSize+'px';}
       }
       const save=actions.filter(item=>/^(?:Save|Remove|收藏|儲存|取消收藏)$/.test(item.label)&&item.rect.left>box.left+box.width/2).sort((a,b)=>b.rect.left-a.rect.left)[0];
-      const leftIcons=actions.filter(item=>item.icon&&item.rect.left<box.left+box.width/2).map(item=>item.icon.getBoundingClientRect()).filter(rect=>rect.width>=16);
-      const leftGap=leftIcons.length>1?Math.round(leftIcons[1].left-leftIcons[0].right):16;
-      const iconGap=leftGap>=8&&leftGap<=40?leftGap:16;
+      const iconGap=8;
       const buttons=[...group.querySelectorAll('button')];
       const icons=buttons.map(button=>button.querySelector('svg')).filter(Boolean);
-      const buttonGap=Math.max(0,iconGap-(control-iconSize));
+      const buttonGap=iconGap;
       if(group.style.gap!==buttonGap+'px')group.style.gap=buttonGap+'px';
       const w=group.offsetWidth||control*2+buttonGap,h=group.offsetHeight||control;
       const saveIcon=save?.icon?.getBoundingClientRect();

@@ -62,6 +62,7 @@ article{width:470px;margin:20px auto;background:#111;color:#fff}
 img,video{width:470px;height:470px;display:block}
 .actions{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 8px}
 .left{display:flex;align-items:center;gap:16px}
+.wide .left{gap:32px}
 .actions [role="button"]{width:24px;height:40px;display:flex;align-items:center;justify-content:center}
 .actions svg{width:24px;height:24px;display:block}
 .story{width:360px;height:640px;margin:40px auto;background:#222}
@@ -86,6 +87,23 @@ img,video{width:470px;height:470px;display:block}
 </main>
 <script>${gmStub}</script>
 </body></html>`;
+
+const instagramHomeHtml=instagramHtml.replace('</main>',`<article class="wide">
+  <header><a href="/p/WIDE123xyz/"><time datetime="2026-12-29T00:00:00.000Z">1d</time></a>
+  <button aria-label="More options">⋯</button></header>
+  <div class="media">
+    <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Photo by wide">
+  </div>
+  <div class="actions">
+    <div class="left">
+      <div role="button" aria-label="Like"><svg aria-label="Like" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+      <div role="button" aria-label="留言板"><svg aria-label="留言板" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+      <div role="button" aria-label="Share"><svg aria-label="Share" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+    </div>
+    <div role="button" aria-label="Save"><svg aria-label="Save" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+  </div>
+</article>
+</main>`);
 
 const instagramStoryHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#000;color:#fff}
@@ -191,7 +209,7 @@ async function waitChrome(port){
     }
     res.writeHead(200,{'content-type':'text/html; charset=utf-8'});
     if(host.startsWith('www.threads.com')||host.startsWith('threads.com')||host.startsWith('www.threads.net')||host.startsWith('threads.net'))res.end(pathName.includes('/post/')?threadsVideoHtml:threadsHtml);
-    else if(host.startsWith('www.instagram.com')||host.startsWith('instagram.com'))res.end(pathName.startsWith('/stories/')?instagramStoryHtml:instagramHtml);
+    else if(host.startsWith('www.instagram.com')||host.startsWith('instagram.com'))res.end(pathName.startsWith('/stories/')?instagramStoryHtml:pathName==='/'?instagramHomeHtml:instagramHtml);
     else res.end(twitterHtml);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -282,38 +300,54 @@ async function waitChrome(port){
     if(ig.all)check(ig.current&&ig.all,'Instagram keeps both current and all buttons when the post is identified');
 
     const igHomeEval=await send('Runtime.evaluate',{expression:`(() => {
-      const group=document.querySelector('.meta-media-ig-tools');
-      const media=document.querySelector('article img');
-      const article=document.querySelector('article');
-      const like=document.querySelector('[aria-label="Like"]');
-      const likeIcon=like&&like.querySelector('svg');
-      const save=document.querySelector('[aria-label="Save"]');
-      const icon=group&&group.querySelector('svg');
+      const articles=[...document.querySelectorAll('article')];
       const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right),w:Math.round(r.width),h:Math.round(r.height)};};
+      const posts=articles.map(article=>{
+        const group=article.querySelector('.meta-media-ig-tools');
+        const media=article.querySelector('img');
+        const like=article.querySelector('[aria-label="Like"]');
+        const likeIcon=like&&like.querySelector('svg');
+        const save=article.querySelector('[aria-label="Save"]');
+        const icon=group&&group.querySelector('svg');
+        const icons=group?[...group.querySelectorAll('svg')]:[];
+        return {
+          home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
+          overlay:!!group&&group.classList.contains('meta-media-ig-tools-media-overlay'),
+          titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
+          group:box(group),media:box(media),like:box(like),likeIcon:box(likeIcon),save:box(save),icon:box(icon),
+          align:group&&like?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(like.getBoundingClientRect().top+like.getBoundingClientRect().height/2))):null,
+          iconAlign:icon&&likeIcon?Math.round(Math.abs((icon.getBoundingClientRect().top+icon.getBoundingClientRect().height/2)-(likeIcon.getBoundingClientRect().top+likeIcon.getBoundingClientRect().height/2))):null,
+          saveAlign:group&&save?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(save.getBoundingClientRect().top+save.getBoundingClientRect().height/2))):null,
+          downloadGap:icons.length>1?Math.round(icons[1].getBoundingClientRect().left-icons[0].getBoundingClientRect().right):null,
+          saveGap:save&&icons.length?Math.round(save.querySelector('svg').getBoundingClientRect().left-icons[icons.length-1].getBoundingClientRect().right):null
+        };
+      });
+      const group=document.querySelector('.meta-media-ig-tools');
       return {
         path:location.pathname,
-        home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
-        overlay:!!group&&group.classList.contains('meta-media-ig-tools-media-overlay'),
+        home:posts.every(post=>post.home),
+        overlay:posts.some(post=>post.overlay),
         groups:document.querySelectorAll('.meta-media-ig-tools').length,
-        titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
-        group:box(group),media:box(media),article:box(article),like:box(like),likeIcon:box(likeIcon),save:box(save),icon:box(icon),
-        align:group&&like?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(like.getBoundingClientRect().top+like.getBoundingClientRect().height/2))):null,
-        iconAlign:icon&&likeIcon?Math.round(Math.abs((icon.getBoundingClientRect().top+icon.getBoundingClientRect().height/2)-(likeIcon.getBoundingClientRect().top+likeIcon.getBoundingClientRect().height/2))):null,
-        saveAlign:group&&save?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(save.getBoundingClientRect().top+save.getBoundingClientRect().height/2))):null,
-        downloadGap:group&&group.querySelectorAll('svg').length>1?Math.round(group.querySelectorAll('svg')[1].getBoundingClientRect().left-group.querySelectorAll('svg')[0].getBoundingClientRect().right):null,
-        saveGap:group&&save&&group.querySelectorAll('svg').length?Math.round(save.querySelector('svg').getBoundingClientRect().left-group.querySelectorAll('svg')[group.querySelectorAll('svg').length-1].getBoundingClientRect().right):null
+        titles:posts[0]?posts[0].titles:[],
+        group:posts[0]&&posts[0].group,media:posts[0]&&posts[0].media,like:posts[0]&&posts[0].like,likeIcon:posts[0]&&posts[0].likeIcon,save:posts[0]&&posts[0].save,icon:posts[0]&&posts[0].icon,
+        align:posts[0]&&posts[0].align,
+        iconAlign:posts[0]&&posts[0].iconAlign,
+        saveAlign:posts[0]&&posts[0].saveAlign,
+        downloadGap:posts[0]&&posts[0].downloadGap,
+        saveGap:posts[0]&&posts[0].saveGap,
+        posts
       };
     })()`,returnByValue:true});
     const igHome=igHomeEval.result.value;
     check(igHome.path==='/'&&igHome.home&&!igHome.overlay,'Instagram home feed uses the bottom-right post buttons');
-    check(igHome.groups===1,'Instagram home feed keeps one button group per post');
-    check(igHome.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片','Instagram home feed keeps current and all buttons');
-    check(igHome.group&&igHome.media&&igHome.group.top>=igHome.media.bottom,'Instagram home feed buttons stay off the media');
-    check(igHome.align===0&&igHome.iconAlign===0,'Instagram home feed buttons align with the left action icons');
-    check(igHome.icon&&igHome.likeIcon&&igHome.icon.w===igHome.likeIcon.w&&igHome.icon.h===igHome.likeIcon.h,'Instagram home feed icons match the left action icon size');
-    check(igHome.group&&igHome.save&&igHome.group.right<=igHome.save.left,'Instagram home feed buttons stay on the action row without covering Save');
-    check(igHome.saveAlign===0,'Instagram home feed buttons align with Save');
-    check(igHome.downloadGap>0&&igHome.downloadGap===igHome.saveGap,'Instagram home feed download icons and Save keep equal gaps');
+    check(igHome.groups===2&&igHome.posts.length===2,'Instagram home feed keeps one button group per post');
+    check(igHome.posts.every(post=>post.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片'),'Instagram home feed keeps current and all buttons');
+    check(igHome.posts.every(post=>post.group&&post.media&&post.group.top>=post.media.bottom),'Instagram home feed buttons stay off the media');
+    check(igHome.posts.every(post=>post.align===0&&post.iconAlign===0),'Instagram home feed buttons align with the left action icons');
+    check(igHome.posts.every(post=>post.icon&&post.likeIcon&&post.icon.w===post.likeIcon.w&&post.icon.h===post.likeIcon.h),'Instagram home feed icons match the left action icon size');
+    check(igHome.posts.every(post=>post.group&&post.save&&post.group.right<=post.save.left),'Instagram home feed buttons stay on the action row without covering Save');
+    check(igHome.posts.every(post=>post.saveAlign===0),'Instagram home feed buttons align with Save');
+    check(igHome.posts.every(post=>post.downloadGap===8&&post.saveGap===8),'Instagram home feed download gaps stay narrow and the same on every post');
 
     await send('Page.navigate',{url:'https://www.instagram.com:'+sitePort+'/p/ABC123xyz/'});
     await new Promise(r=>setTimeout(r,400));
