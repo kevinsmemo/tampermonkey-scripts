@@ -1,5 +1,7 @@
 # YouTube Slides Extractor — Chrome Extension v0.8.27
 
+Chrome 擴充套件已移到 [kevinsmemo/youtube-slides-extractor](https://github.com/kevinsmemo/youtube-slides-extractor)。後續版本請從該 repo 下載。
+
 ## v0.8.27 — 公開單集補圖與會議擷取
 - 自用版新增視訊會議擷取頁，快捷鍵改為 `Alt+C` 截圖、`Alt+V` 開關面板，避免占用 Video Notebook 的 `Alt+S`。
 - 一般頁面也可把 Slides 按鈕收成小按鈕；Lightbox 左右鍵只切換投影片，不再帶動 YouTube 進度。
