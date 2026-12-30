@@ -19,6 +19,14 @@
       "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/twitter-media-downloader.user.js"
     },
     {
+      "script": "media-downloader",
+      "previousVersion": "0.1.0",
+      "version": "1.0.0",
+      "sourceCommit": "pending",
+      "path": "scripts/media-downloader.user.js",
+      "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js"
+    },
+    {
       "script": "page-video-downloader",
       "previousVersion": "1.4.0",
       "version": "1.4.1",

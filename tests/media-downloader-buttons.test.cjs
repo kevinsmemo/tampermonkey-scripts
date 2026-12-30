@@ -1,9 +1,9 @@
-// Host-dispatch UI checks for the temporary combined userscript.
-// Run: node tests/twitter-meta-media-downloader-buttons.test.cjs
+// Host-dispatch UI checks for Media Downloader.
+// Run: node tests/media-downloader-buttons.test.cjs
 const fs=require('node:fs'),path=require('node:path'),https=require('node:https'),assert=require('node:assert/strict');
 const {spawn,execFileSync}=require('node:child_process');
 const os=require('node:os');
-const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-meta-media-downloader.user.js'),'utf8');
+const source=fs.readFileSync(path.join(__dirname,'../scripts/media-downloader.user.js'),'utf8');
 const userscript=source.split('==/UserScript==')[1];
 assert.ok(userscript&&userscript.includes('bootTwitter'),'combined userscript body');
 

@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Twitter and Meta Media Downloader (temporary)
+// @name         Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      0.1.0
-// @description  Temporary combined preview of Twitter Media Downloader 1.2.18 and Meta Media Downloader 8.6.1. The name is temporary. The two published scripts stay separate.
+// @version      1.0.0
+// @description  Download original X/Twitter, Instagram, and Threads media locally and on demand.
 // @author       StevenJon0826 (original Threads); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
 // @match        https://x.com/*
@@ -28,13 +28,15 @@
 // @connect      cdninstagram.com
 // @noframes
 // @run-at       document-start
+// @updateURL    https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js
+// @downloadURL  https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js
 // @license      MIT
 // ==/UserScript==
 
 (() => {
   'use strict';
-  // Host dispatcher for the temporary combined preview. Each published
-  // userscript keeps its own IIFE, settings keys, and site behaviour.
+  // Host dispatcher for Media Downloader. Each published userscript keeps
+  // its own IIFE, settings keys, and site behaviour.
   const host=String(location.hostname||'').toLowerCase();
   const twitterHost=/^(?:www\.)?(?:x\.com|twitter\.com)$/.test(host);
   const metaHost=/^(?:www\.)?(?:instagram\.com|threads\.com|threads\.net)$/.test(host);
@@ -1235,8 +1237,8 @@
   start();
 })();
     };
-    // Twitter Media Downloader 1.2.18 runs at document-idle. This combined
-    // file starts at document-start so Meta can install its passive capture.
+    // Twitter Media Downloader 1.2.18 runs at document-idle. Media Downloader
+    // starts at document-start so Meta can install its passive capture.
     if(document.readyState==='loading'||!document.body)document.addEventListener('DOMContentLoaded',bootTwitter,{once:true});
     else bootTwitter();
   }

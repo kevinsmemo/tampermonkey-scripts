@@ -1,11 +1,12 @@
-// Combine the published Twitter and Meta userscripts into one preview file.
+// Combine the published Twitter and Meta userscripts into Media Downloader.
 // The two source scripts stay independent; this only concatenates them behind
-// a host dispatcher. Run: node tools/build-twitter-meta-media-downloader.cjs
+// a host dispatcher. Run: node tools/build-media-downloader.cjs
 const fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'..');
 const twitterPath=path.join(root,'scripts/twitter-media-downloader.user.js');
 const metaPath=path.join(root,'scripts/meta-media-downloader.user.js');
-const target=path.join(root,'scripts/twitter-meta-media-downloader.user.js');
+const target=path.join(root,'scripts/media-downloader.user.js');
+const updateURL='https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js';
 
 function body(file){
   const src=fs.readFileSync(file,'utf8');
@@ -16,10 +17,10 @@ function body(file){
 }
 
 const header=`// ==UserScript==
-// @name         Twitter and Meta Media Downloader (temporary)
+// @name         Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      0.1.0
-// @description  Temporary combined preview of Twitter Media Downloader 1.2.18 and Meta Media Downloader 8.6.1. The name is temporary. The two published scripts stay separate.
+// @version      1.0.0
+// @description  Download original X/Twitter, Instagram, and Threads media locally and on demand.
 // @author       StevenJon0826 (original Threads); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
 // @match        https://x.com/*
@@ -45,6 +46,8 @@ const header=`// ==UserScript==
 // @connect      cdninstagram.com
 // @noframes
 // @run-at       document-start
+// @updateURL    ${updateURL}
+// @downloadURL  ${updateURL}
 // @license      MIT
 // ==/UserScript==
 
@@ -52,16 +55,16 @@ const header=`// ==UserScript==
 
 const generated=header+`(() => {
   'use strict';
-  // Host dispatcher for the temporary combined preview. Each published
-  // userscript keeps its own IIFE, settings keys, and site behaviour.
+  // Host dispatcher for Media Downloader. Each published userscript keeps
+  // its own IIFE, settings keys, and site behaviour.
   const host=String(location.hostname||'').toLowerCase();
   const twitterHost=/^(?:www\\.)?(?:x\\.com|twitter\\.com)$/.test(host);
   const metaHost=/^(?:www\\.)?(?:instagram\\.com|threads\\.com|threads\\.net)$/.test(host);
   if(twitterHost){
     const bootTwitter=()=>{
 ${body(twitterPath)}    };
-    // Twitter Media Downloader 1.2.18 runs at document-idle. This combined
-    // file starts at document-start so Meta can install its passive capture.
+    // Twitter Media Downloader 1.2.18 runs at document-idle. Media Downloader
+    // starts at document-start so Meta can install its passive capture.
     if(document.readyState==='loading'||!document.body)document.addEventListener('DOMContentLoaded',bootTwitter,{once:true});
     else bootTwitter();
   }
@@ -72,8 +75,8 @@ ${body(metaPath)}  }
 
 new Function(generated);
 if(process.argv.includes('--check')){
-  if(!fs.existsSync(target)||fs.readFileSync(target,'utf8')!==generated)throw Error('Generated combined userscript is out of date; run node tools/build-twitter-meta-media-downloader.cjs');
-  console.log('Generated combined userscript matches Twitter 1.2.18 and Meta 8.6.1.');
+  if(!fs.existsSync(target)||fs.readFileSync(target,'utf8')!==generated)throw Error('Generated Media Downloader is out of date; run node tools/build-media-downloader.cjs');
+  console.log('Generated Media Downloader matches Twitter 1.2.18 and Meta 8.6.1.');
 }else{
   fs.writeFileSync(target,generated);
   console.log('Built '+target);

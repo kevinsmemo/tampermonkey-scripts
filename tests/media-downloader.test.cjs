@@ -1,26 +1,32 @@
-// Combined preview checks. Run: node tests/twitter-meta-media-downloader.test.cjs
+// Media Downloader checks. Run: node tests/media-downloader.test.cjs
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
 const root=path.join(__dirname,'..');
 const twitter=fs.readFileSync(path.join(root,'scripts/twitter-media-downloader.user.js'),'utf8');
 const meta=fs.readFileSync(path.join(root,'scripts/meta-media-downloader.user.js'),'utf8');
-const combined=fs.readFileSync(path.join(root,'scripts/twitter-meta-media-downloader.user.js'),'utf8');
+const combined=fs.readFileSync(path.join(root,'scripts/media-downloader.user.js'),'utf8');
+const baselines=JSON.parse(fs.readFileSync(path.join(root,'docs/userscript-release-baselines.json'),'utf8'));
 let n=0;function check(ok,label){assert.ok(ok,label);n++;}
 
-const built=spawnSync(process.execPath,[path.join(root,'tools/build-twitter-meta-media-downloader.cjs'),'--check'],{encoding:'utf8'});
-check(built.status===0,built.stderr||built.stdout||'generated combined userscript matches sources');
+const built=spawnSync(process.execPath,[path.join(root,'tools/build-media-downloader.cjs'),'--check'],{encoding:'utf8'});
+check(built.status===0,built.stderr||built.stdout||'generated Media Downloader matches sources');
 new Function(combined);check(true,'combined syntax');
 
 check(twitter.includes('// @version      1.2.18')&&twitter.includes("const VERSION='1.2.18'"),'published Twitter script stays 1.2.18');
 check(meta.includes('// @version      8.6.1')&&meta.includes('[Meta Media Downloader] 8.6.1'),'published Meta script stays 8.6.1');
 check(twitter.includes('// @name         Twitter Media Downloader'),'published Twitter name unchanged');
 check(meta.includes('// @name         Meta Media Downloader'),'published Meta name unchanged');
+check(twitter.includes('https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/twitter-media-downloader.user.js'),'published Twitter URL unchanged');
+check(meta.includes('https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/meta-media-downloader.user.js'),'published Meta URL unchanged');
+check(!fs.existsSync(path.join(root,'scripts/twitter-meta-media-downloader.user.js')),'temporary combined filename is gone');
 
 const header=combined.split('// ==/UserScript==')[0];
-check(header.includes('// @name         Twitter and Meta Media Downloader (temporary)'),'temporary name is explicit');
-check(header.includes('// @version      0.1.0'),'preview version');
-check(header.includes('The name is temporary'),'description says the name is temporary');
-check(!/@updateURL|@downloadURL/.test(header),'preview has no published update or download URL');
+const publishedURL='https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js';
+check(header.includes('// @name         Media Downloader'),'published name is Media Downloader');
+check(!/temporary/i.test(header)&&!combined.includes('(temporary)'),'temporary name is gone');
+check(header.includes('// @version      1.0.0'),'first release version');
+check(header.includes('// @namespace    https://github.com/kevinsmemo/tampermonkey-scripts'),'namespace matches catalog');
+check(header.includes('// @updateURL    '+publishedURL)&&header.includes('// @downloadURL  '+publishedURL),'stable update and download URLs');
 check(header.includes('// @run-at       document-start'),'combined file starts at document-start for Meta capture');
 check(header.includes('// @grant        unsafeWindow'),'combined file keeps Meta unsafeWindow grant');
 for(const host of ['https://x.com/*','https://twitter.com/*','https://www.instagram.com/*','https://www.threads.com/*','https://threads.net/*']){
@@ -29,6 +35,11 @@ for(const host of ['https://x.com/*','https://twitter.com/*','https://www.instag
 for(const host of ['cdn.syndication.twimg.com','pbs.twimg.com','video.twimg.com','fbcdn.net','cdninstagram.com']){
   check(header.includes('// @connect      '+host),'connect '+host);
 }
+
+const registered=baselines.scripts.find(s=>s.script==='media-downloader');
+check(registered&&registered.version==='1.0.0'&&registered.path==='scripts/media-downloader.user.js'&&registered.updateURL===publishedURL,'baseline registers Media Downloader 1.0.0');
+check(baselines.scripts.some(s=>s.script==='twitter-media-downloader'&&s.version==='1.2.18'),'Twitter baseline stays 1.2.18');
+check(baselines.scripts.some(s=>s.script==='meta-media-downloader'&&s.version==='8.6.1'),'Meta baseline stays 8.6.1');
 
 check(combined.includes("const VERSION='1.2.18'")&&combined.includes('Twitter Media Downloader'),'embeds Twitter 1.2.18 body');
 check(combined.includes('[Meta Media Downloader] 8.6.1 Instagram loaded')&&combined.includes('[Meta Media Downloader] 8.6.1 Threads loaded'),'embeds Meta 8.6.1 body');
@@ -90,4 +101,4 @@ function boot(hostname,readyState){
   check(loading.logs.some(x=>x.includes('[Meta Media Downloader] 8.6.1 Instagram loaded')),'Instagram boots after DOMContentLoaded');
 }
 
-console.log(n+' combined preview checks passed');
+console.log(n+' Media Downloader checks passed');
