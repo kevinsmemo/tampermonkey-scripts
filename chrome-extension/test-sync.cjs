@@ -20,7 +20,54 @@ function queueOf(items,{dir=()=>{},up=()=>{}}={}){
  return e;
 }
 const many=(v,n)=>Array.from({length:n},(_,i)=>[v,v[0]+i]);
+async function meetingDeletion(){
+ const {ctx}=load();
+ const id=webcrypto.randomUUID();
+ const images=[1,2,3].map(number=>({number,id,slideId:webcrypto.randomUUID(),name:'00-00-00-00'+number+'.png',data:new Blob([String(number)])}));
+ const rows=images.map(item=>({key:item.name,timestampMs:item.number,slideId:item.slideId,
+   state:item.number===3?'pending':'cloud',driveId:item.number===3?'':'file'+item.number}));
+ const files=rows.slice(0,2).map(row=>({id:row.driveId,appProperties:{slideId:row.slideId},
+   name:row.key,parents:['folder'],mimeType:'image/png',trashed:false}));
+ files.push({...files[0],id:'unrelated',appProperties:{slideId:webcrypto.randomUUID()}});
+ // Earlier meeting archives only had the original PNG and timestamp.
+ delete images[0].slideId;
+ ctx.read=async(store,key)=>images.find(image=>image.name===key)?.data;
+ ctx.videoDirs=async()=>['folder'];
+ ctx.children=async()=>files;
+ ctx.records=async()=>rows;
+ ctx.markIndexDirty=ctx.reconcileAlarm=async()=>{};
+ let removed=false,offline=true;
+ const deleted=[];
+ ctx.tx=async(stores,mode,fn)=>fn({objectStore:store=>({delete:key=>{if(store==='meta')deleted.push(key);}})},()=>{});
+ Object.assign(vm.runInContext('meetingArchive',ctx),{images:async()=>images,remove:async()=>{removed=true;}});
+ const patches=[];
+ ctx.json=async(token,path,options)=>{
+   const file=files.find(item=>path.startsWith('/files/'+item.id+'?'));
+   if(options){
+     assert.equal(options.method,'PATCH');
+     assert.equal(JSON.parse(options.body).trashed,true);
+     if(offline&&file.id==='file2')throw Error('offline');
+     patches.push(file.id);
+     file.trashed=true;
+   }
+   return file;
+ };
+ const request={id,numbers:[1,2,3]};
+ await assert.rejects(ctx.deleteMeetingImages({...request,numbers:[1]}),/已變更/);
+ await assert.rejects(ctx.deleteMeetingImages(request),/offline/);
+ assert.equal(removed,false);
+ assert.deepEqual(deleted,[]);
+ offline=false;
+ const result=await ctx.deleteMeetingImages(request);
+ assert.equal(result.pending,1);
+ assert.deepEqual(patches,['file1','file2']);
+ assert.equal(files[2].trashed,false);
+ assert.equal(removed,true);
+ assert.deepEqual(deleted,rows.map(row=>row.key));
+ console.log('PASS: meeting deletion, legacy identity, same-name isolation, stale snapshot, partial failure, retry and pending cancellation');
+}
 (async()=>{
+ await meetingDeletion();
  {const e=queueOf([...many(A,10),...many(B,3)],{dir:v=>{if(v===A)throw Error('資料夾衝突');}});const s=await e.ctx.flush();
   assert.equal(s.pending,10);assert.deepEqual(e.dirCalls,[A,B]);assert.equal(s.syncErrorKind,'video');assert.match(s.syncError,/片名A.*資料夾衝突/);assert.equal(s.lastUploadCount,3);assert.equal(s.checkError,'');
   assert.deepEqual([...e.store.indexDirtyIds],[B]);}

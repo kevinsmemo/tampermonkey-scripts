@@ -33,13 +33,18 @@ mkdirSync(out,{recursive:true});
 const w=file('worker.js'),original=w.part('async function connect(m){','async function renamePendingRecord');
 const sha=createHash('sha256').update(original).digest('hex').slice(0,12);
 if(sha!==CONNECT_REVIEWED)throw Error(`worker.js: connect() changed (${sha}); review store/connect.js, then update CONNECT_REVIEWED`);
-w.sub("importScripts('jobs.js','bridge.js');","importScripts('jobs.js');")
+w.sub("importScripts('daily-slides.js','jobs.js','bridge.js','meeting-store.js','meeting-drive.js');","importScripts('jobs.js');")
  .sub(",ALL_SCOPE='https://www.googleapis.com/auth/drive';",`,ROOT_NAME=${JSON.stringify(cfg.name)};`)
  .sub("+' and (name = '+qstr('YouTube Slides')+' or name = '+qstr('YouTube Slides - API')+')'","+' and name = '+qstr(ROOT_NAME)")
  .cut('async function connect(m){','async function renamePendingRecord',readFileSync(join(here,'connect.js'),'utf8').replace(/\r\n/g,'\n')+'\n')
  .sub('指定資料夾已無法存取或不是資料夾，停止同步','雲端資料夾已無法存取，已停止同步。尚未上傳的圖片仍保留在本機；登出再登入後會重新建立資料夾')
  .sub("'# YouTube Slides 索引'","'# '+ROOT_NAME+' 索引'")
  .cut('// Folder timestamps do not tell us when the last child disappeared.','const resumePending=')
+ .sub(" // Why: daily-slides.js reuses namedIndexFile/uploadTextFile for .txt handoff files (text/plain).\n",'')
+ .sub("   // Event-driven handoff: trigger dailyPoll once right after index.json updates without shortening the 5-min alarm.\n   if(savedIndex&&!force&&typeof dailyPoll==='function')void queue(dailyPoll).catch(e=>console.error('游庭皓公開投影片失敗',e));\n",'')
+ .sub(" const meeting=sender.url===chrome.runtime.getURL('meeting.html')&&sender.frameId===0;\n if(m.type==='deleteMeetingImages'&&!meeting)return false;\n if(meeting&&m.type!=='deleteMeetingImages'&&m.type!=='status'&&!(m.type==='put'&&/^mt_[a-f0-9]{8}$/.test(m.videoId)))return false;\n if(!options&&!yt&&!meeting)return false;"," if(!options&&!yt)return false;")
+ .sub(" case 'deleteMeetingImages':data=await queue(()=>queueWrite(()=>deleteMeetingImages(m)));break;\n",'')
+ .sub(" case 'put':data=await queueWrite(()=>meeting&&m.meetingId?putMeetingImage(m):put(m));try{await arm();}catch(_){}requestImmediateSync();break;"," case 'put':data=await queueWrite(()=>put(m));try{await arm();}catch(_){}requestImmediateSync();break;")
  .sub("if(['bridgeSettings','bridgeSet','bridgePoll'].includes(m.type)&&!options)return false;",'')
  .cut(" case 'bridgeSettings':"," case 'panelJobSubmit':")
  .save();
@@ -50,6 +55,12 @@ file('jobs.js')
 
 // --- page UI: direct video reads only, no tab sharing ---
 file('content.js')
+ .sub(`  // Share the detector and encoders without mounting the YouTube controls.
+  if(location.href===chrome.runtime.getURL('meeting.html')){
+    window.meetingTools={signature,decide,zip,slideTimeName,toBase64,MAX,W,H};
+    return;
+  }
+`,'')
  .sub('{"class":"brand"},["YouTube Slides"]',`{"class":"brand"},[${JSON.stringify(cfg.name)}]`)
  .sub('[YouTube Slides Extractor]',`[${cfg.name}]`)
  .sub(`          ["div",{"class":"row"},[
@@ -80,6 +91,7 @@ file('content.js')
 file('options.html')
  .sub('<title>YouTube Slides Extractor</title>',`<title>${cfg.name}</title>`)
  .sub('<h1>YouTube Slides Extractor</h1>',`<h1>${cfg.name}</h1>`)
+ .sub('<section class="panel row"><a href="meeting.html" target="_blank" rel="noopener">開啟視訊會議擷取 ↗</a><span class="muted">分享瀏覽器分頁或桌面應用程式視窗</span></section>\n\n','')
  .sub('<h2 id="loginHeading">連接 Google Drive</h2>','<h2 id="loginHeading">備份到 Google Drive（選用）</h2>')
  .sub('登入後會自動找到你的「YouTube Slides」資料夾。不登入也能截圖和匯出 ZIP。',`登入後，截圖會自動存進你的 Google Drive「${cfg.name}」資料夾。只能存取本套件建立的檔案，看不到你的其他檔案。不登入也能截圖和匯出。`)
  .cut('    <div><button id="createNew"','  </div>\n  <details class="sub">')

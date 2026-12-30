@@ -146,8 +146,8 @@
   // First-run tour. Steps only point at controls; they never start a capture.
   const TOUR_STEPS=[
     {target:'#quickLive',title:'開始擷取',text:'這個工具會把影片裡的投影片存成圖片。按下後播放影片，畫面換頁時就會自動截圖，再按一次停止。'},
-    {target:'#toggle',title:'Slides 面板',text:'點一下開關面板，拖曳可以移動位置。全螢幕時會縮成小按鈕「‹」，點它就能展開。'},
-    {target:'.action-grid',panel:true,title:'裁切與截圖',text:'用「裁切範圍」框出要截的區域，例如避開講者畫面。想立刻截一張，按「截圖」或 Alt+S。'},
+    {target:'#toggle',title:'Slides 面板',text:'點一下開關面板，拖曳可以移動位置。點「›」收起，點「‹」展開。進入全螢幕時會自動收起。'},
+    {target:'.action-grid',panel:true,title:'裁切與截圖',text:'用「裁切範圍」框出要截的區域，例如避開講者畫面。想立刻截一張，按「截圖」或 Alt+C。'},
     {target:'.seg',panel:true,title:'兩種擷取方式',text:'「即時自動擷取」會邊播邊截。「快速掃描」不用看完影片，會自動掃過整部或指定區間。'},
     {target:'.toolbar',panel:true,title:'匯出圖片',text:'截好的圖片會列在這裡。勾選要留的，按「匯出 ZIP」就能下載到電腦，也可以存成 PDF。不需要登入。'},
     {target:'#cloudBar',panel:true,title:'雲端備份（選用）',text:'想在別台電腦也看得到圖片，可以按「設定」登入 Google Drive，之後會自動備份。不登入也能正常使用。'},
@@ -174,6 +174,11 @@
     return fit(target.right-card.width,down?target.bottom+gap:target.top-gap-h,h);
   }
   if(typeof module!=='undefined'&&module.exports){module.exports={pillOffsets,tourPlacement,TOUR_STEPS,PILL_HOME,FS_HOME,createTitleResolver,stamp,idOf,signature,distance,distanceBelow,decide,zip,makeFiles,scanTargets,parseTimeInput,scanRange,slideMarkdownLink,buildTimelineMarkdown,buildSlidesPdf};return;}
+  // Share the detector and encoders without mounting the YouTube controls.
+  if(location.href===chrome.runtime.getURL('meeting.html')){
+    window.meetingTools={signature,decide,zip,slideTimeName,toBase64,MAX,W,H};
+    return;
+  }
   if(window.top!==window.self||document.getElementById('dg-slides-host'))return;
   const extVersion=chrome.runtime?.getManifest?.()?.version||'0.5.0';
   let jobProbePending=true,assignedJob=null,quickLivePending=null;
@@ -213,7 +218,7 @@
   .sm{padding:4px 8px;font-size:12px}
   .xs{padding:2px 6px;font-size:11px;border-radius:5px}
 
-  #floatingActions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:nowrap;width:min(250px,calc(100vw - 16px));margin-left:auto}
+  #floatingActions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:nowrap;width:min(284px,calc(100vw - 16px));margin-left:auto}
   #toggle{--pill-bg:linear-gradient(135deg,#1d4ed8,#1e40af);--pill-border:#60a5fa}
   #quickLive{--pill-bg:linear-gradient(135deg,#15803d,#166534);--pill-border:#86efac}
   #quickLive[data-running=true]{--pill-bg:linear-gradient(135deg,#b91c1c,#991b1b);--pill-border:#f87171}
@@ -225,11 +230,9 @@
   #toggle[data-dragging=true]{cursor:grabbing;filter:brightness(.96)}
   #quickLive:disabled{opacity:1;background:var(--pill-bg);color:#ffffff85;cursor:default}
   #toggle:focus-visible,#quickLive:focus-visible{outline:2px solid #fff;outline-offset:-4px}
-  #pillHide{display:none;touch-action:none;user-select:none;flex:0 0 28px;width:28px;height:28px;padding:0;align-items:center;justify-content:center;border:1px solid #ffffff59;border-radius:999px;background:#181e27;color:#fff;font-size:16px;line-height:1;opacity:.75;transition:opacity .15s}
+  #pillHide{display:inline-flex;touch-action:none;user-select:none;flex:0 0 28px;width:28px;height:28px;padding:0;align-items:center;justify-content:center;border:1px solid #ffffff59;border-radius:999px;background:#181e27;color:#fff;font-size:16px;line-height:1;opacity:.75;transition:opacity .15s}
   #pillHide:hover:not(:disabled),#pillHide:focus-visible{opacity:1;background:#2a3340}
-  :host([data-pill]) #pillHide{display:inline-flex}
-  :host([data-pill]) #floatingActions{width:min(284px,calc(100vw - 16px))}
-  :host([data-pill]) #panel{max-height:74vh}
+  :host([data-fullscreen]) #panel{max-height:74vh}
   :host([data-pill=mini]) #floatingActions{width:28px}
   :host([data-pill=mini]) :is(#panel,#toggle,#quickLive){display:none}
   :host([data-pill=mini]) #pillHide:not(:hover):not(:focus-visible){opacity:.4}
@@ -327,7 +330,7 @@
   #tourText{margin:4px 0 10px;color:#d6deeb;line-height:1.55}
   #tourStep{font-variant-numeric:tabular-nums}
   .tour-actions{display:flex;align-items:center;gap:6px}
-  :is(#tour,#tourRing)[hidden],:host([data-pill]) :is(#tour,#tourRing){display:none}
+  :is(#tour,#tourRing)[hidden],:host([data-fullscreen]) :is(#tour,#tourRing){display:none}
 
   #lightbox{position:fixed;inset:0;z-index:2147483647;background:rgba(8,11,17,.9);backdrop-filter:blur(4px);display:flex;flex-direction:column;padding:16px;gap:12px}
   #lightbox[hidden]{display:none}
@@ -344,7 +347,7 @@
       ["span",{"class":"brand"},["YouTube Slides"]],
       ["span",{"class":"ver","id":"verBadge"},["v"+extVersion]],
       ["span",{"class":"grow"},[]],
-      ["button",{"id":"panelClose","class":"ghost sm","title":"收合面板（Alt+Shift+S）","aria-label":"收合面板"},["✕"]]
+      ["button",{"id":"panelClose","class":"ghost sm","title":"收合面板（Alt+V）","aria-label":"收合面板"},["✕"]]
     ]],
     ["div",{"id":"viewTabs","role":"group","aria-label":"投影片檢視"},[
       ["button",{"id":"tabCurrent","aria-pressed":"true"},["目前影片"]],
@@ -360,7 +363,7 @@
         ]],
         ["div",{"class":"action-grid"},[
           ["button",{"id":"cropAdjust","class":"crop-btn","aria-pressed":"false","title":"顯示並調整擷取範圍（範圍外以半透明黑底遮罩；擷取中為純顯示模式）"},["✂ 裁切範圍"]],
-          ["button",{"id":"snapNow","class":"accent","title":"隨時擷取目前畫面並儲存同步（快捷鍵 Alt+S）"},["📷 截圖（Alt+S）"]]
+          ["button",{"id":"snapNow","class":"accent","title":"隨時擷取目前畫面並儲存同步（快捷鍵 Alt+C）"},["📷 截圖（Alt+C）"]]
         ]],
         ["div",{"class":"card"},[
           ["div",{"class":"seg","role":"group","aria-label":"擷取模式"},[
@@ -547,7 +550,7 @@
   ["div",{"id":"quickLiveNotice","role":"status","aria-live":"polite","hidden":""},[]],
   ["div",{"class":"right","id":"floatingActions","role":"group","aria-label":"Slides 擷取控制","data-running":"false"},[
     ["button",{"id":"quickLive","type":"button","aria-pressed":"false","aria-label":"開始目前影片的即時自動擷取","title":"請先開啟影片","disabled":""},["▶ 開始擷取"]],
-    ["button",{"id":"toggle","aria-expanded":"false","title":"點擊開關面板；拖曳可移動位置（Alt+Shift+S）"},["Slides · 0"]],
+    ["button",{"id":"toggle","aria-expanded":"false","title":"點擊開關面板；拖曳可移動位置（Alt+V）"},["Slides · 0"]],
     ["button",{"id":"pillHide","type":"button"},["›"]]
   ]]]);
   (document.body||document.documentElement).append(host);
@@ -571,7 +574,7 @@
   // v2 deliberately ignores v1 positions: those drifted by the scrollbar width
   // on every drag and could keep the pills parked in the middle of the page.
   let tourSeen=null;
-  let togglePos={...PILL_HOME},fsPos={...FS_HOME},pillMini=false;
+  let togglePos={...PILL_HOME},fsPos={...FS_HOME},pillMini=false,normalMini=false;
   let autoExportTouched=false,autoChannels=new Set();
   function syncAutoChannelUI(){
     const chk=$('autoStartChannel'),lbl=$('autoStartChannelLabel');
@@ -607,17 +610,21 @@
   function syncPillMode(){
     const fs=document.fullscreenElement;
     // Every entry into fullscreen starts collapsed; expanding lasts until it ends.
-    if(fs&&!host.dataset.pill)pillMini=true;
+    // Restore the normal view independently of changes made in fullscreen.
+    if(fs&&!host.hasAttribute('data-fullscreen'))pillMini=true;
+    if(!fs)pillMini=normalMini;
+    host.toggleAttribute('data-fullscreen',!!fs);
     // Only descendants of the fullscreen element are painted.
     const home=fs&&fs.tagName!=='VIDEO'?fs:document.body||document.documentElement;
     if(fs?!home.contains(host):host.parentNode!==home)home.append(host);
-    if(fs)host.dataset.pill=pillMini?'mini':'full';else delete host.dataset.pill;
+    host.dataset.pill=pillMini?'mini':'full';
     const btn=$('pillHide'),label=pillMini?'展開 Slides 按鈕（可拖曳移動）':'隱藏 Slides 按鈕（縮成小按鈕，可拖曳移動）';
     btn.textContent=pillMini?'‹':'›';btn.title=label;btn.setAttribute('aria-label',label);
     placePills();
   }
   function setPillMini(mini){
     pillMini=!!mini;
+    if(!isFullscreen())normalMini=pillMini;
     if(pillMini&&!$('panel').hidden)togglePanel(false);
     syncPillMode();
   }
@@ -846,10 +853,16 @@
   }
   function onLightboxKey(ev){
     if(!lbState)return;
-    const typing=ev.target===$('lbNote');
+    const typing=ev.composedPath()[0]===$('lbNote');
     if(ev.key==='Escape'){ev.preventDefault();ev.stopImmediatePropagation();closeLightbox();}
-    else if(!typing&&ev.key==='ArrowLeft'){ev.preventDefault();if(lbState.index>0){lbState.index--;renderLightbox();}}
-    else if(!typing&&ev.key==='ArrowRight'){ev.preventDefault();lbState.index++;renderLightbox();}
+    // Keep slide navigation from also seeking the YouTube player.
+    if(typing||ev.altKey||ev.ctrlKey||ev.metaKey||ev.shiftKey)return;
+    if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if(ev.key==='ArrowLeft'&&lbState.index===0)return;
+    lbState.index+=ev.key==='ArrowLeft'?-1:1;
+    renderLightbox();
   }
 
   let quickLiveNoticeTimer=null;
@@ -2246,7 +2259,7 @@
   function togglePanel(forceOpen){
     route();
     // A panel left open is invisible while collapsed, so the shortcut must open it.
-    const collapsed=isFullscreen()&&pillMini;
+    const collapsed=pillMini;
     const nextHidden=typeof forceOpen==='boolean'?!forceOpen:!collapsed&&!$('panel').hidden;
     if(!nextHidden&&collapsed)setPillMini(false);
     $('panel').hidden=nextHidden;
@@ -2500,13 +2513,15 @@
     finally{exporting=false;releaseInactive();update();maybeLoadCurrent();}
   };
 
-  // Global keyboard shortcuts: Alt+S (snap current frame), Alt+Shift+S (toggle panel)
-  document.addEventListener('keydown',ev=>{
-    if(!ev.altKey||ev.ctrlKey||ev.metaKey)return;
-    const tag=(ev.target?.tagName||'').toUpperCase();
-    if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||ev.target?.isContentEditable)return;
-    if(ev.code==='KeyS'&&ev.shiftKey){ev.preventDefault();togglePanel();}
-    else if(ev.code==='KeyS'&&!ev.shiftKey){ev.preventDefault();void snapNow();}
+  // Alt+S belongs to Video Notebook. Let the page and editors handle their own keys.
+  window.addEventListener('keydown',ev=>{
+    if(ev.defaultPrevented||ev.isComposing||ev.repeat||!ev.altKey||ev.shiftKey||ev.ctrlKey||ev.metaKey)return;
+    if(ev.code!=='KeyV'&&ev.code!=='KeyC')return;
+    const target=ev.composedPath()[0];
+    if(target?.matches?.('input,textarea,select,[role="textbox"]')||target?.isContentEditable)return;
+    ev.preventDefault();
+    if(ev.code==='KeyV')togglePanel();
+    else void snapNow();
   });
 
   window.addEventListener('yt-navigate-finish',route);document.addEventListener('fullscreenchange',()=>{previous=null;syncPillMode();});window.addEventListener('pagehide',()=>{hideCropEditor();hideCropPreview();closeLightbox();stop();});window.addEventListener('beforeunload',e=>{if(folderPending||[...sessions.values()].some(s=>s.frames.some(f=>!f.saved))){e.preventDefault();e.returnValue='';}});// YouTube navigation events handle normal routes; a lightweight 3-second

@@ -1,5 +1,5 @@
 'use strict';
-importScripts('jobs.js','bridge.js');
+importScripts('daily-slides.js','jobs.js','bridge.js','meeting-store.js','meeting-drive.js');
 // Tokens stay in the extension service worker. No external messaging.
 const API='https://www.googleapis.com/drive/v3',UPLOAD='https://www.googleapis.com/upload/drive/v3/files';
 const FOLDER='application/vnd.google-apps.folder',LIMIT=24*1024*1024,FILE_SCOPE='https://www.googleapis.com/auth/drive.file',ALL_SCOPE='https://www.googleapis.com/auth/drive';
@@ -317,10 +317,12 @@ function validateIndex(raw,c){
  }
  return {schema_version:1,root_id:c.root,generated_at:Number(raw.generated_at)||0,videos};
 }
-async function namedIndexFile(t,c,name){
+async function namedIndexFile(t,c,name,mime){
  const files=await children(t,c.root,'name = '+qstr(name));
  if(files.length>1)throw Error('發現多個 '+name+'，為避免索引衝突已停止寫入');
- if(files.length&&files[0].mimeType!==(name===INDEX_NAME?'application/json':'text/markdown'))throw Error(name+' 類型與預期不符');
+ // Why: daily-slides.js reuses namedIndexFile/uploadTextFile for .txt handoff files (text/plain).
+ const expected=mime||(name===INDEX_NAME?'application/json':name.endsWith('.txt')?'text/plain':'text/markdown');
+ if(files.length&&files[0].mimeType!==expected)throw Error(name+' 類型與預期不符');
  return files[0]||null;
 }
 async function loadRootIndex(t,c){
@@ -332,7 +334,7 @@ async function loadRootIndex(t,c){
  return validateIndex(data,c);
 }
 async function uploadTextFile(t,c,name,mime,text){
- const file=await namedIndexFile(t,c,name),blob=new Blob([text],{type:mime});
+ const file=await namedIndexFile(t,c,name,mime),blob=new Blob([text],{type:mime});
  if(file){
   const changed=await (await fetchApi(t,UPLOAD+'/'+encodeURIComponent(file.id)+'?uploadType=media&fields=id,name,size',{method:'PATCH',headers:{'Content-Type':mime},body:blob})).json();
   if(changed.id!==file.id)throw Error('更新 '+name+' 後驗證失敗');
@@ -360,7 +362,8 @@ function humanIndex(data){
  for(const v of sorted){
   const {date,title}=splitTitle(v);
   const label=v.folderId?'['+title+'](https://drive.google.com/drive/folders/'+encodeURIComponent(v.folderId)+')':title;
-  lines.push('| '+date+' | '+label+' | '+v.count+' | [觀看](https://www.youtube.com/watch?v='+encodeURIComponent(v.videoId)+') |');
+  const source=/^mt_[a-f0-9]{8}$/.test(v.videoId)&&title.startsWith('會議 · ')?'視訊會議':'[觀看](https://www.youtube.com/watch?v='+encodeURIComponent(v.videoId)+')';
+  lines.push('| '+date+' | '+label+' | '+v.count+' | '+source+' |');
  }
  lines.push('','- 此檔案自動產生，請勿直接修改；實際圖片以 Google Drive 內 PNG 為準。');
  return lines.join('\n')+'\n';
@@ -462,11 +465,11 @@ async function markIndexDirty(ids,activity=true){
  await chrome.storage.local.set({indexDirtyIds:all,indexDirtyFirstAt:firstAt,indexDirtyLastAt:lastAt,indexRetryAt:old.retryAt});
  await armDirtyIndex(next);
 }
-async function syncCloudIndex(){
+async function syncCloudIndex(force=false){
  const stored=await chrome.storage.local.get(['indexDirtyIds','indexDirtyFirstAt','indexDirtyLastAt','indexRetryAt']);
  const current=dirtyIndexState(stored),ids=current.ids;
  if(!ids.length){await chrome.alarms.clear('slides-index');return;}
- if(Date.now()+1000<indexDueAt(current)){await armDirtyIndex(current);return;}
+ if(!force&&Date.now()+1000<indexDueAt(current)){await armDirtyIndex(current);return;}
  try{
    const c=await config();if(!c){await chrome.alarms.clear('slides-index');return;}
    const t=await auth(c);await checkRoot(t,c);
@@ -491,7 +494,8 @@ async function syncCloudIndex(){
      }catch(e){if(isGlobalError(e))throw e;failed.set(vid,String(e?.message||e));}
      snapshot.videos=[...map.values()];
    }
-   if(failed.size<ids.length)await saveRootIndex(t,c,snapshot);
+   let savedIndex=false;
+   if(failed.size<ids.length){await saveRootIndex(t,c,snapshot);savedIndex=true;}
    // The index is a snapshot of uploaded PNGs. Retain dirty video IDs with in-flight local PNGs.
    const pendingVideos=new Set((await records('state','pending')).map(r=>r.videoId));
    const remaining=ids.filter(vid=>pendingVideos.has(vid)||failed.has(vid));
@@ -505,6 +509,8 @@ async function syncCloudIndex(){
      await chrome.alarms.clear('slides-index');
    }
    await updateHealth({indexError:[...failed.values()].join('；').slice(0,200)});
+   // Event-driven handoff: trigger dailyPoll once right after index.json updates without shortening the 5-min alarm.
+   if(savedIndex&&!force&&typeof dailyPoll==='function')void queue(dailyPoll).catch(e=>console.error('游庭皓公開投影片失敗',e));
  }catch(e){
    const retryAt=Date.now()+INDEX_RETRY;
    await updateHealth({indexError:String(e?.message||e).slice(0,200)});
@@ -1066,7 +1072,10 @@ async function clearSyncedCache(){
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{
  if(sender.id!==chrome.runtime.id||!m||typeof m.type!=='string')return false;
  const options=sender.url===chrome.runtime.getURL('options.html'),yt=/^https:\/\/(?:www|m)\.youtube\.com\//.test(sender.url||'');
- if(!options&&!yt)return false;if(['bridgeSettings','bridgeSet','bridgePoll'].includes(m.type)&&!options)return false;if(['jobClaim','jobReport','panelJobList','panelJobSubmit','panelJobCancel'].includes(m.type)&&(!yt||sender.frameId!==0))return false;if(['connect','logout','reauthorize','syncNow','details','verify','storageStats','clearSyncedCache'].includes(m.type)&&!options)return false;
+ const meeting=sender.url===chrome.runtime.getURL('meeting.html')&&sender.frameId===0;
+ if(m.type==='deleteMeetingImages'&&!meeting)return false;
+ if(meeting&&m.type!=='deleteMeetingImages'&&m.type!=='status'&&!(m.type==='put'&&/^mt_[a-f0-9]{8}$/.test(m.videoId)))return false;
+ if(!options&&!yt&&!meeting)return false;if(['bridgeSettings','bridgeSet','bridgePoll'].includes(m.type)&&!options)return false;if(['jobClaim','jobReport','panelJobList','panelJobSubmit','panelJobCancel'].includes(m.type)&&(!yt||sender.frameId!==0))return false;if(['connect','logout','reauthorize','syncNow','details','verify','storageStats','clearSyncedCache'].includes(m.type)&&!options)return false;
  if(['put','get','list','listLocal','deleteSlide','loadNotes','saveNotes'].includes(m.type)&&(!ID.test(m.videoId||'')||(['put','get','deleteSlide'].includes(m.type)&&!NAME.test(m.name||'')))){reply({ok:false,error:'Invalid video or filename'});return false;}
  (async()=>{let data;switch(m.type){
  case 'bridgeSettings':data=await bridgeSettings();break;
@@ -1086,7 +1095,8 @@ chrome.runtime.onMessage.addListener((m,sender,reply)=>{
  case 'connect':data=await queue(()=>connect(m));await arm();await armDirtyIndex(dirtyIndexState(await chrome.storage.local.get(CLOUD_DIRTY_KEYS)));void queue(flush).catch(()=>{});break;
  case 'logout':data=await queue(disconnect);break;
  case 'reauthorize':data=await queue(reauthorize);break;
- case 'put':data=await queueWrite(()=>put(m));try{await arm();}catch(_){}requestImmediateSync();break;
+ case 'deleteMeetingImages':data=await queue(()=>queueWrite(()=>deleteMeetingImages(m)));break;
+ case 'put':data=await queueWrite(()=>meeting&&m.meetingId?putMeetingImage(m):put(m));try{await arm();}catch(_){}requestImmediateSync();break;
  case 'deleteSlide':data=await queue(()=>deleteSlide(m));break;
  case 'loadNotes':data=await loadNotes(m.videoId);break;
  case 'saveNotes':data=await queue(()=>saveNotes(m));break;

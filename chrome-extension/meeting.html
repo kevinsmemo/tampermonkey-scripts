@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>視訊會議擷取 · Slides</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101621;color:#edf3ff;font:15px/1.6 system-ui,sans-serif}
+main{max-width:1160px;margin:auto;padding:24px}
+header,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}
+h1{font-size:23px;margin:0 auto 0 0}
+input,button,a{font:inherit;color:inherit}
+input,button,select{background:#202c40;border:1px solid #45536b;border-radius:9px;padding:8px 14px}
+button{cursor:pointer;font-weight:600}
+button:hover:enabled{border-color:#9fbef8}
+button:disabled{opacity:.45;cursor:default}
+#choose,#auto{background:#235ddd;border-color:#3974fa}
+#stop:enabled{background:#ac3343}
+#stage{background:#070a10;display:grid;place-items:center;min-height:200px;border-radius:12px;overflow:hidden}
+#preview{position:relative;line-height:0;overflow:hidden;cursor:crosshair;touch-action:none}
+video{display:block;max-width:100%;max-height:54vh;pointer-events:none}
+#box{position:absolute;inset:0;border:2px solid #61d7ff;box-shadow:0 0 0 2000px #0009;pointer-events:none}
+p,small{color:#b3c3dd}
+.gallery{display:flex;overflow:auto;gap:12px}
+img{height:90px;border-radius:5px}
+#status{color:#8fd5ff}
+#archive article{display:grid;gap:4px}
+#archive button,#deleteMeeting{color:#ffaaaa;border-color:#a24b56}
+#archive button{font-size:13px;padding:4px}
+</style>
+<main>
+<header><h1>視訊會議擷取</h1><a href="meeting.html" target="_blank" rel="noopener">新會議 ↗</a></header>
+<section>
+<label>會議名稱 <input id="title" maxlength="90" placeholder="輸入名稱"></label>
+<input id="date" type="date" aria-label="會議日期">
+<button id="choose">選擇分頁或視窗</button><button id="stop" disabled>停止分享</button>
+</section>
+<div id="stage">
+<p id="hint">選取 Meet、Teams、Zoom、Webex 或其他應用程式的視窗。只擷取畫面，不錄音。</p>
+<div id="preview" hidden><video muted autoplay playsinline></video><div id="box"></div></div>
+</div>
+<section>
+<button id="reset" disabled>重設裁切</button><small>在預覽上拖曳框選投影片。裁切前請先暫停自動擷取。</small>
+</section>
+<section>
+<button id="auto" disabled>開始自動擷取</button><button id="snap" disabled>截圖（Alt+C）</button>
+<label><input type="checkbox" id="drive"> 將之後的截圖加入 Google Drive 同步佇列</label>
+</section>
+<section><strong id="count">0 張</strong><button id="save" disabled>下載 ZIP</button><span id="status" role="status"></span></section>
+<p>截圖自動儲存在這個 Chrome 設定檔，可從下方的本機紀錄取回。操作快捷鍵時請讓此頁取得焦點。</p>
+<div class="gallery" id="list"></div>
+<section>
+<label>本機會議紀錄 <select id="history"></select></label>
+<button id="refresh">重新整理</button>
+<button id="exportHistory" disabled>下載所選會議 ZIP</button>
+<label><input type="checkbox" id="deleteDrive" autocomplete="off"> 一併刪除 Google Drive 截圖並取消待同步項目</label>
+<button id="deleteMeeting" disabled>刪除整場會議</button>
+</section>
+<p id="historyStatus" role="status"></p>
+<div class="gallery" id="archive"></div>
+</main>
+<script src="content.js"></script>
+<script src="meeting-store.js"></script>
+<script src="meeting.js"></script>
+</html>
