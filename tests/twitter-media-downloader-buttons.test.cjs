@@ -173,20 +173,20 @@ async function waitChrome(port){
     const steps=evaluated.result.value;
     const byName=Object.fromEntries(steps.map(s=>[s.name,s]));
     const oneVisible=step=>step.total===1&&step.downloadButtons>=1;
-    check(oneVisible(byName.initial),'single-video tweet shows exactly one download control');
-    check(byName.initial.overlays+byName.initial.actions===1,'initial control uses only one placement');
-    check(byName['player-replaced-immediate'].total<=1,'player re-render does not leave a second placement behind');
-    check(oneVisible(byName['player-replaced']),'download control returns after the video player is replaced');
-    check(byName['player-replaced'].overlays+byName['player-replaced'].actions===1,'player re-render restores a single placement');
-    check(oneVisible(byName['bar-replaced']),'download control remains after the action row is replaced');
-    check(byName['full-rerender-immediate'].total<=1,'full tweet re-render does not spawn two placements');
-    check(oneVisible(byName['full-rerender']),'download control returns after player and action row are both replaced');
-    check(byName['full-rerender'].overlays===1&&byName['full-rerender'].actions===0,'restored control stays on the video, not beside Share');
-    check(byName['fallback-static-player'].total===1&&byName['fallback-static-player'].actions===1,'action-row fallback is used only when the video has no positioned host');
+    const onActionRow=step=>oneVisible(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&p.parent==='group');
+    check(onActionRow(byName.initial),'single-video tweet shows exactly one download control beside Share');
+    check(byName.initial.overlays===0,'timeline control is not placed on the video');
+    check(onActionRow(byName['player-replaced-immediate']),'player re-render leaves the action-row control in place');
+    check(onActionRow(byName['player-replaced']),'download control stays beside Share after the video player is replaced');
+    check(byName['bar-replaced-immediate'].overlays===0&&byName['bar-replaced-immediate'].total<=1,'action-row re-render does not spawn a video overlay');
+    check(onActionRow(byName['bar-replaced']),'download control returns beside Share after the action row is replaced');
+    check(byName['full-rerender-immediate'].overlays===0&&byName['full-rerender-immediate'].total<=1,'full tweet re-render does not spawn a video overlay');
+    check(onActionRow(byName['full-rerender']),'download control returns beside Share after player and action row are both replaced');
+    check(onActionRow(byName['fallback-static-player']),'static video still uses the action-row control beside Share');
     ws.close();
     console.log(n+' button lifecycle checks passed');
   }finally{
     chrome.kill('SIGKILL');
-    fs.rmSync(profile,{recursive:true,force:true});
+    fs.rmSync(profile,{recursive:true,force:true,maxRetries:8,retryDelay:50});
   }
 })().catch(err=>{console.error(err);process.exitCode=1;});
