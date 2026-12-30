@@ -167,9 +167,8 @@ async function waitChrome(port){
 (async()=>{
   const certDir=fs.mkdtempSync(path.join(os.tmpdir(),'xmd-meta-cert-'));
   const keyPath=path.join(certDir,'key.pem'),certPath=path.join(certDir,'cert.pem');
-  const videoPath=path.join(certDir,'fixture.mp4');
+  const videoPath=path.join(__dirname,'fixtures/threads-video.mp4');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-keyout',keyPath,'-out',certPath,'-days','1','-nodes','-subj','/CN=localhost'],{stdio:'ignore'});
-  execFileSync('ffmpeg',['-y','-f','lavfi','-i','color=c=black:s=480x360:d=1','-pix_fmt','yuv420p',videoPath],{stdio:'ignore'});
   const server=https.createServer({key:fs.readFileSync(keyPath),cert:fs.readFileSync(certPath)},(req,res)=>{
     const host=String(req.headers.host||'');
     const pathName=String(req.url||'/').split('?')[0];
