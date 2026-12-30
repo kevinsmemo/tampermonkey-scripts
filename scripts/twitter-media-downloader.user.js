@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.17
+// @version      1.2.18
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.17', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.18', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -1057,39 +1057,10 @@
   function paintGif(button){
     button.innerHTML=gifIcon;button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
   }
-  function shareControl(bar){
-    return [...bar.querySelectorAll('button,[role="button"],a')].find(n=>/share|分享/i.test(n.getAttribute('aria-label')||n.getAttribute('title')||''))||null;
-  }
-  // Keep a small fixed gap. New X action rows use space-between, so the
-  // stretched Reply/Repost/Like distances are not the Share-to-download gap.
-  const ACTION_GAP=4;
+  // Keep GIF, current, and all as their own group on the action row.
+  // Do not copy Share size, Share spacing, or Share alignment.
   function placeActionGroup(group,bar){
-    const share=shareControl(bar);
-    if(share)share.after(group);
-    else bar.appendChild(group);
-  }
-  // Match the Share control so GIF, current, and all stay the same size,
-  // with the same gap from Share through the three download buttons.
-  function syncActionRow(group,bar){
-    if(!group||!bar||group.classList.contains(CLASS+'-overlay'))return;
-    const share=shareControl(bar);if(!share)return;
-    const sr=share.getBoundingClientRect();
-    if(sr.width<8||sr.height<8)return;
-    const w=Math.round(sr.width)+'px',h=Math.round(sr.height)+'px';
-    for(const b of group.querySelectorAll('button')){b.style.width=w;b.style.height=h;}
-    const shareSvg=share.querySelector('svg');
-    if(shareSvg){
-      const sw=Math.round(shareSvg.getBoundingClientRect().width),sh=Math.round(shareSvg.getBoundingClientRect().height);
-      if(sw>0&&sh>0)for(const svg of group.querySelectorAll('svg')){svg.style.width=sw+'px';svg.style.height=sh+'px';}
-    }
-    group.style.gap=ACTION_GAP+'px';
-    group.style.marginLeft='0px';
-    for(let i=0;i<3;i++){
-      const current=Math.round(group.getBoundingClientRect().left-share.getBoundingClientRect().right);
-      const delta=ACTION_GAP-current;
-      if(!delta)break;
-      group.style.marginLeft=((parseFloat(group.style.marginLeft)||0)+delta)+'px';
-    }
+    if(group.parentElement!==bar)bar.appendChild(group);
   }
   const entries=new Map();let viewerEntry=null;
   function makeGroup(id,modes,getSnaps,card,valid,overlay){
@@ -1119,26 +1090,25 @@
     if(!id){if(old&&!old.group.isConnected)removeEntry(card);return;}
     const media=tiles(card,id);
     const valid=()=>card.isConnected&&cardIdentity(card)?.id===id.id;
-    // Timeline control stays on the action row beside Share. Do not attach
-    // it to the video player; X replaces that subtree and the overlay vanishes.
+    // Timeline control stays on the action row as its own three-button group.
+    // Do not attach it to the video player; X replaces that subtree and the overlay vanishes.
     for(const [key,e] of entries)if(e.card===card&&key!==card)removeEntry(key);
     if(old&&old.id!==id.id)removeEntry(card);
     const entry=entries.get(card),bar=actionBar(card);
     if(!media.length){
       if(entry?.group.isConnected)return;
-      if(entry&&bar){placeActionGroup(entry.group,bar);entry.host=bar;syncActionRow(entry.group,bar);}
+      if(entry&&bar){placeActionGroup(entry.group,bar);entry.host=bar;}
       return;
     }
     if(!bar)return;
     if(entry&&entry.id===id.id){
-      if(entry.group.previousElementSibling!==shareControl(bar))placeActionGroup(entry.group,bar);
+      if(entry.group.parentElement!==bar)placeActionGroup(entry.group,bar);
       entry.host=bar;entry.card=card;entry.count=media.length;
       syncGifButton(entry.group,timelineSnaps(card,id)[0]);
-      syncActionRow(entry.group,bar);
       return;
     }
     const group=makeGroup(id,['current','all'],()=>timelineSnaps(card,id),card,valid,false);
-    placeActionGroup(group,bar);syncActionRow(group,bar);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
+    placeActionGroup(group,bar);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
   }
   function activeViewer(id){
     const roots=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],[data-testid="swipe-to-dismiss"]')];
@@ -1216,7 +1186,7 @@
   }
   function start(){
     const style=document.createElement('style');
-    style.textContent='.'+CLASS+'{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;line-height:1;flex-shrink:0}.'+CLASS+'-overlay{position:absolute;right:12px;top:12px;z-index:3;padding:3px;background:rgba(0,0,0,.55);border-radius:8px;color:white}.'+CLASS+' button{border:0;background:transparent;color:inherit;width:28px;height:28px;display:grid;place-items:center;cursor:pointer;padding:3px;border-radius:5px}.'+CLASS+'-actions .'+CLASS+'-gif{color:#71767b}.'+CLASS+' button[hidden]{display:none}.'+CLASS+' button:hover{background:rgba(128,128,128,.25)}.'+CLASS+' button:disabled{opacity:.45;cursor:wait}.'+CLASS+' svg{width:22px;height:22px;pointer-events:none}.'+CLASS+'-actions{color:inherit}.'+CLASS+'-notice{position:fixed;bottom:18px;right:18px;z-index:2147483000;background:#202020;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;pointer-events:none;max-width:80vw}';
+    style.textContent='.'+CLASS+'{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;line-height:1;flex-shrink:0}.'+CLASS+'-overlay{position:absolute;right:12px;top:12px;z-index:3;padding:3px;background:rgba(0,0,0,.55);border-radius:8px;color:white}.'+CLASS+' button{border:0;background:transparent;color:inherit;width:28px;height:28px;display:grid;place-items:center;cursor:pointer;padding:3px;border-radius:5px}.'+CLASS+' button[hidden]{display:none}.'+CLASS+' button:hover{background:rgba(128,128,128,.25)}.'+CLASS+' button:disabled{opacity:.45;cursor:wait}.'+CLASS+' svg{width:22px;height:22px;pointer-events:none}.'+CLASS+'-actions{color:inherit;margin-left:8px}.'+CLASS+'-notice{position:fixed;bottom:18px;right:18px;z-index:2147483000;background:#202020;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;pointer-events:none;max-width:80vw}';
     document.head.appendChild(style);
     if(typeof IntersectionObserver==='function')observer=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)pending.add(e.target);if(pending.size)schedule();},{rootMargin:'100% 0px'});
     discover(document);schedule();

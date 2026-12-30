@@ -74,7 +74,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.17")&&source.includes("const VERSION='1.2.17'"),'version consistent');
+check(source.includes("// @version      1.2.18")&&source.includes("const VERSION='1.2.18'"),'version consistent');
 check(/makeGroup\(id,\['current','all'\]/.test(source)&&source.includes('function visibleTile('),'timeline action row offers current and all downloads');
 check(source.includes('https://platform.twitter.com')&&/function syndicationSignature\(/.test(source),'syndication lookup sends the embed origin and tweet signature');
 const kings=a.identity('https://x.com/KingsShowYoo/status/2138008496797057486');
@@ -304,8 +304,10 @@ check(all.children.length===1&&all.children[0].title==='下載此貼文全部媒
 const timeline=ui.makeGroup(id,['current','all'],()=>[{type:'photo',verified:true,url:p}],null,()=>true,false);
 check(timeline.children.filter(b=>!b.hidden).map(b=>b.title).join('|')==='下載當前媒體|下載此貼文全部媒體','timeline action row current then all');
 check(!source.includes('button.kevin-xmd-gif{width:32px;font:600 11px system-ui}'),'GIF is no longer a wider text button');
-check(source.includes("-actions .'+CLASS+'-gif{color:#71767b}")||source.includes('.kevin-xmd-actions .kevin-xmd-gif{color:#71767b}'),'timeline GIF icon is gray');
-check(source.includes('function syncActionRow(')&&source.includes('function shareControl('),'timeline buttons match Share size and spacing');
+check(!source.includes('#71767b'),'timeline GIF icon is not dimmed gray');
+check(!source.includes('function syncActionRow(')&&!source.includes('function shareControl('),'timeline buttons are not sized or spaced from Share');
+const timelineGif=ui.makeGroup(id,['current','all'],()=>[gs],null,()=>true,false);
+check(timelineGif.children.filter(b=>!b.hidden).map(b=>b.title).join('|')==='下載 GIF（轉檔）|下載當前媒體|下載此貼文全部媒體','timeline action row is GIF, current, then all');
 // Delta frames: decode and composite the whole GIF, then require every displayed frame
 // to equal the full-frame quantized image (palette[indices]) pixel for pixel.
 function compositeGif(bytes){

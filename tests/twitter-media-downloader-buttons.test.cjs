@@ -320,6 +320,8 @@ function snapshot(){
         current:current?box(current):null,
         all:all?box(all):null,
         share:share?box(share):null,
+        currentColor:current?getComputedStyle(current).color:null,
+        allColor:all?getComputedStyle(all).color:null,
         currentSvg:current?.querySelector('svg')?box(current.querySelector('svg')):null,
         gaps:{shareGif:gap(share,b),gifCurrent:gap(b,current),currentAll:gap(current,all)}
       };
@@ -328,8 +330,7 @@ function snapshot(){
     placements:groups.map(g=>({
       overlay:g.classList.contains('kevin-xmd-overlay'),
       actions:g.classList.contains('kevin-xmd-actions'),
-      parent:g.parentElement&&(g.parentElement.getAttribute('data-testid')||g.parentElement.getAttribute('role')||g.parentElement.className),
-      afterShare:!!g.previousElementSibling&&/share|分享/i.test(g.previousElementSibling.getAttribute('aria-label')||g.previousElementSibling.getAttribute('title')||'')
+      parent:g.parentElement&&(g.parentElement.getAttribute('data-testid')||g.parentElement.getAttribute('role')||g.parentElement.className)
     })),
     downloads:window.__downloads.slice()
   };
@@ -461,7 +462,7 @@ async function waitChrome(port){
     const byName=Object.fromEntries(steps.map(s=>[s.name,s]));
     const oneVisible=step=>step.total===1&&step.downloadButtons>=2;
     const pair=step=>step.titles.includes('下載當前媒體')&&step.titles.includes('下載此貼文全部媒體');
-    const onActionRow=step=>oneVisible(step)&&pair(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&(p.parent==='group'||p.afterShare));
+    const onActionRow=step=>oneVisible(step)&&pair(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&p.parent==='group');
     const staysMounted=step=>onActionRow(step)&&step.sameNode;
     check(onActionRow(byName.initial),'single-video tweet shows current and all download buttons beside Share');
     check(byName.initial.overlays===0,'timeline control is not placed on the video');
@@ -482,25 +483,27 @@ async function waitChrome(port){
     check(byName['multi-photo-all'].downloads.length===2&&byName['multi-photo-all'].downloads.some(u=>/media\/aaa/.test(u))&&byName['multi-photo-all'].downloads.some(u=>/media\/bbb/.test(u)),'all download saves every photo on the post');
     check(onActionRow(byName['gif-foreign-permalink'])&&byName['gif-foreign-permalink'].titles.includes('下載 GIF（轉檔）'),'GIF whose media permalink names the original post still shows action-row buttons');
     const gifUi=byName['gif-foreign-permalink'].gif;
-    check(gifUi&&gifUi.hasSvg&&gifUi.text===''&&gifUi.color==='rgb(113, 118, 123)','timeline GIF control is a gray icon, not a text label');
+    check(gifUi&&gifUi.hasSvg&&gifUi.text==='','timeline GIF control is an icon, not a text label');
+    check(gifUi.color===gifUi.currentColor&&gifUi.color===gifUi.allColor,'GIF icon uses the same brightness as current and all');
     check(gifUi.button.w===gifUi.current.w&&gifUi.button.h===gifUi.current.h&&gifUi.button.w===gifUi.all.w&&gifUi.button.h===gifUi.all.h,'GIF, current, and all buttons are the same size');
-    check(gifUi.share&&gifUi.button.w===gifUi.share.w&&gifUi.button.h===gifUi.share.h&&gifUi.current.w===gifUi.share.w&&gifUi.all.w===gifUi.share.w,'GIF, current, and all buttons match the Share button size');
     check(gifUi.svg.w===gifUi.currentSvg.w&&gifUi.svg.h===gifUi.currentSvg.h,'GIF icon matches the download icon size');
-    check(gifUi.gaps.shareGif===gifUi.gaps.gifCurrent&&gifUi.gaps.gifCurrent===gifUi.gaps.currentAll&&gifUi.gaps.shareGif>0,'Share, GIF, current, and all keep equal gaps');
+    check(gifUi.gaps.gifCurrent===gifUi.gaps.currentAll&&gifUi.gaps.gifCurrent>0,'GIF, current, and all keep an equal gap');
+    check(gifUi.share&&(gifUi.button.w!==gifUi.share.w||gifUi.gaps.shareGif!==gifUi.gaps.gifCurrent),'the three buttons are not sized or spaced from Share');
     check(onActionRow(byName['gif-thumb-only']),'GIF thumbnail without a player still shows action-row buttons');
     check(onActionRow(byName['quote-quoted-media']),'quote tweet with only quoted media shows action-row buttons');
     check(onActionRow(byName['quote-nested-article']),'quote tweet with a nested quoted article shows action-row buttons');
     check(onActionRow(byName['reply-foreign-gif']),'reply that reuses another post GIF shows action-row buttons');
     check(onActionRow(byName['reply-plural-label']),'reply action row labelled Replies still shows action-row buttons');
     check(onActionRow(byName['new-ui-reused-gif'])&&byName['new-ui-reused-gif'].titles.includes('下載 GIF（轉檔）'),'new X UI reused GIF with a foreign source label still shows GIF, current, and all buttons');
-    check(byName['new-ui-reused-gif'].placements.every(p=>p.afterShare),'reused GIF controls sit immediately after Share');
+    check(byName['new-ui-reused-gif'].titles.join('|')==='下載 GIF（轉檔）|下載當前媒體|下載此貼文全部媒體','reused GIF controls stay GIF, current, then all');
     const reusedUi=byName['new-ui-reused-gif'].gif;
-    check(reusedUi&&reusedUi.share&&reusedUi.button.w===reusedUi.share.w&&reusedUi.current.w===reusedUi.share.w&&reusedUi.all.w===reusedUi.share.w,'reused GIF buttons match the Share button size');
-    check(reusedUi.gaps.shareGif===reusedUi.gaps.gifCurrent&&reusedUi.gaps.gifCurrent===reusedUi.gaps.currentAll&&reusedUi.gaps.shareGif>0&&reusedUi.gaps.shareGif<=12,'reused GIF keeps a small equal gap after Share');
+    check(reusedUi&&reusedUi.button.w===reusedUi.current.w&&reusedUi.current.w===reusedUi.all.w,'reused GIF buttons keep one shared size');
+    check(reusedUi.gaps.gifCurrent===reusedUi.gaps.currentAll&&reusedUi.gaps.gifCurrent>0&&reusedUi.gaps.gifCurrent<=12,'reused GIF keeps a small equal gap among the three buttons');
+    check(reusedUi.color===reusedUi.currentColor&&reusedUi.color===reusedUi.allColor,'reused GIF icon matches the other two icons');
     check(onActionRow(byName['new-ui-own-gif'])&&byName['new-ui-own-gif'].titles.includes('下載 GIF（轉檔）'),'new X UI original GIF shows GIF, current, and all buttons');
     const ownUi=byName['new-ui-own-gif'].gif;
-    check(ownUi&&ownUi.gaps.shareGif===ownUi.gaps.gifCurrent&&ownUi.gaps.gifCurrent===ownUi.gaps.currentAll&&ownUi.gaps.shareGif>0&&ownUi.gaps.shareGif<=12,'space-between action rows keep a small equal gap instead of the stretched native gaps');
-    check(byName['new-ui-own-gif'].placements.every(p=>p.afterShare),'original GIF controls sit immediately after Share');
+    check(ownUi&&ownUi.gaps.gifCurrent===ownUi.gaps.currentAll&&ownUi.gaps.gifCurrent>0&&ownUi.gaps.gifCurrent<=12,'space-between action rows keep a small equal gap among the three buttons');
+    check(ownUi.share&&ownUi.gaps.shareGif!==ownUi.gaps.gifCurrent,'space-between rows do not copy Share spacing onto the three buttons');
     ws.close();
     console.log(n+' button lifecycle checks passed');
   }finally{

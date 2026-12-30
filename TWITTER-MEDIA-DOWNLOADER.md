@@ -1,8 +1,8 @@
-# Twitter Media Downloader 1.2.17
+# Twitter Media Downloader 1.2.18
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
-- Timeline: GIF, current, and all download buttons per tweet, fixed on the action row beside Share. The three buttons match the Share button size, and the gaps from Share through those buttons are equal. Current download saves the most visible photo or video. All download saves every attachment on that post. GIF stays available for the current video when applicable. Known ordinary videos and photos hide GIF.
+- Timeline: GIF, current, and all download buttons per tweet, fixed on the action row as their own group. The three buttons share one size and one gap. They are not sized, spaced, or aligned to Share. Current download saves the most visible photo or video. All download saves every attachment on that post. GIF stays available for the current video when applicable. Known ordinary videos and photos hide GIF. The GIF icon uses the same brightness as the other two icons.
 - The timeline control is not placed on the video. X replaces the player subtree, which made a top-right overlay vanish and return.
 - Photo/video viewer: current, optional GIF, and all controls when the active media and a safe host can be identified.
 - Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; animated GIFs are saved as the available MP4 without re-encoding.
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.18: three-button group independent of Share
+
+The timeline control is GIF, current download, and download all, arranged as those three buttons only. They keep their own size and gap, sit as a separate group after the native action controls, and are not matched to the Share button. The GIF icon uses the same brightness as the current and all icons. Buttons stay on the action row, not on the video. Reused GIF identity is unchanged. GIF conversion is unchanged. Viewer controls are unchanged. No new permissions.
 
 ## 1.2.17: reused GIF identity and Share spacing
 
