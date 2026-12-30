@@ -57,9 +57,13 @@ video{width:396px;height:360px;display:block}
 
 const instagramHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 body{margin:0;background:#000;color:#fff}
-article{width:470px;margin:20px auto;background:#111;color:#fff;padding-bottom:56px}
+article{width:470px;margin:20px auto;background:#111;color:#fff}
 .media{position:relative;width:470px;height:470px;background:#222}
 img,video{width:470px;height:470px;display:block}
+.actions{display:flex;align-items:center;justify-content:space-between;height:48px;padding:0 8px}
+.left{display:flex;align-items:center;gap:8px}
+.actions [role="button"]{width:40px;height:40px;display:flex;align-items:center;justify-content:center}
+.actions svg{width:24px;height:24px;display:block}
 .story{width:360px;height:640px;margin:40px auto;background:#222}
 .story img{width:360px;height:640px}
 </style></head><body>
@@ -69,6 +73,14 @@ img,video{width:470px;height:470px;display:block}
   <button aria-label="More options">⋯</button></header>
   <div class="media">
     <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Photo by test">
+  </div>
+  <div class="actions">
+    <div class="left">
+      <div role="button" aria-label="Like"><svg aria-label="Like" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+      <div role="button" aria-label="Comment"><svg aria-label="Comment" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+      <div role="button" aria-label="Share"><svg aria-label="Share" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
+    </div>
+    <div role="button" aria-label="Save"><svg aria-label="Save" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
   </div>
 </article>
 </main>
@@ -273,14 +285,20 @@ async function waitChrome(port){
       const group=document.querySelector('.meta-media-ig-tools');
       const media=document.querySelector('article img');
       const article=document.querySelector('article');
-      const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};};
+      const like=document.querySelector('[aria-label="Like"]');
+      const likeIcon=like&&like.querySelector('svg');
+      const save=document.querySelector('[aria-label="Save"]');
+      const icon=group&&group.querySelector('svg');
+      const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right),w:Math.round(r.width),h:Math.round(r.height)};};
       return {
         path:location.pathname,
         home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
         overlay:!!group&&group.classList.contains('meta-media-ig-tools-media-overlay'),
         groups:document.querySelectorAll('.meta-media-ig-tools').length,
         titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
-        group:box(group),media:box(media),article:box(article)
+        group:box(group),media:box(media),article:box(article),like:box(like),likeIcon:box(likeIcon),save:box(save),icon:box(icon),
+        align:group&&like?Math.round(Math.abs((group.getBoundingClientRect().top+group.getBoundingClientRect().height/2)-(like.getBoundingClientRect().top+like.getBoundingClientRect().height/2))):null,
+        iconAlign:icon&&likeIcon?Math.round(Math.abs((icon.getBoundingClientRect().top+icon.getBoundingClientRect().height/2)-(likeIcon.getBoundingClientRect().top+likeIcon.getBoundingClientRect().height/2))):null
       };
     })()`,returnByValue:true});
     const igHome=igHomeEval.result.value;
@@ -288,7 +306,9 @@ async function waitChrome(port){
     check(igHome.groups===1,'Instagram home feed keeps one button group per post');
     check(igHome.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片','Instagram home feed keeps current and all buttons');
     check(igHome.group&&igHome.media&&igHome.group.top>=igHome.media.bottom,'Instagram home feed buttons stay off the media');
-    check(igHome.group&&igHome.article&&igHome.article.right-igHome.group.right<=24,'Instagram home feed buttons sit at the bottom-right of the post');
+    check(igHome.align===0&&igHome.iconAlign===0,'Instagram home feed buttons align with the left action icons');
+    check(igHome.icon&&igHome.likeIcon&&igHome.icon.w===igHome.likeIcon.w&&igHome.icon.h===igHome.likeIcon.h,'Instagram home feed icons match the left action icon size');
+    check(igHome.group&&igHome.save&&igHome.group.right<=igHome.save.left,'Instagram home feed buttons stay on the action row without covering Save');
 
     await send('Page.navigate',{url:'https://www.instagram.com:'+sitePort+'/p/ABC123xyz/'});
     await new Promise(r=>setTimeout(r,400));

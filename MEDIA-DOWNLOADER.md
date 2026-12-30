@@ -1,4 +1,4 @@
-# Media Downloader 1.0.2
+# Media Downloader 1.0.3
 
 Combined userscript for:
 
@@ -23,7 +23,7 @@ On Instagram, Threads, and threads.net it keeps Meta Media Downloader 8.6.1 down
 
 Home-feed placement in this combined script:
 
-- Instagram home feed (`/`) puts those two buttons at the bottom-right of each post, below the media.
+- Instagram home feed (`/`) puts those two buttons on the action row, vertically centered with the like, comment, share, and save icons, and uses the same icon size.
 - Threads post cards, including home feed and opened posts, put those two buttons on the action row at the bottom-right of the post, off the media.
 - Threads download buttons align with the post action icons and use the same 20px icon size.
 - Instagram Stories and other non-home Instagram views keep the current Meta Media Downloader 8.6.1 placement.

@@ -16,9 +16,9 @@ function applyHomeFeedPatch(metaBody){
     "      '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',",
     "      '.'+CLASS+'-media-overlay[hidden],.'+CLASS+'-video-portal[hidden]{display:none!important}',\n"+
     "      '.'+CLASS+'-home-feed{position:absolute!important;top:auto;right:auto;left:0;z-index:6;background:transparent;padding:0;border:0;border-radius:0;box-shadow:none;gap:8px}',\n"+
-    "      '.'+CLASS+'-home-feed button{color:inherit;width:28px;height:28px;min-width:28px;padding:3px}',\n"+
+    "      '.'+CLASS+'-home-feed button{color:inherit;width:40px;height:40px;min-width:40px;padding:0}',\n"+
     "      '.'+CLASS+'-home-feed button:hover{background:rgba(128,128,128,.15)}',\n"+
-    "      '.'+CLASS+'-home-feed svg{width:22px;height:22px}',\n"+
+    "      '.'+CLASS+'-home-feed svg{width:24px;height:24px}',\n"+
     "      '.'+CLASS+'-home-feed button:focus-visible{outline-color:currentColor}',\n"+
     "      '.'+CLASS+'-home-feed[hidden]{display:none!important}',",
     'Instagram home-feed CSS');
@@ -102,12 +102,40 @@ function applyHomeFeedPatch(metaBody){
       const media=selected.node.getBoundingClientRect();
       if(media.width<80||media.height<45||media.bottom<=0||media.top>=innerHeight){group.hidden=true;return;}
       group.hidden=false;
-      const w=group.offsetWidth||68,h=group.offsetHeight||28;
       if(getComputedStyle(article).position==='static')article.classList.add('meta-media-ig-anchor');
       const box=article.getBoundingClientRect();
-      const left=Math.round(Math.min(box.right,media.right)-w-12-box.left-(article.clientLeft||0)+(article.scrollLeft||0));
-      const top=Math.round(media.bottom-box.top-(article.clientTop||0)+(article.scrollTop||0)+8);
-      if(top<Math.round(media.bottom-box.top)+4){group.hidden=true;return;}
+      const labels=new Set(['Like','讚','喜欢','Unlike','收回讚','Comment','留言','评论','Share','Share Post','分享','Save','Remove','收藏','儲存','取消收藏']);
+      const actions=[];
+      for(const node of article.querySelectorAll('[aria-label]')){
+        const label=node.getAttribute('aria-label')||'';
+        if(!labels.has(label))continue;
+        const host=node.closest('[role="button"],button')||node;
+        const rect=host.getBoundingClientRect();
+        if(rect.width<12||rect.height<12||rect.bottom<=0||rect.top<media.bottom-8)continue;
+        const iconNode=node instanceof SVGElement?node:host.querySelector('svg');
+        actions.push({label,rect,icon:iconNode});
+      }
+      actions.sort((a,b)=>a.rect.left-b.rect.left);
+      const action=actions[0];
+      const iconRect=action?.icon?.getBoundingClientRect();
+      const iconSize=iconRect&&iconRect.width>=16&&iconRect.width<=32?Math.round(iconRect.width):24;
+      const control=action&&action.rect.height>=24&&action.rect.height<=48?Math.round(action.rect.height):40;
+      for(const button of group.querySelectorAll('button')){
+        button.style.width=control+'px';
+        button.style.height=control+'px';
+        button.style.minWidth=control+'px';
+        button.style.padding='0';
+        const svg=button.querySelector('svg');
+        if(svg){svg.style.width=iconSize+'px';svg.style.height=iconSize+'px';}
+      }
+      const save=actions.filter(item=>/^(?:Save|Remove|收藏|儲存|取消收藏)$/.test(item.label)&&item.rect.left>box.left+box.width/2).sort((a,b)=>b.rect.left-a.rect.left)[0];
+      const w=group.offsetWidth||control*2+8,h=group.offsetHeight||control;
+      const rightEdge=save?save.rect.left-8:Math.min(box.right,media.right)-12;
+      const left=Math.round(rightEdge-w-box.left-(article.clientLeft||0)+(article.scrollLeft||0));
+      const top=action
+        ?Math.round(action.rect.top+(action.rect.height-h)/2-box.top-(article.clientTop||0)+(article.scrollTop||0))
+        :Math.round(media.bottom-box.top-(article.clientTop||0)+(article.scrollTop||0)+8);
+      if(action?top+h<=Math.round(media.bottom-box.top):top<Math.round(media.bottom-box.top)+4){group.hidden=true;return;}
       if(group.style.right!=='auto')group.style.right='auto';
       if(group.style.left!==left+'px')group.style.left=left+'px';
       if(group.style.top!==top+'px')group.style.top=top+'px';
