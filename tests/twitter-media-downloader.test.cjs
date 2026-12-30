@@ -70,7 +70,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.11")&&source.includes("const VERSION='1.2.11'"),'version consistent');
+check(source.includes("// @version      1.2.12")&&source.includes("const VERSION='1.2.12'"),'version consistent');
 // Independent variable-width GIF decoder; verify transitions, dictionary resets,
 // and the end code after a width boundary.
 function decodeGif(bytes){

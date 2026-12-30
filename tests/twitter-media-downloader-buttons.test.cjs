@@ -95,6 +95,7 @@ function snapshot(){
     overlays:document.querySelectorAll('.kevin-xmd-overlay').length,
     actions:document.querySelectorAll('.kevin-xmd-actions').length,
     downloadButtons:[...document.querySelectorAll('.kevin-xmd button')].filter(b=>/下載/.test(b.title||'')).length,
+    sameNode:window.__control?document.querySelector('.kevin-xmd-actions')===window.__control:false,
     placements:groups.map(g=>({
       overlay:g.classList.contains('kevin-xmd-overlay'),
       actions:g.classList.contains('kevin-xmd-actions'),
@@ -110,15 +111,42 @@ window.__run=async function(script){
   document.getElementById('timeline').appendChild(tweet);
   const el=document.createElement('script');el.textContent=script;document.body.appendChild(el);
   await record('initial');
+  window.__control=document.querySelector('.kevin-xmd-actions');
   mountPlayer(tweet._outer,'1234567890123456789');
   steps.push({name:'player-replaced-immediate',...snapshot()});
   await record('player-replaced');
+  const like=tweet.querySelector('[data-testid="like"]');
+  like.setAttribute('aria-label','Liked');
+  tweet.querySelector('a[href*="/analytics"]').textContent='13';
+  await wait(0);
+  steps.push({name:'action-updated-microtask',...snapshot()});
+  await record('action-updated');
+  const liveBar=tweet.querySelector('[role="group"]');
+  const kept=[...liveBar.childNodes];
+  liveBar.replaceChildren(...kept.filter(n=>!(n.classList&&n.classList.contains('kevin-xmd'))));
+  steps.push({name:'control-stripped-immediate',...snapshot()});
+  await wait(0);
+  steps.push({name:'control-stripped-microtask',...snapshot()});
+  await record('control-stripped');
+  const reply=tweet.querySelector('[data-testid="reply"]');
+  reply.remove();
+  await wait(0);
+  steps.push({name:'reply-missing-microtask',...snapshot()});
+  await record('reply-missing');
+  mountBar(tweet,'1234567890123456789');
+  await wait(0);
+  steps.push({name:'bar-restored-microtask',...snapshot()});
+  await record('bar-restored');
   mountBar(tweet,'1234567890123456789');
   steps.push({name:'bar-replaced-immediate',...snapshot()});
+  await wait(0);
+  steps.push({name:'bar-replaced-microtask',...snapshot()});
   await record('bar-replaced');
   mountPlayer(tweet._outer,'1234567890123456789');
   mountBar(tweet,'1234567890123456789');
   steps.push({name:'full-rerender-immediate',...snapshot()});
+  await wait(0);
+  steps.push({name:'full-rerender-microtask',...snapshot()});
   await record('full-rerender');
   document.getElementById('timeline').innerHTML='';
   await wait(200);
@@ -174,14 +202,20 @@ async function waitChrome(port){
     const byName=Object.fromEntries(steps.map(s=>[s.name,s]));
     const oneVisible=step=>step.total===1&&step.downloadButtons>=1;
     const onActionRow=step=>oneVisible(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&p.parent==='group');
+    const staysMounted=step=>onActionRow(step)&&step.sameNode;
     check(onActionRow(byName.initial),'single-video tweet shows exactly one download control beside Share');
     check(byName.initial.overlays===0,'timeline control is not placed on the video');
-    check(onActionRow(byName['player-replaced-immediate']),'player re-render leaves the action-row control in place');
-    check(onActionRow(byName['player-replaced']),'download control stays beside Share after the video player is replaced');
+    check(staysMounted(byName['player-replaced-immediate']),'player re-render leaves the same action-row control mounted');
+    check(staysMounted(byName['player-replaced']),'download control stays beside Share after the video player is replaced');
+    check(staysMounted(byName['action-updated-microtask'])&&staysMounted(byName['action-updated']),'like and analytics updates keep the same download control mounted');
+    check(byName['control-stripped-immediate'].overlays===0,'stripping the action-row control does not spawn a video overlay');
+    check(staysMounted(byName['control-stripped-microtask'])&&staysMounted(byName['control-stripped']),'stripped action-row control is remounted as the same node');
+    check(staysMounted(byName['reply-missing-microtask'])&&staysMounted(byName['reply-missing']),'temporary reply-button loss does not remove the download control');
+    check(onActionRow(byName['bar-restored-microtask'])&&onActionRow(byName['bar-restored']),'download control returns beside Share after the action row is restored');
     check(byName['bar-replaced-immediate'].overlays===0&&byName['bar-replaced-immediate'].total<=1,'action-row re-render does not spawn a video overlay');
-    check(onActionRow(byName['bar-replaced']),'download control returns beside Share after the action row is replaced');
+    check(onActionRow(byName['bar-replaced-microtask'])&&onActionRow(byName['bar-replaced']),'download control returns beside Share after the action row is replaced');
     check(byName['full-rerender-immediate'].overlays===0&&byName['full-rerender-immediate'].total<=1,'full tweet re-render does not spawn a video overlay');
-    check(onActionRow(byName['full-rerender']),'download control returns beside Share after player and action row are both replaced');
+    check(onActionRow(byName['full-rerender-microtask'])&&onActionRow(byName['full-rerender']),'download control returns beside Share after player and action row are both replaced');
     check(onActionRow(byName['fallback-static-player']),'static video still uses the action-row control beside Share');
     ws.close();
     console.log(n+' button lifecycle checks passed');
