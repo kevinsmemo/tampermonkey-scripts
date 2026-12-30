@@ -1,0 +1,192 @@
+// DOM lifecycle checks for the timeline download button.
+// Run: node tests/twitter-media-downloader-buttons.test.cjs
+// Uses local Chrome when available; live x.com is not required.
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const {spawn}=require('node:child_process');
+const source=fs.readFileSync(path.join(__dirname,'../scripts/twitter-media-downloader.user.js'),'utf8');
+const userscript=source.split('==/UserScript==')[1];
+assert.ok(userscript&&userscript.includes('function bindCard'),'userscript body');
+
+const chromePath=['google-chrome','google-chrome-stable','chromium','chromium-browser']
+  .map(name=>{try{return require('node:child_process').execFileSync('which',[name],{encoding:'utf8'}).trim();}catch(_){return '';}})
+  .find(Boolean);
+if(!chromePath){
+  console.log('skip: Chrome is required for tweet button lifecycle checks');
+  process.exit(0);
+}
+
+const fixture=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;font:14px sans-serif}
+article{width:560px;padding:12px}
+.media-outer,[data-testid="videoPlayer"],[data-testid="videoComponent"]{position:relative;width:480px;height:270px;background:#111}
+video,.poster{width:480px;height:270px;display:block}
+[role="group"]{display:flex;align-items:center;gap:18px;margin-top:10px}
+[role="group"] button,[role="group"] a{width:28px;height:28px}
+</style></head><body><div id="timeline"></div>
+<script>
+window.GM_getValue=()=>({metadata:false,progress:false,debug:false});
+window.GM_setValue=()=>{};
+window.GM_download=o=>o.onload&&o.onload();
+window.GM_xmlhttpRequest=o=>o.onerror&&o.onerror();
+window.GM_registerMenuCommand=()=>{};
+function fakeImg(src){
+  const img=document.createElement('img');
+  img.className='poster';img.src=src;img.alt='Video thumbnail';
+  Object.defineProperty(img,'complete',{configurable:true,get(){return true;}});
+  Object.defineProperty(img,'naturalWidth',{configurable:true,get(){return 480;}});
+  Object.defineProperty(img,'naturalHeight',{configurable:true,get(){return 270;}});
+  return img;
+}
+function mountPlayer(outer,id){
+  outer.innerHTML='';
+  const player=document.createElement('div');
+  player.setAttribute('data-testid','videoPlayer');
+  const component=document.createElement('div');
+  component.setAttribute('data-testid','videoComponent');
+  const video=document.createElement('video');
+  video.poster='https://pbs.twimg.com/ext_tw_video_thumb/'+id+'/pu/img/poster.jpg';
+  video.src='https://video.twimg.com/ext_tw_video/'+id+'/pu/vid/1280x720/clip.mp4';
+  component.appendChild(video);
+  component.appendChild(fakeImg(video.poster));
+  player.appendChild(component);
+  outer.appendChild(player);
+}
+function mountBar(article,id){
+  const old=article.querySelector('[role="group"]');
+  if(old)old.remove();
+  const bar=document.createElement('div');
+  bar.setAttribute('role','group');
+  for(const [testid,label] of [['reply','Reply'],['retweet','Repost'],['like','Like']]){
+    const b=document.createElement('button');
+    b.setAttribute('data-testid',testid);b.setAttribute('aria-label',label);bar.appendChild(b);
+  }
+  const analytics=document.createElement('a');
+  analytics.href='https://x.com/test/status/'+id+'/analytics';
+  analytics.textContent='12';bar.appendChild(analytics);
+  const share=document.createElement('button');
+  share.setAttribute('aria-label','Share post');bar.appendChild(share);
+  article.appendChild(bar);
+}
+function makeTweet(id,opts={}){
+  const article=document.createElement('article');
+  article.setAttribute('data-testid','tweet');
+  article.setAttribute('role','article');
+  const permalink=document.createElement('a');
+  permalink.href='https://x.com/test/status/'+id;
+  permalink.appendChild(document.createElement('time'));
+  article.appendChild(permalink);
+  const outer=document.createElement('div');
+  outer.className='media-outer';
+  article.appendChild(outer);
+  article._outer=outer;
+  if(opts.staticPlayer){
+    mountPlayer(outer,id);
+    outer.style.position='static';
+    outer.querySelector('[data-testid="videoPlayer"]').style.position='static';
+    outer.querySelector('[data-testid="videoComponent"]').style.position='static';
+  }else mountPlayer(outer,id);
+  if(!opts.noBar)mountBar(article,id);
+  return article;
+}
+function snapshot(){
+  const groups=[...document.querySelectorAll('.kevin-xmd')];
+  return {
+    total:groups.length,
+    overlays:document.querySelectorAll('.kevin-xmd-overlay').length,
+    actions:document.querySelectorAll('.kevin-xmd-actions').length,
+    downloadButtons:[...document.querySelectorAll('.kevin-xmd button')].filter(b=>/下載/.test(b.title||'')).length,
+    placements:groups.map(g=>({
+      overlay:g.classList.contains('kevin-xmd-overlay'),
+      actions:g.classList.contains('kevin-xmd-actions'),
+      parent:g.parentElement&&(g.parentElement.getAttribute('data-testid')||g.parentElement.getAttribute('role')||g.parentElement.className)
+    }))
+  };
+}
+window.__run=async function(script){
+  const wait=ms=>new Promise(r=>setTimeout(r,ms));
+  const steps=[];
+  const record=async (name,ms=400)=>{await wait(ms);steps.push({name,...snapshot()});};
+  const tweet=makeTweet('1234567890123456789');
+  document.getElementById('timeline').appendChild(tweet);
+  const el=document.createElement('script');el.textContent=script;document.body.appendChild(el);
+  await record('initial');
+  mountPlayer(tweet._outer,'1234567890123456789');
+  steps.push({name:'player-replaced-immediate',...snapshot()});
+  await record('player-replaced');
+  mountBar(tweet,'1234567890123456789');
+  steps.push({name:'bar-replaced-immediate',...snapshot()});
+  await record('bar-replaced');
+  mountPlayer(tweet._outer,'1234567890123456789');
+  mountBar(tweet,'1234567890123456789');
+  steps.push({name:'full-rerender-immediate',...snapshot()});
+  await record('full-rerender');
+  document.getElementById('timeline').innerHTML='';
+  await wait(200);
+  const fallback=makeTweet('2234567890123456789',{staticPlayer:true});
+  document.getElementById('timeline').appendChild(fallback);
+  await record('fallback-static-player');
+  return steps;
+};
+</script></body></html>`;
+
+function cdp(ws){
+  let id=0;const pending=new Map();
+  ws.addEventListener('message',ev=>{
+    const msg=JSON.parse(ev.data);
+    if(msg.id&&pending.has(msg.id)){
+      const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+      msg.error?reject(new Error(JSON.stringify(msg.error))):resolve(msg.result);
+    }
+  });
+  return (method,params={})=>new Promise((resolve,reject)=>{
+    const n=++id;pending.set(n,{resolve,reject});
+    ws.send(JSON.stringify({id:n,method,params}));
+  });
+}
+
+async function waitChrome(port){
+  for(let i=0;i<40;i++){
+    try{
+      const pages=await fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json());
+      const page=pages.find(p=>p.type==='page')||pages[0];
+      if(page?.webSocketDebuggerUrl)return page.webSocketDebuggerUrl;
+    }catch(_){}
+    await new Promise(r=>setTimeout(r,150));
+  }
+  throw new Error('chrome debug port did not open');
+}
+
+(async()=>{
+  const port=9333+Math.floor(Math.random()*200);
+  const profile=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'xmd-btn-'));
+  const chrome=spawn(chromePath,['--headless=new','--disable-gpu','--no-sandbox','--remote-debugging-port='+port,'--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+  let n=0;const check=(ok,label)=>{assert.ok(ok,label);n++;};
+  try{
+    const ws=new WebSocket(await waitChrome(port));
+    await new Promise((res,rej)=>{ws.addEventListener('open',res);ws.addEventListener('error',rej);});
+    const send=cdp(ws);
+    await send('Page.enable');await send('Runtime.enable');
+    const frameId=(await send('Page.getFrameTree')).frameTree.frame.id;
+    await send('Page.setDocumentContent',{frameId,html:fixture});
+    const evaluated=await send('Runtime.evaluate',{expression:'window.__run('+JSON.stringify(userscript)+')',awaitPromise:true,returnByValue:true});
+    if(evaluated.exceptionDetails)throw new Error(evaluated.exceptionDetails.text+' '+JSON.stringify(evaluated.exceptionDetails.exception||{}));
+    const steps=evaluated.result.value;
+    const byName=Object.fromEntries(steps.map(s=>[s.name,s]));
+    const oneVisible=step=>step.total===1&&step.downloadButtons>=1;
+    check(oneVisible(byName.initial),'single-video tweet shows exactly one download control');
+    check(byName.initial.overlays+byName.initial.actions===1,'initial control uses only one placement');
+    check(byName['player-replaced-immediate'].total<=1,'player re-render does not leave a second placement behind');
+    check(oneVisible(byName['player-replaced']),'download control returns after the video player is replaced');
+    check(byName['player-replaced'].overlays+byName['player-replaced'].actions===1,'player re-render restores a single placement');
+    check(oneVisible(byName['bar-replaced']),'download control remains after the action row is replaced');
+    check(byName['full-rerender-immediate'].total<=1,'full tweet re-render does not spawn two placements');
+    check(oneVisible(byName['full-rerender']),'download control returns after player and action row are both replaced');
+    check(byName['full-rerender'].overlays===1&&byName['full-rerender'].actions===0,'restored control stays on the video, not beside Share');
+    check(byName['fallback-static-player'].total===1&&byName['fallback-static-player'].actions===1,'action-row fallback is used only when the video has no positioned host');
+    ws.close();
+    console.log(n+' button lifecycle checks passed');
+  }finally{
+    chrome.kill('SIGKILL');
+    fs.rmSync(profile,{recursive:true,force:true});
+  }
+})().catch(err=>{console.error(err);process.exitCode=1;});

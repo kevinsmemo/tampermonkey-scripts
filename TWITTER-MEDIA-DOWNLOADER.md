@@ -1,9 +1,9 @@
-# Twitter Media Downloader 1.2.9
+# Twitter Media Downloader 1.2.10
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
-- Thumbnail: regular download plus a separate GIF button for GIF or unclassified video tiles, only if a safe native positioned media wrapper exists. Known ordinary videos and photos hide GIF.
-- Tweet action row: download all media belonging to the exact tweet.
+- Timeline: one download control per tweet. Prefer the media overlay (current download, plus GIF when applicable) when a safe native positioned media wrapper exists. Known ordinary videos and photos hide GIF.
+- Tweet action row: used only as a fallback when no media overlay can be placed; downloads media belonging to the exact tweet.
 - Photo/video viewer: current, optional GIF, and all controls when the active media and a safe host can be identified.
 - Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; animated GIFs are saved as the available MP4 without re-encoding.
 - Resolves exact tweet ID via X's own public syndication endpoint only on a user click. No third-party downloader, cookies, auth headers, fetch/XHR hooks, auto scrolling or account-wide bulk downloads. Protected/withheld/deleted posts and HLS-only media may not resolve. Direct verified CDN URLs from visible media are a fallback; partial all-downloads are reported explicitly.
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.10: single timeline download button
+
+X re-renders replace the video player or action row and remove the injected control. The script then rebound both the top-right media overlay and the action-row button beside Share, so one control vanished and two returned. Timeline tweets now keep a single download control: the media overlay when a positioned host exists, otherwise the action-row fallback. After a player or action-row replacement, the same control is restored. Viewer controls are unchanged. No new permissions.
 
 ## Development
 
