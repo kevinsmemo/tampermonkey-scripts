@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.11
+# Twitter Media Downloader 1.2.12
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.12: keep the action-row download button mounted
+
+The 1.2.11 action-row button flashed on status pages. X can remove only the injected control, and the MutationObserver ignored that removal because the node belonged to the script. A later scan then created a new button. Temporary action-row hydration could also drop the reply button, which made the script delete the control. The timeline button now stays mounted: the same node is reattached beside Share, and a brief action-row gap does not remove it. Viewer overlays are unchanged. No new permissions.
 
 ## 1.2.11: action-row timeline download button
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.11
+// @version      1.2.12
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.11', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.12', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -989,20 +989,30 @@
   }
   function removeEntry(key){const e=entries.get(key);e?.group.remove();entries.delete(key);}
   function bindCard(card){
-    const id=cardIdentity(card);if(!id)return;
-    const media=tiles(card,id);if(!media.length)return;
+    const id=cardIdentity(card),old=entries.get(card);
+    // Identity and the action row can disappear for a frame while X hydrates.
+    // Keep a still-mounted control instead of removing it and flashing it back.
+    if(!id){if(old&&!old.group.isConnected)removeEntry(card);return;}
+    const media=tiles(card,id);
     const valid=()=>card.isConnected&&cardIdentity(card)?.id===id.id;
     // Timeline control stays on the action row beside Share. Do not attach
     // it to the video player; X replaces that subtree and the overlay vanishes.
     for(const [key,e] of entries)if(e.card===card&&key!==card)removeEntry(key);
-    const bar=actionBar(card);
-    if(!bar){if(entries.has(card))removeEntry(card);return;}
-    const single=media.length===1,old=entries.get(card);
-    if(old?.id===id.id&&old.group.isConnected&&old.host===bar&&old.count===media.length){
-      if(single)syncGifButton(old.group,snapshot(media[0],true));
+    if(old&&old.id!==id.id)removeEntry(card);
+    const entry=entries.get(card),bar=actionBar(card);
+    if(!media.length){
+      if(entry?.group.isConnected)return;
+      if(entry&&bar){bar.appendChild(entry.group);entry.host=bar;}
       return;
     }
-    if(old)removeEntry(card);
+    if(!bar)return;
+    if(entry&&entry.id===id.id){
+      if(entry.group.parentElement!==bar)bar.appendChild(entry.group);
+      entry.host=bar;entry.card=card;entry.count=media.length;
+      if(media.length===1)syncGifButton(entry.group,snapshot(media[0],true));
+      return;
+    }
+    const single=media.length===1;
     const group=single
       ?makeGroup(id,['current'],()=>{const tile=tiles(card,id)[0];return tile?[snapshot(tile,tileOwned(tile,card,id))]:[];},card,valid,false)
       :makeGroup(id,['all'],()=>tiles(card,id).map(t=>snapshot(t,true)),card,valid,false);
@@ -1053,25 +1063,31 @@
   function scan(){
     timer=null;
     for(const card of watched)if(!card.isConnected){observer?.unobserve(card);watched.delete(card);pending.delete(card);}
-    for(const [key,e] of entries)if(!key.isConnected||!e.group.isConnected||!e.host.isConnected||cardIdentity(e.card)?.id!==e.id){
-      if(e.card?.isConnected)pending.add(e.card);
-      removeEntry(key);
+    for(const [key,e] of entries){
+      if(!e.card?.isConnected){removeEntry(key);continue;}
+      const ident=cardIdentity(e.card)?.id;
+      if(ident&&ident!==e.id){pending.add(e.card);removeEntry(key);continue;}
+      // Keep the same control node when X disconnects it; bindCard reattaches it.
+      if(!e.group.isConnected||!e.host?.isConnected)pending.add(e.card);
     }
     const batch=[...pending];pending.clear();for(const card of batch)if(card.isConnected&&near(card))bindCard(card);
     syncViewer();
   }
+  function lostControl(n){return n?.nodeType===1&&(n.classList?.contains(CLASS)||!!n.querySelector?.('.'+CLASS));}
   function mutation(records){
     let changed=false;
     for(const r of records){
-      if(own(r.target))continue;
-      if(![...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!own(n)))continue;
+      const lost=[...r.removedNodes].some(lostControl);
+      if(own(r.target)&&!lost)continue;
+      if(!lost&&![...r.addedNodes,...r.removedNodes].some(n=>n.nodeType===1&&!own(n)))continue;
       changed=true;
       for(const n of r.addedNodes)if(n.nodeType===1&&!own(n))discover(n);
-      const card=r.target.closest?.(TWEET);if(card){watch(card);if(near(card))pending.add(card);}
+      const card=r.target.closest?.(TWEET)||[...entries.values()].find(e=>e.host===r.target||e.group===r.target)?.card;
+      if(card){watch(card);if(near(card)||lost)pending.add(card);}
     }
     if(changed){
-      // Rebind in the observer turn so an action-row replacement restores the
-      // single control before the 120ms scan debounce can paint a gap.
+      // Reattach the same control in the observer turn. Recreating it, or
+      // ignoring X removing only our node, is what made the button flash.
       for(const card of pending)if(card.isConnected&&near(card))bindCard(card);
       schedule();
     }
