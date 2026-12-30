@@ -1,7 +1,9 @@
 // Combine the published Twitter and Meta userscripts into Media Downloader.
-// The two source scripts stay independent; this only concatenates them behind
-// a host dispatcher. Run: node tools/build-media-downloader.cjs
+// The two source scripts stay independent; this concatenates them behind
+// a host dispatcher and applies Media Downloader home-feed button placement.
+// Run: node tools/build-media-downloader.cjs
 const fs=require('node:fs'),path=require('node:path');
+const {applyHomeFeedPatch}=require('./media-downloader-home-feed.cjs');
 const root=path.resolve(__dirname,'..');
 const twitterPath=path.join(root,'scripts/twitter-media-downloader.user.js');
 const metaPath=path.join(root,'scripts/meta-media-downloader.user.js');
@@ -19,7 +21,7 @@ function body(file){
 const header=`// ==UserScript==
 // @name         Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.0.0
+// @version      1.0.1
 // @description  Download original X/Twitter, Instagram, and Threads media locally and on demand.
 // @author       StevenJon0826 (original Threads); kevinsmemo (maintenance)
 // @homepageURL  https://github.com/kevinsmemo/tampermonkey-scripts
@@ -69,14 +71,14 @@ ${body(twitterPath)}    };
     else bootTwitter();
   }
   if(metaHost){
-${body(metaPath)}  }
+${applyHomeFeedPatch(body(metaPath))}  }
 })();
 `;
 
 new Function(generated);
 if(process.argv.includes('--check')){
   if(!fs.existsSync(target)||fs.readFileSync(target,'utf8')!==generated)throw Error('Generated Media Downloader is out of date; run node tools/build-media-downloader.cjs');
-  console.log('Generated Media Downloader matches Twitter 1.2.18 and Meta 8.6.1.');
+  console.log('Generated Media Downloader matches Twitter 1.2.18 and Meta 8.6.1 with home-feed button placement.');
 }else{
   fs.writeFileSync(target,generated);
   console.log('Built '+target);

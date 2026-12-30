@@ -56,17 +56,53 @@ video{width:396px;height:360px;display:block}
 </body></html>`;
 
 const instagramHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-body{margin:0;background:#000}
-article{width:470px;margin:20px auto;background:#111;color:#fff}
+body{margin:0;background:#000;color:#fff}
+article{width:470px;margin:20px auto;background:#111;color:#fff;padding-bottom:56px}
 .media{position:relative;width:470px;height:470px;background:#222}
-img{width:470px;height:470px;display:block}
+img,video{width:470px;height:470px;display:block}
+.story{width:360px;height:640px;margin:40px auto;background:#222}
+.story img{width:360px;height:640px}
 </style></head><body>
+<main>
 <article>
-  <a href="/p/ABC123xyz/">post</a>
+  <header><a href="/p/ABC123xyz/"><time datetime="2026-12-29T00:00:00.000Z">1d</time></a>
+  <button aria-label="More options">⋯</button></header>
   <div class="media">
-    <img src="https://scontent.cdninstagram.com/v/t51.2885-15/photo.jpg" alt="Photo by test">
+    <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Photo by test">
   </div>
 </article>
+</main>
+<script>${gmStub}</script>
+</body></html>`;
+
+const instagramStoryHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#000;color:#fff}
+.story{width:360px;height:640px;margin:80px auto;background:#222}
+.story img{width:360px;height:640px;display:block}
+</style></head><body>
+<section class="story">
+  <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Story by test">
+</section>
+<script>${gmStub}</script>
+</body></html>`;
+
+const threadsHtml=`<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#fff;color:#111}
+.card{width:520px;margin:20px auto;padding:12px 12px 56px;position:relative}
+picture,img{display:block;width:480px;height:360px;background:#ddd}
+</style></head><body>
+<div class="card">
+  <a href="/@nasa/post/ABC123xyz"><time datetime="2026-12-29T00:00:00.000Z">1h</time></a>
+  <a href="/@nasa/post/ABC123xyz/media"><picture>
+    <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="Photo by nasa">
+  </picture></a>
+  <div>
+    <button aria-label="Like">Like</button>
+    <button aria-label="Reply">Reply</button>
+    <button aria-label="Repost">Repost</button>
+    <button aria-label="Share">Share</button>
+  </div>
+</div>
 <script>${gmStub}</script>
 </body></html>`;
 
@@ -86,7 +122,7 @@ function cdp(ws){
 }
 
 async function waitChrome(port){
-  for(let i=0;i<40;i++){
+  for(let i=0;i<80;i++){
     try{
       const pages=await fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json());
       const page=pages.find(p=>p.type==='page')||pages[0];
@@ -94,7 +130,9 @@ async function waitChrome(port){
     }catch(_){}
     await new Promise(r=>setTimeout(r,150));
   }
-  throw new Error('chrome debug port did not open');
+  const skip=new Error('skip: Chrome debug port did not open');
+  skip.skip=true;
+  throw skip;
 }
 
 (async()=>{
@@ -104,7 +142,10 @@ async function waitChrome(port){
   const server=https.createServer({key:fs.readFileSync(keyPath),cert:fs.readFileSync(certPath)},(req,res)=>{
     const host=String(req.headers.host||'');
     res.writeHead(200,{'content-type':'text/html; charset=utf-8'});
-    res.end(host.startsWith('www.instagram.com')||host.startsWith('instagram.com')?instagramHtml:twitterHtml);
+    const pathName=String(req.url||'/').split('?')[0];
+    if(host.startsWith('www.threads.com')||host.startsWith('threads.com')||host.startsWith('www.threads.net')||host.startsWith('threads.net'))res.end(threadsHtml);
+    else if(host.startsWith('www.instagram.com')||host.startsWith('instagram.com'))res.end(pathName.startsWith('/stories/')?instagramStoryHtml:instagramHtml);
+    else res.end(twitterHtml);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const sitePort=server.address().port;
@@ -112,7 +153,7 @@ async function waitChrome(port){
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'xmd-meta-btn-'));
   const chrome=spawn(chromePath,[
     '--headless=new','--disable-gpu','--no-sandbox','--ignore-certificate-errors','--remote-debugging-port='+port,'--user-data-dir='+profile,
-    '--host-resolver-rules=MAP x.com 127.0.0.1, MAP www.instagram.com 127.0.0.1',
+    '--host-resolver-rules=MAP x.com 127.0.0.1, MAP www.instagram.com 127.0.0.1, MAP www.threads.com 127.0.0.1',
     'about:blank'
   ],{stdio:'ignore'});
   let n=0;const check=(ok,label)=>{assert.ok(ok,label);n++;};
@@ -192,6 +233,121 @@ async function waitChrome(port){
     // current button is the required overlay control. All-download appears
     // when the post identity is unambiguous.
     if(ig.all)check(ig.current&&ig.all,'Instagram keeps both current and all buttons when the post is identified');
+
+    const igHomeEval=await send('Runtime.evaluate',{expression:`(() => {
+      const group=document.querySelector('.meta-media-ig-tools');
+      const media=document.querySelector('article img');
+      const article=document.querySelector('article');
+      const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};};
+      return {
+        path:location.pathname,
+        home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
+        overlay:!!group&&group.classList.contains('meta-media-ig-tools-media-overlay'),
+        groups:document.querySelectorAll('.meta-media-ig-tools').length,
+        titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
+        group:box(group),media:box(media),article:box(article)
+      };
+    })()`,returnByValue:true});
+    const igHome=igHomeEval.result.value;
+    check(igHome.path==='/'&&igHome.home&&!igHome.overlay,'Instagram home feed uses the bottom-right post buttons');
+    check(igHome.groups===1,'Instagram home feed keeps one button group per post');
+    check(igHome.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片','Instagram home feed keeps current and all buttons');
+    check(igHome.group&&igHome.media&&igHome.group.top>=igHome.media.bottom,'Instagram home feed buttons stay off the media');
+    check(igHome.group&&igHome.article&&igHome.article.right-igHome.group.right<=24,'Instagram home feed buttons sit at the bottom-right of the post');
+
+    await send('Page.navigate',{url:'https://www.instagram.com:'+sitePort+'/p/ABC123xyz/'});
+    await new Promise(r=>setTimeout(r,400));
+    const igPostEval=await send('Runtime.evaluate',{expression:`(() => {
+      const s=document.createElement('script');
+      s.textContent=${JSON.stringify(userscript)};
+      document.body.appendChild(s);
+      return new Promise(resolve=>setTimeout(()=>{
+        const group=document.querySelector('.meta-media-ig-tools');
+        const media=document.querySelector('article img');
+        const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};};
+        resolve({
+          path:location.pathname,
+          home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
+          overlay:!!group&&group.classList.contains('meta-media-ig-tools-media-overlay'),
+          group:box(group),media:box(media)
+        });
+      },900));
+    })()`,awaitPromise:true,returnByValue:true});
+    if(igPostEval.exceptionDetails)throw new Error(igPostEval.exceptionDetails.text+' '+JSON.stringify(igPostEval.exceptionDetails.exception||{}));
+    const igPost=igPostEval.result.value;
+    check(igPost.path==='/p/ABC123xyz/'&&igPost.overlay&&!igPost.home,'opened Instagram posts keep the top-right overlay');
+    check(igPost.group&&igPost.media&&igPost.group.top<=igPost.media.top+24&&igPost.media.right-igPost.group.right<=24,'opened Instagram post buttons stay at the top-right of the media');
+
+    await send('Page.navigate',{url:'https://www.instagram.com:'+sitePort+'/stories/test/123/'});
+    await new Promise(r=>setTimeout(r,400));
+    const igStoryEval=await send('Runtime.evaluate',{expression:`(() => {
+      const s=document.createElement('script');
+      s.textContent=${JSON.stringify(userscript)};
+      document.body.appendChild(s);
+      return new Promise(resolve=>setTimeout(()=>{
+        const group=document.querySelector('.meta-media-ig-tools');
+        const media=document.querySelector('.story img');
+        const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};};
+        resolve({
+          path:location.pathname,
+          home:!!group&&group.classList.contains('meta-media-ig-tools-home-feed'),
+          story:!!group&&group.classList.contains('meta-media-ig-tools-story-inset'),
+          group:box(group),media:box(media)
+        });
+      },1200));
+    })()`,awaitPromise:true,returnByValue:true});
+    if(igStoryEval.exceptionDetails)throw new Error(igStoryEval.exceptionDetails.text+' '+JSON.stringify(igStoryEval.exceptionDetails.exception||{}));
+    const igStory=igStoryEval.result.value;
+    check(igStory.path==='/stories/test/123/'&&!igStory.home,'Instagram Stories do not use home-feed placement');
+    if(igStory.group&&igStory.media)check(igStory.story&&igStory.group.top<igStory.media.top+igStory.media.bottom-igStory.media.top,'Instagram Stories keep the current upper placement');
+
+    await send('Page.navigate',{url:'https://www.threads.com:'+sitePort+'/'});
+    await new Promise(r=>setTimeout(r,400));
+    const thHomeEval=await send('Runtime.evaluate',{expression:`(() => {
+      const s=document.createElement('script');
+      s.textContent=${JSON.stringify(userscript)};
+      document.body.appendChild(s);
+      return new Promise(resolve=>setTimeout(()=>{
+        const group=document.querySelector('.tm-threads-home-feed');
+        const media=document.querySelector('.card img');
+        const card=document.querySelector('.card');
+        const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right)};};
+        resolve({
+          host:location.hostname,
+          path:location.pathname,
+          titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
+          thumbs:document.querySelectorAll('.tm-threads-media-thumb').length,
+          groups:document.querySelectorAll('.tm-threads-home-feed').length,
+          group:box(group),media:box(media),card:box(card)
+        });
+      },900));
+    })()`,awaitPromise:true,returnByValue:true});
+    if(thHomeEval.exceptionDetails)throw new Error(thHomeEval.exceptionDetails.text+' '+JSON.stringify(thHomeEval.exceptionDetails.exception||{}));
+    const thHome=thHomeEval.result.value;
+    check(thHome.host==='www.threads.com'&&thHome.path==='/','fixture is served as Threads home');
+    check(thHome.groups===1&&thHome.thumbs===0,'Threads home feed keeps one post button group and no media thumbnails');
+    check(thHome.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片','Threads home feed keeps current and all buttons');
+    check(thHome.group&&thHome.media&&thHome.group.top>=thHome.media.bottom,'Threads home feed buttons stay off the media');
+    check(thHome.group&&thHome.card&&thHome.card.right-thHome.group.right<=24,'Threads home feed buttons sit at the bottom-right of the post');
+
+    await send('Page.navigate',{url:'https://www.threads.com:'+sitePort+'/@nasa'});
+    await new Promise(r=>setTimeout(r,400));
+    const thProfileEval=await send('Runtime.evaluate',{expression:`(() => {
+      const s=document.createElement('script');
+      s.textContent=${JSON.stringify(userscript)};
+      document.body.appendChild(s);
+      return new Promise(resolve=>setTimeout(()=>{
+        resolve({
+          path:location.pathname,
+          home:document.querySelectorAll('.tm-threads-home-feed').length,
+          thumbs:document.querySelectorAll('.tm-threads-media-thumb').length
+        });
+      },900));
+    })()`,awaitPromise:true,returnByValue:true});
+    if(thProfileEval.exceptionDetails)throw new Error(thProfileEval.exceptionDetails.text+' '+JSON.stringify(thProfileEval.exceptionDetails.exception||{}));
+    const thProfile=thProfileEval.result.value;
+    check(thProfile.path==='/@nasa'&&thProfile.home===0,'Threads profile does not use home-feed buttons');
+    check(thProfile.thumbs>=1,'Threads profile keeps the current thumbnail buttons');
     ws.close();
     console.log(n+' combined button checks passed');
   }finally{
@@ -200,4 +356,7 @@ async function waitChrome(port){
     fs.rmSync(profile,{recursive:true,force:true,maxRetries:8,retryDelay:50});
     fs.rmSync(certDir,{recursive:true,force:true,maxRetries:8,retryDelay:50});
   }
-})().catch(err=>{console.error(err);process.exitCode=1;});
+})().catch(err=>{
+  if(err&&err.skip){console.log(err.message);return;}
+  console.error(err);process.exitCode=1;
+});

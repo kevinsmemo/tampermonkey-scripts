@@ -24,7 +24,7 @@ const header=combined.split('// ==/UserScript==')[0];
 const publishedURL='https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js';
 check(header.includes('// @name         Media Downloader'),'published name is Media Downloader');
 check(!/temporary/i.test(header)&&!combined.includes('(temporary)'),'temporary name is gone');
-check(header.includes('// @version      1.0.0'),'first release version');
+check(header.includes('// @version      1.0.1'),'home-feed release version');
 check(header.includes('// @namespace    https://github.com/kevinsmemo/tampermonkey-scripts'),'namespace matches catalog');
 check(header.includes('// @updateURL    '+publishedURL)&&header.includes('// @downloadURL  '+publishedURL),'stable update and download URLs');
 check(header.includes('// @run-at       document-start'),'combined file starts at document-start for Meta capture');
@@ -37,7 +37,7 @@ for(const host of ['cdn.syndication.twimg.com','pbs.twimg.com','video.twimg.com'
 }
 
 const registered=baselines.scripts.find(s=>s.script==='media-downloader');
-check(registered&&registered.version==='1.0.0'&&registered.path==='scripts/media-downloader.user.js'&&registered.updateURL===publishedURL,'baseline registers Media Downloader 1.0.0');
+check(registered&&registered.version==='1.0.1'&&registered.path==='scripts/media-downloader.user.js'&&registered.updateURL===publishedURL,'baseline registers Media Downloader 1.0.1');
 check(baselines.scripts.some(s=>s.script==='twitter-media-downloader'&&s.version==='1.2.18'),'Twitter baseline stays 1.2.18');
 check(baselines.scripts.some(s=>s.script==='meta-media-downloader'&&s.version==='8.6.1'),'Meta baseline stays 8.6.1');
 
@@ -45,6 +45,10 @@ check(combined.includes("const VERSION='1.2.18'")&&combined.includes('Twitter Me
 check(combined.includes('[Meta Media Downloader] 8.6.1 Instagram loaded')&&combined.includes('[Meta Media Downloader] 8.6.1 Threads loaded'),'embeds Meta 8.6.1 body');
 check(combined.includes("makeGroup(id,['current','all']")&&combined.includes('Timeline control stays on the action row as its own three-button group.'),'keeps Twitter three-button action-row group');
 check(combined.includes("const label=mode==='current'?'下載當前圖片／影片':'下載此貼文全部圖片／影片'"),'keeps Instagram current and all buttons');
+check(combined.includes("CLASS+'-home-feed'")&&combined.includes('tm-threads-home-feed')&&combined.includes('function igHomeFeedBrowsing'),'home-feed placement is Media Downloader only');
+check(!meta.includes('tm-threads-home-feed')&&!meta.includes("CLASS+'-home-feed'"),'published Meta script keeps its original button placement');
+check(combined.includes(".'+CLASS+'-story-inset{position:fixed!important")&&combined.includes('function storyInsetPosition'),'Stories keep the current inset placement');
+check(combined.includes(".'+CLASS+'-media-overlay{position:absolute!important;top:12px;right:12px"),'opened Instagram posts keep the top-right overlay');
 check(combined.includes("GM_setValue('xmd-settings'")&&combined.includes("SETTINGS_KEY='mmd-settings-v1'"),'keeps separate Twitter and Meta storage keys');
 check(twitter.split('// ==/UserScript==')[1].trim()===combined.slice(combined.indexOf('    const bootTwitter=()=>{')+'    const bootTwitter=()=>{'.length,combined.indexOf('    };\n    // Twitter Media Downloader 1.2.18')).trim(),'Twitter body is copied unchanged');
 
