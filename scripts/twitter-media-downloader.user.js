@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.10
+// @version      1.2.11
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.10', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.11', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -992,30 +992,21 @@
     const id=cardIdentity(card);if(!id)return;
     const media=tiles(card,id);if(!media.length)return;
     const valid=()=>card.isConnected&&cardIdentity(card)?.id===id.id;
-    const live=new Set();
-    for(const tile of media){
-      const host=hostFor(tile,card);
-      if(!host){if(entries.has(tile))removeEntry(tile);continue;}
-      live.add(tile);
-      const old=entries.get(tile);
-      if(old?.id===id.id&&old.group.isConnected&&old.host===host){syncGifButton(old.group,snapshot(tile,true));continue;}
-      if(old)removeEntry(tile);
-      const group=makeGroup(id,['current'],()=>[snapshot(tile,tileOwned(tile,card,id))],card,
-        ()=>valid()&&tile.isConnected&&tileOwned(tile,card,id),true);
-      host.appendChild(group);entries.set(tile,{id:id.id,group,host,card});
-    }
-    for(const [key,e] of entries)if(e.card===card&&key!==card&&!live.has(key))removeEntry(key);
-    // Keep one timeline download control: media overlay when a positioned
-    // host exists, otherwise a single action-row fallback beside Share.
-    if(live.size){if(entries.has(card))removeEntry(card);return;}
+    // Timeline control stays on the action row beside Share. Do not attach
+    // it to the video player; X replaces that subtree and the overlay vanishes.
+    for(const [key,e] of entries)if(e.card===card&&key!==card)removeEntry(key);
     const bar=actionBar(card);
-    if(bar){
-      const old=entries.get(card);
-      if(old?.id===id.id&&old.group.isConnected&&old.host===bar)return;
-      if(old)removeEntry(card);
-      const group=makeGroup(id,['all'],()=>tiles(card,id).map(t=>snapshot(t,true)),card,valid,false);
-      bar.appendChild(group);entries.set(card,{id:id.id,group,host:bar,card});
-    }else if(entries.has(card))removeEntry(card);
+    if(!bar){if(entries.has(card))removeEntry(card);return;}
+    const single=media.length===1,old=entries.get(card);
+    if(old?.id===id.id&&old.group.isConnected&&old.host===bar&&old.count===media.length){
+      if(single)syncGifButton(old.group,snapshot(media[0],true));
+      return;
+    }
+    if(old)removeEntry(card);
+    const group=single
+      ?makeGroup(id,['current'],()=>{const tile=tiles(card,id)[0];return tile?[snapshot(tile,tileOwned(tile,card,id))]:[];},card,valid,false)
+      :makeGroup(id,['all'],()=>tiles(card,id).map(t=>snapshot(t,true)),card,valid,false);
+    bar.appendChild(group);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
   }
   function activeViewer(id){
     const roots=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],[data-testid="swipe-to-dismiss"]')];
@@ -1078,7 +1069,12 @@
       for(const n of r.addedNodes)if(n.nodeType===1&&!own(n))discover(n);
       const card=r.target.closest?.(TWEET);if(card){watch(card);if(near(card))pending.add(card);}
     }
-    if(changed)schedule();
+    if(changed){
+      // Rebind in the observer turn so an action-row replacement restores the
+      // single control before the 120ms scan debounce can paint a gap.
+      for(const card of pending)if(card.isConnected&&near(card))bindCard(card);
+      schedule();
+    }
   }
   function start(){
     const style=document.createElement('style');
