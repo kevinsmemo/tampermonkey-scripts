@@ -22,7 +22,7 @@
       "script": "media-downloader",
       "previousVersion": "1.0.1",
       "version": "1.0.2",
-      "sourceCommit": "29df0e7990b696b12053d2e99b66424a8f805e9d",
+      "sourceCommit": "cb4b1e8c33b925b328c1a3308bb0674bc49bc0a6",
       "path": "scripts/media-downloader.user.js",
       "updateURL": "https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js"
     },
