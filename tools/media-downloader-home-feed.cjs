@@ -106,10 +106,13 @@ function applyHomeFeedPatch(metaBody){
       const box=article.getBoundingClientRect();
       const labels=new Set(['Like','讚','喜欢','Unlike','收回讚','Comment','留言','评论','Share','Share Post','分享','Save','Remove','收藏','儲存','取消收藏']);
       const actions=[];
+      const seen=new Set();
       for(const node of article.querySelectorAll('[aria-label]')){
         const label=node.getAttribute('aria-label')||'';
         if(!labels.has(label))continue;
         const host=node.closest('[role="button"],button')||node;
+        if(seen.has(host))continue;
+        seen.add(host);
         const rect=host.getBoundingClientRect();
         if(rect.width<12||rect.height<12||rect.bottom<=0||rect.top<media.bottom-8)continue;
         const iconNode=node instanceof SVGElement?node:host.querySelector('svg');
@@ -129,11 +132,28 @@ function applyHomeFeedPatch(metaBody){
         if(svg){svg.style.width=iconSize+'px';svg.style.height=iconSize+'px';}
       }
       const save=actions.filter(item=>/^(?:Save|Remove|收藏|儲存|取消收藏)$/.test(item.label)&&item.rect.left>box.left+box.width/2).sort((a,b)=>b.rect.left-a.rect.left)[0];
-      const w=group.offsetWidth||control*2+8,h=group.offsetHeight||control;
-      const rightEdge=save?save.rect.left-8:Math.min(box.right,media.right)-12;
-      const left=Math.round(rightEdge-w-box.left-(article.clientLeft||0)+(article.scrollLeft||0));
-      const top=action
-        ?Math.round(action.rect.top+(action.rect.height-h)/2-box.top-(article.clientTop||0)+(article.scrollTop||0))
+      const leftIcons=actions.filter(item=>item.icon&&item.rect.left<box.left+box.width/2).map(item=>item.icon.getBoundingClientRect()).filter(rect=>rect.width>=16);
+      const leftGap=leftIcons.length>1?Math.round(leftIcons[1].left-leftIcons[0].right):16;
+      const iconGap=leftGap>=8&&leftGap<=40?leftGap:16;
+      const buttons=[...group.querySelectorAll('button')];
+      const icons=buttons.map(button=>button.querySelector('svg')).filter(Boolean);
+      const buttonGap=Math.max(0,iconGap-(control-iconSize));
+      if(group.style.gap!==buttonGap+'px')group.style.gap=buttonGap+'px';
+      const w=group.offsetWidth||control*2+buttonGap,h=group.offsetHeight||control;
+      const saveIcon=save?.icon?.getBoundingClientRect();
+      const secondIcon=icons[1]||icons[0];
+      let left;
+      if(saveIcon&&secondIcon){
+        const groupBox=group.getBoundingClientRect();
+        const iconRight=secondIcon.getBoundingClientRect().right-groupBox.left;
+        left=Math.round(saveIcon.left-iconGap-iconRight-box.left-(article.clientLeft||0)+(article.scrollLeft||0));
+      }else{
+        const rightEdge=save?save.rect.left-iconGap:Math.min(box.right,media.right)-12;
+        left=Math.round(rightEdge-w-box.left-(article.clientLeft||0)+(article.scrollLeft||0));
+      }
+      const alignRect=save?.rect||action?.rect;
+      const top=alignRect
+        ?Math.round(alignRect.top+(alignRect.height-h)/2-box.top-(article.clientTop||0)+(article.scrollTop||0))
         :Math.round(media.bottom-box.top-(article.clientTop||0)+(article.scrollTop||0)+8);
       if(action?top+h<=Math.round(media.bottom-box.top):top<Math.round(media.bottom-box.top)+4){group.hidden=true;return;}
       if(group.style.right!=='auto')group.style.right='auto';

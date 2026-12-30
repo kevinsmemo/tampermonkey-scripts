@@ -24,7 +24,7 @@ const header=combined.split('// ==/UserScript==')[0];
 const publishedURL='https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/media-downloader.user.js';
 check(header.includes('// @name         Media Downloader'),'published name is Media Downloader');
 check(!/temporary/i.test(header)&&!combined.includes('(temporary)'),'temporary name is gone');
-check(header.includes('// @version      1.0.3'),'Instagram home-feed alignment release version');
+check(header.includes('// @version      1.0.4'),'Instagram home-feed right spacing release version');
 check(header.includes('// @namespace    https://github.com/kevinsmemo/tampermonkey-scripts'),'namespace matches catalog');
 check(header.includes('// @updateURL    '+publishedURL)&&header.includes('// @downloadURL  '+publishedURL),'stable update and download URLs');
 check(header.includes('// @run-at       document-start'),'combined file starts at document-start for Meta capture');
@@ -37,7 +37,7 @@ for(const host of ['cdn.syndication.twimg.com','pbs.twimg.com','video.twimg.com'
 }
 
 const registered=baselines.scripts.find(s=>s.script==='media-downloader');
-check(registered&&registered.version==='1.0.3'&&registered.path==='scripts/media-downloader.user.js'&&registered.updateURL===publishedURL,'baseline registers Media Downloader 1.0.3');
+check(registered&&registered.version==='1.0.4'&&registered.path==='scripts/media-downloader.user.js'&&registered.updateURL===publishedURL,'baseline registers Media Downloader 1.0.4');
 check(baselines.scripts.some(s=>s.script==='twitter-media-downloader'&&s.version==='1.2.18'),'Twitter baseline stays 1.2.18');
 check(baselines.scripts.some(s=>s.script==='meta-media-downloader'&&s.version==='8.6.1'),'Meta baseline stays 8.6.1');
 
