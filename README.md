@@ -16,3 +16,7 @@ Automatically capture stable video frames, deduplicate slides, and export timest
 | page-video-downloader | 1.4.1 | [Install](https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/refs/heads/release/userscripts/scripts/page-video-downloader.user.js) | [1.4.0](https://raw.githubusercontent.com/kevinsmemo/tampermonkey-scripts/96c6fcd67b3e2ed4a2893be1805bb482c3b78f3a/scripts/page-video-downloader.user.js) |
 
 Legacy branches, scripts and links remain available. Chrome extension and other legacy scripts are not migrated. See [AGENTS.md](AGENTS.md) and [baseline manifest](docs/userscript-release-baselines.json). Browser acceptance is separate from CI.
+
+## Instagram Media Downloader 1.0.0
+
+iPhone share shortcut for public Instagram posts and Reels. Source and install notes: [ios/instagram-media-downloader/README.md](ios/instagram-media-downloader/README.md).
