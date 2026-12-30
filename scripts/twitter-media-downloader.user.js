@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.14
+// @version      1.2.15
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.14', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.15', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -816,13 +816,14 @@
   }
   function withinQuote(node,card){
     for(let p=node;p&&p!==card;p=p.parentElement){
-      if(p.matches('[data-testid="quoteTweet"],[data-testid="quotedTweet"]'))return true;
+      if(p.matches('[data-testid="quoteTweet"],[data-testid="quotedTweet"],[data-slot="embedded-tweet-frame"]'))return true;
+      if(p!==card&&p.matches(TWEET)&&card.contains(p))return true;
       if(p.matches('[role="link"]')&&p.querySelector('[data-testid="tweetText"]')&&p.querySelector('a[href*="/status/"]'))return true;
     }
     return false;
   }
   function actionBar(card){
-    const reply='[data-testid="reply"],button[aria-label$="回覆"],button[aria-label$="Reply" i]';
+    const reply='[data-testid="reply"],button[aria-label*="回覆"],button[aria-label*="Reply" i],button[aria-label*="Replies" i]';
     const groups=[...card.querySelectorAll('[role="group"]')].filter(n=>n.closest(TWEET)===card&&!withinQuote(n,card)&&n.querySelector(reply));
     if(groups.length===1)return groups[0];
     if(groups.length>1)return groups.find(g=>g.querySelector('a[href*="/analytics"]'))||null;
@@ -848,15 +849,21 @@
     if(tile.closest(TWEET)!==card||withinQuote(tile,card))return false;
     for(let p=tile;p&&p!==card;p=p.parentElement){
       const link=p.matches('a[href]')&&identity(p.href);
-      if(link&&link.id!==id.id)return false;
+      // Reused GIFs and videos keep the original post's /video/ or /photo/
+      // permalink. Quoted media is already excluded by withinQuote.
+      if(link&&link.id!==id.id&&!link.viewer)return false;
       if(p.matches('[role="link"]')){
         const links=[...p.querySelectorAll('a[href*="/status/"]')].map(a=>identity(a.href)).filter(Boolean);
         // A local media wrapper may be role=link without any anchor.
         // Reject explicit conflicting post links, not absent links.
-        if(links.some(x=>x.id!==id.id))return false;
+        if(links.some(x=>x.id!==id.id&&!x.viewer))return false;
       }
     }
     return true;
+  }
+  function gifFromThumb(raw,verified){
+    const poster=posterKey(raw),m=/^tweet_video_thumb\/([A-Za-z0-9_-]+)/i.exec(poster||'');
+    return m?{type:'video',key:m[1],poster,url:'https://video.twimg.com/tweet_video/'+m[1]+'.mp4',verified}:null;
   }
   function snapshot(tile,verified){
     const v=tile.matches('video')?tile:tile.querySelector('video');
@@ -865,17 +872,31 @@
     const img=tile.matches('img')?tile:tile.querySelector('img[src*="pbs.twimg.com/"]');
     if(player){
       const direct=mp4(v?.currentSrc)||mp4(v?.src)||mp4(v?.querySelector('source')?.src);
-      return {type:'video',key:videoKey(direct),poster:posterKey(v?.poster)||posterKey(img?.currentSrc||img?.src),url:direct,verified};
+      const poster=posterKey(v?.poster)||posterKey(img?.currentSrc||img?.src);
+      const gif=gifFromThumb(v?.poster||img?.currentSrc||img?.src,verified);
+      return {type:'video',key:videoKey(direct)||gif?.key||null,poster:poster||gif?.poster||null,url:direct||gif?.url||null,verified};
     }
     if(!img||!img.complete||!img.naturalWidth)return null;
+    const gif=gifFromThumb(img.currentSrc||img.src,verified);if(gif)return gif;
     const p=photo(img.currentSrc||img.src);
     return p?{...p,type:'photo',verified}:null;
   }
-  function tiles(card,id){
+  function mediaTiles(root,owned){
     const selector='[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"],a[href*="/photo/"],a[href*="/video/"],video,img[src*="pbs.twimg.com/media/"],img[src*="pbs.twimg.com/ext_tw_video_thumb/"],img[src*="pbs.twimg.com/amplify_video_thumb/"],img[src*="pbs.twimg.com/tweet_video_thumb/"]';
-    const all=[...card.querySelectorAll(selector)].filter(t=>tileOwned(t,card,id)&&snapshot(t,true));
+    const all=[...root.querySelectorAll(selector)].filter(t=>owned(t)&&snapshot(t,true));
     // Prefer the actual photo link/player wrapper, not its inner image.
     return all.filter(t=>!all.some(p=>p!==t&&p.contains(t)));
+  }
+  function quotedRoot(card){
+    return card.querySelector('[data-testid="quoteTweet"],[data-testid="quotedTweet"],[data-slot="embedded-tweet-frame"]')
+      ||[...card.querySelectorAll('article,[role="link"]')].find(n=>n!==card&&card.contains(n)&&withinQuote(n,card)&&(n.matches('article')||n.querySelector('[data-testid="tweetText"]')))
+      ||null;
+  }
+  function tiles(card,id){
+    const own=mediaTiles(card,t=>tileOwned(t,card,id));
+    if(own.length)return own;
+    const quote=quotedRoot(card);
+    return quote?mediaTiles(quote,t=>quote.contains(t)&&snapshot(t,true)):[];
   }
   function visibleArea(tile){
     const r=tile.getBoundingClientRect();
