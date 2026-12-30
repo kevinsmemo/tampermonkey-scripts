@@ -21,7 +21,7 @@ article{width:560px;padding:12px}
 .media-outer,[data-testid="videoPlayer"],[data-testid="videoComponent"]{position:relative;width:480px;height:270px;background:#111}
 video,.poster{width:480px;height:270px;display:block}
 [role="group"]{display:flex;align-items:center;gap:18px;margin-top:10px}
-[role="group"] button,[role="group"] a{width:28px;height:28px}
+[role="group"]>button,[role="group"]>a{width:36px;height:36px}
 </style></head><body><div id="timeline"></div>
 <script>
 window.GM_getValue=()=>({metadata:false,progress:false,debug:false});
@@ -244,6 +244,28 @@ function snapshot(){
     actions:document.querySelectorAll('.kevin-xmd-actions').length,
     downloadButtons:[...document.querySelectorAll('.kevin-xmd button')].filter(b=>/下載/.test(b.title||'')).length,
     titles:[...document.querySelectorAll('.kevin-xmd-actions button')].filter(b=>!b.hidden).map(b=>b.title),
+    gif:(()=>{
+      const b=document.querySelector('.kevin-xmd-actions .kevin-xmd-gif');
+      if(!b||b.hidden)return null;
+      const svg=b.querySelector('svg');
+      const box=el=>{const r=el.getBoundingClientRect();return {w:Math.round(r.width),h:Math.round(r.height)};};
+      const current=document.querySelector('.kevin-xmd-actions button[title="下載當前媒體"]');
+      const all=document.querySelector('.kevin-xmd-actions button[title="下載此貼文全部媒體"]');
+      const share=document.querySelector('[role="group"] button[aria-label="Share post"]');
+      const gap=(a,c)=>a&&c?Math.round(c.getBoundingClientRect().left-a.getBoundingClientRect().right):null;
+      return {
+        text:(b.textContent||'').trim(),
+        hasSvg:!!svg,
+        color:getComputedStyle(b).color,
+        button:box(b),
+        svg:svg?box(svg):null,
+        current:current?box(current):null,
+        all:all?box(all):null,
+        share:share?box(share):null,
+        currentSvg:current?.querySelector('svg')?box(current.querySelector('svg')):null,
+        gaps:{shareGif:gap(share,b),gifCurrent:gap(b,current),currentAll:gap(current,all)}
+      };
+    })(),
     sameNode:window.__control?document.querySelector('.kevin-xmd-actions')===window.__control:false,
     placements:groups.map(g=>({
       overlay:g.classList.contains('kevin-xmd-overlay'),
@@ -398,6 +420,12 @@ async function waitChrome(port){
     check(byName['multi-photo-current'].downloads.length===1&&/media\/bbb/.test(byName['multi-photo-current'].downloads[0]),'current download saves the visible photo');
     check(byName['multi-photo-all'].downloads.length===2&&byName['multi-photo-all'].downloads.some(u=>/media\/aaa/.test(u))&&byName['multi-photo-all'].downloads.some(u=>/media\/bbb/.test(u)),'all download saves every photo on the post');
     check(onActionRow(byName['gif-foreign-permalink'])&&byName['gif-foreign-permalink'].titles.includes('下載 GIF（轉檔）'),'GIF whose media permalink names the original post still shows action-row buttons');
+    const gifUi=byName['gif-foreign-permalink'].gif;
+    check(gifUi&&gifUi.hasSvg&&gifUi.text===''&&gifUi.color==='rgb(113, 118, 123)','timeline GIF control is a gray icon, not a text label');
+    check(gifUi.button.w===gifUi.current.w&&gifUi.button.h===gifUi.current.h&&gifUi.button.w===gifUi.all.w&&gifUi.button.h===gifUi.all.h,'GIF, current, and all buttons are the same size');
+    check(gifUi.share&&gifUi.button.w===gifUi.share.w&&gifUi.button.h===gifUi.share.h&&gifUi.current.w===gifUi.share.w&&gifUi.all.w===gifUi.share.w,'GIF, current, and all buttons match the Share button size');
+    check(gifUi.svg.w===gifUi.currentSvg.w&&gifUi.svg.h===gifUi.currentSvg.h,'GIF icon matches the download icon size');
+    check(gifUi.gaps.shareGif===gifUi.gaps.gifCurrent&&gifUi.gaps.gifCurrent===gifUi.gaps.currentAll&&gifUi.gaps.shareGif>0,'Share, GIF, current, and all keep equal gaps');
     check(onActionRow(byName['gif-thumb-only']),'GIF thumbnail without a player still shows action-row buttons');
     check(onActionRow(byName['quote-quoted-media']),'quote tweet with only quoted media shows action-row buttons');
     check(onActionRow(byName['quote-nested-article']),'quote tweet with a nested quoted article shows action-row buttons');

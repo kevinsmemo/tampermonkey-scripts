@@ -74,7 +74,7 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.15")&&source.includes("const VERSION='1.2.15'"),'version consistent');
+check(source.includes("// @version      1.2.16")&&source.includes("const VERSION='1.2.16'"),'version consistent');
 check(/makeGroup\(id,\['current','all'\]/.test(source)&&source.includes('function visibleTile('),'timeline action row offers current and all downloads');
 check(source.includes('https://platform.twitter.com')&&/function syndicationSignature\(/.test(source),'syndication lookup sends the embed origin and tweet signature');
 const kings=a.identity('https://x.com/KingsShowYoo/status/2138008496797057486');
@@ -284,23 +284,28 @@ check(a.gifFile(null,{...gs,url:'https://evil.test/tweet_video/abc.mp4'})===null
 check(source.includes("e=>actGif(e,id,getSnaps,card,b,valid)")&&source.includes("if(await save(record,files[i]))embedded++"),'explicit and ordinary actions separated');
 // Verify actual button order in a minimal synthetic DOM, including the viewer.
 function fakeElement(){
-  return {children:[],className:'',hidden:false,setAttribute(){},addEventListener(){},
+  return {children:[],className:'',hidden:false,innerHTML:'',textContent:'',setAttribute(){},addEventListener(){},
     appendChild(node){this.children.push(node);},
     insertBefore(node,ref){const i=this.children.indexOf(ref);if(ref===null)this.children.push(node);else if(i>=0)this.children.splice(i,0,node);else throw Error('missing reference');},
     get firstChild(){return this.children[0]||null;},
     querySelector(sel){return this.children.find(n=>'.'+n.className===sel)||null;}};
 }
 const ui=new Function('GM_getValue','document',instrument)(()=>({}),{createElement:fakeElement});
+const gifIcon=btn=>typeof btn.innerHTML==='string'&&btn.innerHTML.includes('<svg')&&btn.innerHTML.includes('viewBox="0 0 24 24"')&&!String(btn.textContent||'').includes('GIF');
 const thumb=ui.makeGroup(id,['current'],()=>[gs],null,()=>true,true);
-check(thumb.children.length===2&&thumb.children[0].textContent==='GIF'&&thumb.children[1].title==='下載當前媒體','GIF left of current download');
+check(thumb.children.length===2&&gifIcon(thumb.children[0])&&thumb.children[0].title==='下載 GIF（轉檔）'&&thumb.children[1].title==='下載當前媒體','GIF icon left of current download');
 const viewer=ui.makeGroup(id,['current','all'],()=>[gs],null,()=>true,true);
 check(viewer.children.map(b=>b.title).join('|')==='下載 GIF（轉檔）|下載當前媒體|下載此貼文全部媒體','viewer GIF, current, all order');
+check(gifIcon(viewer.children[0]),'viewer GIF uses the same icon button');
 const ordinary=ui.makeGroup(id,['current'],()=>[{type:'video',verified:true,url:v2}],null,()=>true,true);
 check(ordinary.children[0].hidden&&ordinary.children[1].title==='下載當前媒體','ordinary video still hides GIF');
 const all=ui.makeGroup(id,['all'],()=>[gs],null,()=>true,false);
 check(all.children.length===1&&all.children[0].title==='下載此貼文全部媒體','all-only action unchanged');
 const timeline=ui.makeGroup(id,['current','all'],()=>[{type:'photo',verified:true,url:p}],null,()=>true,false);
 check(timeline.children.filter(b=>!b.hidden).map(b=>b.title).join('|')==='下載當前媒體|下載此貼文全部媒體','timeline action row current then all');
+check(!source.includes('button.kevin-xmd-gif{width:32px;font:600 11px system-ui}'),'GIF is no longer a wider text button');
+check(source.includes("-actions .'+CLASS+'-gif{color:#71767b}")||source.includes('.kevin-xmd-actions .kevin-xmd-gif{color:#71767b}'),'timeline GIF icon is gray');
+check(source.includes('function syncActionRow(')&&source.includes('function shareControl('),'timeline buttons match Share size and spacing');
 // Delta frames: decode and composite the whole GIF, then require every displayed frame
 // to equal the full-frame quantized image (palette[indices]) pixel for pixel.
 function compositeGif(bytes){

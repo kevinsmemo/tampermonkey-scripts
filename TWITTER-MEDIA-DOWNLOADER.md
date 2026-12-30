@@ -1,8 +1,8 @@
-# Twitter Media Downloader 1.2.15
+# Twitter Media Downloader 1.2.16
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
-- Timeline: two download buttons per tweet, fixed on the action row beside Share. Current download saves the most visible photo or video. All download saves every attachment on that post. GIF stays available for the current video when applicable. Known ordinary videos and photos hide GIF.
+- Timeline: GIF, current, and all download buttons per tweet, fixed on the action row beside Share. The three buttons match the Share button size, and the gaps from Share through those buttons are equal. Current download saves the most visible photo or video. All download saves every attachment on that post. GIF stays available for the current video when applicable. Known ordinary videos and photos hide GIF.
 - The timeline control is not placed on the video. X replaces the player subtree, which made a top-right overlay vanish and return.
 - Photo/video viewer: current, optional GIF, and all controls when the active media and a safe host can be identified.
 - Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; animated GIFs are saved as the available MP4 without re-encoding.
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.16: gray GIF icon matching Share
+
+The timeline GIF control is now a gray icon button instead of a text label. GIF, current download, and download all match the Share button size. The gap between Share and GIF equals the gaps between the three download buttons. Buttons stay on the action row beside Share, not on the video. GIF conversion is unchanged. Viewer controls keep the same order. No new permissions.
 
 ## 1.2.15: keep action-row buttons on GIF, quote, and reply posts
 
