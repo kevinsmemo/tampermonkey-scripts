@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.16
+// @version      1.2.17
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.16', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.17', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -829,6 +829,26 @@
     if(groups.length>1)return groups.find(g=>g.querySelector('a[href*="/analytics"]'))||null;
     return null;
   }
+  function inMediaChrome(node,card){
+    // Only the player and GIF overlay count as media chrome. New X cards
+    // wrap the video, timestamp, and Views permalink in one column, so an
+    // ancestor that merely contains a video is still this post's own link.
+    for(let p=node;p&&p!==card;p=p.parentElement){
+      if(p.matches('video,[data-press-control],[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="videoPlayerContainer"]'))return true;
+    }
+    return false;
+  }
+  function preferredIdentity(ids){
+    const unique=uniqueIdentity(ids);if(unique)return unique;
+    const counts=new Map();
+    for(const id of ids.filter(Boolean))counts.set(id.id,(counts.get(id.id)||0)+1);
+    let best=null,bestCount=0,tied=false;
+    for(const [id,count] of counts){
+      if(count>bestCount){best=id;bestCount=count;tied=false;}
+      else if(count===bestCount)tied=true;
+    }
+    return !tied&&best?ids.find(id=>id.id===best):null;
+  }
   function cardIdentity(card){
     const bar=actionBar(card);
     // The analytics link belongs to the outer action row, even if a quote
@@ -840,10 +860,13 @@
     const times=[...card.querySelectorAll('time')].filter(t=>t.closest(TWEET)===card&&!withinQuote(t,card))
       .map(t=>identity(t.closest('a[href]')?.href)).filter(id=>id&&!id.viewer);
     const timed=uniqueIdentity(times);if(timed)return timed;
-    if(times.length)return null;
-    const links=[...card.querySelectorAll('a[href*="/status/"]')].filter(n=>n.closest(TWEET)===card&&!withinQuote(n,card))
+    if(times.length)return preferredIdentity(times);
+    // New X cards use timestamp and Views permalinks, and reused GIFs add a
+    // foreign /status/ source label. Identify the card by its own permalink
+    // and keep going when a second status ID is present.
+    const links=[...card.querySelectorAll('a[href*="/status/"]')].filter(n=>n.closest(TWEET)===card&&!withinQuote(n,card)&&!inMediaChrome(n,card))
       .map(n=>identity(n.href)).filter(id=>id&&!id.viewer);
-    return uniqueIdentity(links);
+    return preferredIdentity(links);
   }
   function tileOwned(tile,card,id){
     if(tile.closest(TWEET)!==card||withinQuote(tile,card))return false;
@@ -1037,20 +1060,13 @@
   function shareControl(bar){
     return [...bar.querySelectorAll('button,[role="button"],a')].find(n=>/share|分享/i.test(n.getAttribute('aria-label')||n.getAttribute('title')||''))||null;
   }
-  function nativeGap(bar,share){
-    const nodes=[...bar.querySelectorAll('button,a,[role="button"]')]
-      .filter(n=>!n.closest('.'+CLASS)&&n.getBoundingClientRect().width>0)
-      .map(n=>({n,r:n.getBoundingClientRect()}))
-      .sort((a,b)=>a.r.left-b.r.left);
-    const gaps=[];
-    for(let i=1;i<nodes.length;i++){
-      if(nodes[i].n===share||nodes[i-1].n===share)continue;
-      const gap=Math.round(nodes[i].r.left-nodes[i-1].r.right);
-      if(gap>=0&&gap<=48)gaps.push(gap);
-    }
-    if(!gaps.length)return 8;
-    gaps.sort((a,b)=>a-b);
-    return gaps[Math.floor(gaps.length/2)];
+  // Keep a small fixed gap. New X action rows use space-between, so the
+  // stretched Reply/Repost/Like distances are not the Share-to-download gap.
+  const ACTION_GAP=4;
+  function placeActionGroup(group,bar){
+    const share=shareControl(bar);
+    if(share)share.after(group);
+    else bar.appendChild(group);
   }
   // Match the Share control so GIF, current, and all stay the same size,
   // with the same gap from Share through the three download buttons.
@@ -1066,12 +1082,11 @@
       const sw=Math.round(shareSvg.getBoundingClientRect().width),sh=Math.round(shareSvg.getBoundingClientRect().height);
       if(sw>0&&sh>0)for(const svg of group.querySelectorAll('svg')){svg.style.width=sw+'px';svg.style.height=sh+'px';}
     }
-    const gap=nativeGap(bar,share);
-    group.style.gap=gap+'px';
+    group.style.gap=ACTION_GAP+'px';
     group.style.marginLeft='0px';
     for(let i=0;i<3;i++){
       const current=Math.round(group.getBoundingClientRect().left-share.getBoundingClientRect().right);
-      const delta=gap-current;
+      const delta=ACTION_GAP-current;
       if(!delta)break;
       group.style.marginLeft=((parseFloat(group.style.marginLeft)||0)+delta)+'px';
     }
@@ -1111,19 +1126,19 @@
     const entry=entries.get(card),bar=actionBar(card);
     if(!media.length){
       if(entry?.group.isConnected)return;
-      if(entry&&bar){bar.appendChild(entry.group);entry.host=bar;syncActionRow(entry.group,bar);}
+      if(entry&&bar){placeActionGroup(entry.group,bar);entry.host=bar;syncActionRow(entry.group,bar);}
       return;
     }
     if(!bar)return;
     if(entry&&entry.id===id.id){
-      if(entry.group.parentElement!==bar)bar.appendChild(entry.group);
+      if(entry.group.previousElementSibling!==shareControl(bar))placeActionGroup(entry.group,bar);
       entry.host=bar;entry.card=card;entry.count=media.length;
       syncGifButton(entry.group,timelineSnaps(card,id)[0]);
       syncActionRow(entry.group,bar);
       return;
     }
     const group=makeGroup(id,['current','all'],()=>timelineSnaps(card,id),card,valid,false);
-    bar.appendChild(group);syncActionRow(group,bar);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
+    placeActionGroup(group,bar);syncActionRow(group,bar);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
   }
   function activeViewer(id){
     const roots=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],[data-testid="swipe-to-dismiss"]')];
