@@ -1,4 +1,4 @@
-# Twitter Media Downloader 1.2.12
+# Twitter Media Downloader 1.2.13
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.13: restore syndication video lookup
+
+The action-row button stayed visible, but status-page video download failed. X's public `tweet-result` endpoint now returns 403 unless the request includes the embed signature parameters and `Origin: https://platform.twitter.com`. Timeline videos usually expose only a blob URL, so the direct DOM fallback could not supply an MP4. Lookup now sends those public embed parameters. The highest progressive MP4 is unchanged. No cookies, login headers, or new hosts. Viewer overlays are unchanged.
 
 ## 1.2.12: keep the action-row download button mounted
 

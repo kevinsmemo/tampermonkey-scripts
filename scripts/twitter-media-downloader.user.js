@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.12
+// @version      1.2.13
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.12', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.13', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -107,7 +107,7 @@
     if(snap.type==='video'&&snap.verified&&!snap.key&&!snap.poster&&record.total===1&&!record.missing&&record.files.length===1&&isVideo(record.files[0]))return record.files[0];
     return null;
   }
-  function request(url,host,type,maxBytes,timeout=18000,signal=null){
+  function request(url,host,type,maxBytes,timeout=18000,signal=null,headers=null){
     return new Promise((resolve,reject)=>{
       let handle,timer,done=false;
       const finish=(err,value)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',onabort);err?reject(Error(err)):resolve(value);};
@@ -117,7 +117,7 @@
       signal?.addEventListener('abort',onabort,{once:true});
       try{
         timer=setTimeout(()=>abort('timeout'),timeout);
-        handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,responseType:type,timeout,
+        handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,responseType:type,timeout,headers:headers||undefined,
           onprogress:e=>{if(e.loaded>maxBytes||e.lengthComputable&&e.total>maxBytes)abort('size-limit');},
           onload:r=>{
             if(r.status!==200)return finish('http-'+r.status);
@@ -129,6 +129,36 @@
       }catch(_){finish('request-error');}
     });
   }
+  // tweet-result now rejects the old token-only URL. The extra query values
+  // follow the public embed signature; Origin is the embed host, not a login.
+  function syndicationSignature(id){
+    let seed=9;
+    for(const c of String(id))seed=Math.imul(seed^c.charCodeAt(0),9**9);
+    seed^=seed>>>9;
+    const rand=()=>{
+      let h=seed+=0x6d2b79f5;
+      h=Math.imul(h^(h>>>15),h|1);
+      h^=h+Math.imul(h^(h>>>7),h|61);
+      return ((h^(h>>>14))>>>0)/2**32;
+    };
+    const byte=()=>Math.floor(rand()*256);
+    const range=(lo,hi)=>Number(((byte()*(hi-lo))/255+lo).toFixed(2));
+    const params={};
+    for(let i=0;i<range(4,10);i++){
+      const name=rand().toString(36).slice(2,8);
+      const digits=String(Number(id)*byte()).slice(-range(7,15)).split('e')[0]||'-1';
+      const reversed=[...digits].reverse().join('').replace(/0/g,'');
+      params[name]=(Number(reversed)*Math.PI).toString(36).replace('.','8');
+    }
+    return params;
+  }
+  function syndicationURL(id){
+    const token=((Number(id)/1e15)*Math.PI).toString(36).replace(/[0.]/g,'');
+    const url=new URL('https://cdn.syndication.twimg.com/tweet-result');
+    url.searchParams.set('id',id);url.searchParams.set('lang','en');url.searchParams.set('token',token);
+    for(const [name,value] of Object.entries(syndicationSignature(id)))url.searchParams.set(name,value);
+    return url.toString();
+  }
   async function fetchRecord(id){
     const key=id.id+':'+(id.user||'').toLowerCase(),now=Date.now();
     for(const [k,v] of cache)if(v.until<=now)cache.delete(k);
@@ -138,8 +168,7 @@
       try{
         // Public embed token calculation documented by react-tweet; no
         // authentication token or account information is read.
-        const token=((Number(id.id)/1e15)*Math.PI).toString(36).replace(/[0.]/g,'');
-        const raw=await request('https://cdn.syndication.twimg.com/tweet-result?id='+id.id+'&lang=en&token='+encodeURIComponent(token),'cdn.syndication.twimg.com','text',2*1024*1024);
+        const raw=await request(syndicationURL(id.id),'cdn.syndication.twimg.com','text',2*1024*1024,18000,null,{Origin:'https://platform.twitter.com'});
         const record=parseRecord(JSON.parse(raw),id);
         if(record?.files.length&&!record.missing){
           if(cache.size>=32)cache.delete(cache.keys().next().value);
