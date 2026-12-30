@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.15
+// @version      1.2.16
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.15', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.16', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -992,7 +992,7 @@
       log('gif',status);
       notify(status==='gif-cancelled'?'GIF 轉檔已取消':status==='gif-worker'?'GIF 背景編碼失敗；請重試或使用 MP4 下載鍵':/^gif-(?:encode|empty|frame-size)$/.test(status)?'GIF 影格編碼失敗；請使用 MP4 下載鍵':status==='gif-resolution-limit'?'GIF 原始解析度超出安全轉檔預算；未降低畫質，請使用 MP4 下載鍵':status==='gif-duration-or-size'||status==='size-limit'||status==='gif-output-limit'?'GIF 超出轉檔限制；請使用 MP4 下載鍵':'GIF 轉檔失敗；請使用 MP4 下載鍵');
     }finally{
-      gifJob=null;button.textContent='GIF';button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
+      gifJob=null;paintGif(button);
     }
   }
   async function act(event,id,mode,getSnaps,card,button,valid){
@@ -1030,6 +1030,52 @@
     finally{jobs.delete(key);button.disabled=false;}
   }
   const icon=(all)=>all?'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 16H6a4.5 4.5 0 0 1-.5-9A6.5 6.5 0 0 1 18 8a4 4 0 0 1 0 8h-1M12 11v10m-4-4 4 4 4-4"/></svg>':'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>';
+  const gifIcon='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5C3 4.119 4.12 3 5.5 3h13C19.88 3 21 4.119 21 5.5v13c0 1.381-1.12 2.5-2.5 2.5h-13C4.12 21 3 19.881 3 18.5v-13zM5.5 5c-.28 0-.5.224-.5.5v13c0 .276.22.5.5.5h13c.28 0 .5-.224.5-.5v-13c0-.276-.22-.5-.5-.5h-13zM18 10.711V9.25h-3.74v5.5h1.44v-1.719h1.7V11.57h-1.7v-.859H18zM11.79 9.25h1.44v5.5h-1.44v-5.5zm-3.07 1.375c.34 0 .77.172 1.02.43l1.03-.86c-.51-.601-1.28-.945-2.05-.945C7.19 9.25 6 10.453 6 12s1.19 2.75 2.72 2.75c.85 0 1.54-.344 2.05-.945v-2.149H8.38v1.032H9.4v.515c-.17.086-.42.172-.68.172-.76 0-1.36-.602-1.36-1.375 0-.688.6-1.375 1.36-1.375z"/></svg>';
+  function paintGif(button){
+    button.innerHTML=gifIcon;button.title='下載 GIF（轉檔）';button.setAttribute('aria-label',button.title);
+  }
+  function shareControl(bar){
+    return [...bar.querySelectorAll('button,[role="button"],a')].find(n=>/share|分享/i.test(n.getAttribute('aria-label')||n.getAttribute('title')||''))||null;
+  }
+  function nativeGap(bar,share){
+    const nodes=[...bar.querySelectorAll('button,a,[role="button"]')]
+      .filter(n=>!n.closest('.'+CLASS)&&n.getBoundingClientRect().width>0)
+      .map(n=>({n,r:n.getBoundingClientRect()}))
+      .sort((a,b)=>a.r.left-b.r.left);
+    const gaps=[];
+    for(let i=1;i<nodes.length;i++){
+      if(nodes[i].n===share||nodes[i-1].n===share)continue;
+      const gap=Math.round(nodes[i].r.left-nodes[i-1].r.right);
+      if(gap>=0&&gap<=48)gaps.push(gap);
+    }
+    if(!gaps.length)return 8;
+    gaps.sort((a,b)=>a-b);
+    return gaps[Math.floor(gaps.length/2)];
+  }
+  // Match the Share control so GIF, current, and all stay the same size,
+  // with the same gap from Share through the three download buttons.
+  function syncActionRow(group,bar){
+    if(!group||!bar||group.classList.contains(CLASS+'-overlay'))return;
+    const share=shareControl(bar);if(!share)return;
+    const sr=share.getBoundingClientRect();
+    if(sr.width<8||sr.height<8)return;
+    const w=Math.round(sr.width)+'px',h=Math.round(sr.height)+'px';
+    for(const b of group.querySelectorAll('button')){b.style.width=w;b.style.height=h;}
+    const shareSvg=share.querySelector('svg');
+    if(shareSvg){
+      const sw=Math.round(shareSvg.getBoundingClientRect().width),sh=Math.round(shareSvg.getBoundingClientRect().height);
+      if(sw>0&&sh>0)for(const svg of group.querySelectorAll('svg')){svg.style.width=sw+'px';svg.style.height=sh+'px';}
+    }
+    const gap=nativeGap(bar,share);
+    group.style.gap=gap+'px';
+    group.style.marginLeft='0px';
+    for(let i=0;i<3;i++){
+      const current=Math.round(group.getBoundingClientRect().left-share.getBoundingClientRect().right);
+      const delta=gap-current;
+      if(!delta)break;
+      group.style.marginLeft=((parseFloat(group.style.marginLeft)||0)+delta)+'px';
+    }
+  }
   const entries=new Map();let viewerEntry=null;
   function makeGroup(id,modes,getSnaps,card,valid,overlay){
     const group=document.createElement('span');group.className=CLASS+(overlay?' '+CLASS+'-overlay':' '+CLASS+'-actions');
@@ -1039,7 +1085,7 @@
       b.addEventListener('click',e=>act(e,id,mode,getSnaps,card,b,valid),true);group.appendChild(b);
     }
     if(modes.includes('current')){
-      const b=document.createElement('button');b.type='button';b.className=CLASS+'-gif';b.textContent='GIF';b.title='下載 GIF（轉檔）';b.setAttribute('aria-label',b.title);
+      const b=document.createElement('button');b.type='button';b.className=CLASS+'-gif';paintGif(b);
       b.addEventListener('click',e=>actGif(e,id,getSnaps,card,b,valid),true);
       group.insertBefore(b,group.firstChild);
       syncGifButton(group,getSnaps()[0]);
@@ -1065,7 +1111,7 @@
     const entry=entries.get(card),bar=actionBar(card);
     if(!media.length){
       if(entry?.group.isConnected)return;
-      if(entry&&bar){bar.appendChild(entry.group);entry.host=bar;}
+      if(entry&&bar){bar.appendChild(entry.group);entry.host=bar;syncActionRow(entry.group,bar);}
       return;
     }
     if(!bar)return;
@@ -1073,10 +1119,11 @@
       if(entry.group.parentElement!==bar)bar.appendChild(entry.group);
       entry.host=bar;entry.card=card;entry.count=media.length;
       syncGifButton(entry.group,timelineSnaps(card,id)[0]);
+      syncActionRow(entry.group,bar);
       return;
     }
     const group=makeGroup(id,['current','all'],()=>timelineSnaps(card,id),card,valid,false);
-    bar.appendChild(group);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
+    bar.appendChild(group);syncActionRow(group,bar);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
   }
   function activeViewer(id){
     const roots=[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],[data-testid="swipe-to-dismiss"]')];
@@ -1154,7 +1201,7 @@
   }
   function start(){
     const style=document.createElement('style');
-    style.textContent='.'+CLASS+'{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;line-height:1;flex-shrink:0}.'+CLASS+'-overlay{position:absolute;right:12px;top:12px;z-index:3;padding:3px;background:rgba(0,0,0,.55);border-radius:8px;color:white}.'+CLASS+' button{border:0;background:transparent;color:inherit;width:28px;height:28px;display:grid;place-items:center;cursor:pointer;padding:3px;border-radius:5px}.'+CLASS+' button.'+CLASS+'-gif{width:32px;font:600 11px system-ui}.'+CLASS+' button[hidden]{display:none}.'+CLASS+' button:hover{background:rgba(128,128,128,.25)}.'+CLASS+' button:disabled{opacity:.45;cursor:wait}.'+CLASS+' svg{width:22px;height:22px;pointer-events:none}.'+CLASS+'-actions{color:inherit}.'+CLASS+'-notice{position:fixed;bottom:18px;right:18px;z-index:2147483000;background:#202020;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;pointer-events:none;max-width:80vw}';
+    style.textContent='.'+CLASS+'{display:inline-flex;align-items:center;gap:4px;box-sizing:border-box;line-height:1;flex-shrink:0}.'+CLASS+'-overlay{position:absolute;right:12px;top:12px;z-index:3;padding:3px;background:rgba(0,0,0,.55);border-radius:8px;color:white}.'+CLASS+' button{border:0;background:transparent;color:inherit;width:28px;height:28px;display:grid;place-items:center;cursor:pointer;padding:3px;border-radius:5px}.'+CLASS+'-actions .'+CLASS+'-gif{color:#71767b}.'+CLASS+' button[hidden]{display:none}.'+CLASS+' button:hover{background:rgba(128,128,128,.25)}.'+CLASS+' button:disabled{opacity:.45;cursor:wait}.'+CLASS+' svg{width:22px;height:22px;pointer-events:none}.'+CLASS+'-actions{color:inherit}.'+CLASS+'-notice{position:fixed;bottom:18px;right:18px;z-index:2147483000;background:#202020;color:#fff;padding:10px 14px;border-radius:8px;font:13px system-ui;pointer-events:none;max-width:80vw}';
     document.head.appendChild(style);
     if(typeof IntersectionObserver==='function')observer=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting)pending.add(e.target);if(pending.size)schedule();},{rootMargin:'100% 0px'});
     discover(document);schedule();
