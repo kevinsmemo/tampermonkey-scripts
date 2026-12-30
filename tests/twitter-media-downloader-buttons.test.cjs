@@ -26,8 +26,20 @@ video,.poster{width:480px;height:270px;display:block}
 <script>
 window.GM_getValue=()=>({metadata:false,progress:false,debug:false});
 window.GM_setValue=()=>{};
-window.GM_download=o=>o.onload&&o.onload();
-window.GM_xmlhttpRequest=o=>o.onerror&&o.onerror();
+window.__downloads=[];
+window.GM_download=o=>{window.__downloads.push(o.url||o.name);o.onload&&o.onload();};
+window.GM_xmlhttpRequest=o=>{
+  const url=String(o.url||'');
+  if(url.includes('tweet-result')&&url.includes('3234567890123456789')){
+    const body=JSON.stringify({id_str:'3234567890123456789',user:{screen_name:'test'},created_at:'2026-12-29T20:25:22.000Z',text:'photos',mediaDetails:[
+      {type:'photo',media_url_https:'https://pbs.twimg.com/media/aaa?format=jpg&name=small'},
+      {type:'photo',media_url_https:'https://pbs.twimg.com/media/bbb?format=jpg&name=small'}
+    ]});
+    o.onload&&o.onload({status:200,finalUrl:url,responseText:body});
+    return;
+  }
+  o.onerror&&o.onerror();
+};
 window.GM_registerMenuCommand=()=>{};
 function fakeImg(src){
   const img=document.createElement('img');
@@ -67,6 +79,35 @@ function mountBar(article,id){
   share.setAttribute('aria-label','Share post');bar.appendChild(share);
   article.appendChild(bar);
 }
+function fakePhoto(key){
+  const img=document.createElement('img');
+  img.src='https://pbs.twimg.com/media/'+key+'?format=jpg&name=small';
+  Object.defineProperty(img,'complete',{configurable:true,get(){return true;}});
+  Object.defineProperty(img,'naturalWidth',{configurable:true,get(){return 400;}});
+  Object.defineProperty(img,'naturalHeight',{configurable:true,get(){return 300;}});
+  return img;
+}
+function makePhotoTweet(id){
+  const article=document.createElement('article');
+  article.setAttribute('data-testid','tweet');
+  article.setAttribute('role','article');
+  const permalink=document.createElement('a');
+  permalink.href='https://x.com/test/status/'+id;
+  permalink.appendChild(document.createElement('time'));
+  article.appendChild(permalink);
+  const row=document.createElement('div');
+  row.style.display='flex';
+  for(const [key,left] of [['aaa','-220px'],['bbb','0px']]){
+    const photo=document.createElement('div');
+    photo.setAttribute('data-testid','tweetPhoto');
+    photo.style.cssText='position:relative;width:200px;height:160px;margin-left:'+left;
+    photo.appendChild(fakePhoto(key));
+    row.appendChild(photo);
+  }
+  article.appendChild(row);
+  mountBar(article,id);
+  return article;
+}
 function makeTweet(id,opts={}){
   const article=document.createElement('article');
   article.setAttribute('data-testid','tweet');
@@ -95,12 +136,14 @@ function snapshot(){
     overlays:document.querySelectorAll('.kevin-xmd-overlay').length,
     actions:document.querySelectorAll('.kevin-xmd-actions').length,
     downloadButtons:[...document.querySelectorAll('.kevin-xmd button')].filter(b=>/下載/.test(b.title||'')).length,
+    titles:[...document.querySelectorAll('.kevin-xmd-actions button')].filter(b=>!b.hidden).map(b=>b.title),
     sameNode:window.__control?document.querySelector('.kevin-xmd-actions')===window.__control:false,
     placements:groups.map(g=>({
       overlay:g.classList.contains('kevin-xmd-overlay'),
       actions:g.classList.contains('kevin-xmd-actions'),
       parent:g.parentElement&&(g.parentElement.getAttribute('data-testid')||g.parentElement.getAttribute('role')||g.parentElement.className)
-    }))
+    })),
+    downloads:window.__downloads.slice()
   };
 }
 window.__run=async function(script){
@@ -153,6 +196,19 @@ window.__run=async function(script){
   const fallback=makeTweet('2234567890123456789',{staticPlayer:true});
   document.getElementById('timeline').appendChild(fallback);
   await record('fallback-static-player');
+  document.getElementById('timeline').innerHTML='';
+  window.__downloads=[];
+  await wait(200);
+  const photos=makePhotoTweet('3234567890123456789');
+  document.getElementById('timeline').appendChild(photos);
+  await record('multi-photo');
+  photos.querySelector('.kevin-xmd-actions button[title="下載當前媒體"]').click();
+  for(let i=0;i<20&&window.__downloads.length<1;i++)await wait(50);
+  await record('multi-photo-current');
+  window.__downloads=[];
+  photos.querySelector('.kevin-xmd-actions button[title="下載此貼文全部媒體"]').click();
+  for(let i=0;i<20&&window.__downloads.length<2;i++)await wait(50);
+  await record('multi-photo-all');
   return steps;
 };
 </script></body></html>`;
@@ -200,10 +256,11 @@ async function waitChrome(port){
     if(evaluated.exceptionDetails)throw new Error(evaluated.exceptionDetails.text+' '+JSON.stringify(evaluated.exceptionDetails.exception||{}));
     const steps=evaluated.result.value;
     const byName=Object.fromEntries(steps.map(s=>[s.name,s]));
-    const oneVisible=step=>step.total===1&&step.downloadButtons>=1;
-    const onActionRow=step=>oneVisible(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&p.parent==='group');
+    const oneVisible=step=>step.total===1&&step.downloadButtons>=2;
+    const pair=step=>step.titles.includes('下載當前媒體')&&step.titles.includes('下載此貼文全部媒體');
+    const onActionRow=step=>oneVisible(step)&&pair(step)&&step.overlays===0&&step.actions===1&&step.placements.every(p=>p.actions&&p.parent==='group');
     const staysMounted=step=>onActionRow(step)&&step.sameNode;
-    check(onActionRow(byName.initial),'single-video tweet shows exactly one download control beside Share');
+    check(onActionRow(byName.initial),'single-video tweet shows current and all download buttons beside Share');
     check(byName.initial.overlays===0,'timeline control is not placed on the video');
     check(staysMounted(byName['player-replaced-immediate']),'player re-render leaves the same action-row control mounted');
     check(staysMounted(byName['player-replaced']),'download control stays beside Share after the video player is replaced');
@@ -217,6 +274,9 @@ async function waitChrome(port){
     check(byName['full-rerender-immediate'].overlays===0&&byName['full-rerender-immediate'].total<=1,'full tweet re-render does not spawn a video overlay');
     check(onActionRow(byName['full-rerender-microtask'])&&onActionRow(byName['full-rerender']),'download control returns beside Share after player and action row are both replaced');
     check(onActionRow(byName['fallback-static-player']),'static video still uses the action-row control beside Share');
+    check(onActionRow(byName['multi-photo']),'multi-photo tweet shows current and all download buttons beside Share');
+    check(byName['multi-photo-current'].downloads.length===1&&/media\/bbb/.test(byName['multi-photo-current'].downloads[0]),'current download saves the visible photo');
+    check(byName['multi-photo-all'].downloads.length===2&&byName['multi-photo-all'].downloads.some(u=>/media\/aaa/.test(u))&&byName['multi-photo-all'].downloads.some(u=>/media\/bbb/.test(u)),'all download saves every photo on the post');
     ws.close();
     console.log(n+' button lifecycle checks passed');
   }finally{

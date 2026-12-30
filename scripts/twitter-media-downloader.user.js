@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitter Media Downloader
 // @namespace    https://github.com/kevinsmemo/tampermonkey-scripts
-// @version      1.2.13
+// @version      1.2.14
 // @description  Download original X/Twitter photos and available MP4 videos, locally and on demand.
 // @match        https://x.com/*
 // @match        https://www.x.com/*
@@ -22,7 +22,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION='1.2.13', CLASS='kevin-xmd', LIMIT=64*1024*1024;
+  const VERSION='1.2.14', CLASS='kevin-xmd', LIMIT=64*1024*1024;
   const TWEET='article[data-testid="tweet"],[data-testid="tweet"][role="article"],article[role="article"],article';
   // Ignore obsolete GIF preferences; only the explicit GIF button converts.
   const prefs=()=>({metadata:true,progress:true,debug:false,...(()=>{
@@ -877,6 +877,19 @@
     // Prefer the actual photo link/player wrapper, not its inner image.
     return all.filter(t=>!all.some(p=>p!==t&&p.contains(t)));
   }
+  function visibleArea(tile){
+    const r=tile.getBoundingClientRect();
+    return Math.max(0,Math.min(r.right,innerWidth)-Math.max(r.left,0))*Math.max(0,Math.min(r.bottom,innerHeight)-Math.max(r.top,0));
+  }
+  function visibleTile(card,id){
+    const media=tiles(card,id);if(!media.length)return null;
+    return media.slice().sort((a,b)=>visibleArea(b)-visibleArea(a)||0)[0];
+  }
+  function timelineSnaps(card,id){
+    const media=tiles(card,id),current=visibleTile(card,id);
+    const ordered=current?[current,...media.filter(t=>t!==current)]:media;
+    return ordered.map(t=>snapshot(t,tileOwned(t,card,id))).filter(Boolean);
+  }
   function sameBox(a,b){
     return Math.abs(a.left-b.left)<4&&Math.abs(a.top-b.top)<4&&Math.abs(a.right-b.right)<4&&Math.abs(a.bottom-b.bottom)<4;
   }
@@ -1038,13 +1051,10 @@
     if(entry&&entry.id===id.id){
       if(entry.group.parentElement!==bar)bar.appendChild(entry.group);
       entry.host=bar;entry.card=card;entry.count=media.length;
-      if(media.length===1)syncGifButton(entry.group,snapshot(media[0],true));
+      syncGifButton(entry.group,timelineSnaps(card,id)[0]);
       return;
     }
-    const single=media.length===1;
-    const group=single
-      ?makeGroup(id,['current'],()=>{const tile=tiles(card,id)[0];return tile?[snapshot(tile,tileOwned(tile,card,id))]:[];},card,valid,false)
-      :makeGroup(id,['all'],()=>tiles(card,id).map(t=>snapshot(t,true)),card,valid,false);
+    const group=makeGroup(id,['current','all'],()=>timelineSnaps(card,id),card,valid,false);
     bar.appendChild(group);entries.set(card,{id:id.id,group,host:bar,card,count:media.length});
   }
   function activeViewer(id){
