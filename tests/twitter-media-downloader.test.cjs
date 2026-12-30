@@ -70,7 +70,8 @@ const animated=a.parseRecord({...raw,mediaDetails:[{type:'animated_gif',video_in
 check(animated.files[0].url===v2&&a.filename(animated,animated.files[0]).endsWith('.mp4'),'animated GIF selects highest bitrate and MP4 filename');
 check(a.photo('https://pbs.twimg.com/media/original.gif')?.ext==='gif','native GIF image unchanged');
 check(source.includes("if(await save(record,files[i]))embedded++"),'single and all downloads share direct save path');
-check(source.includes("// @version      1.2.13")&&source.includes("const VERSION='1.2.13'"),'version consistent');
+check(source.includes("// @version      1.2.14")&&source.includes("const VERSION='1.2.14'"),'version consistent');
+check(/makeGroup\(id,\['current','all'\]/.test(source)&&source.includes('function visibleTile('),'timeline action row offers current and all downloads');
 check(source.includes('https://platform.twitter.com')&&/function syndicationSignature\(/.test(source),'syndication lookup sends the embed origin and tweet signature');
 const kings=a.identity('https://x.com/KingsShowYoo/status/2138008496797057486');
 const kingsPoster='https://pbs.twimg.com/amplify_video_thumb/2138007928984756224/img/Km7GTwuztVcW84b3.jpg';
@@ -294,6 +295,8 @@ const ordinary=ui.makeGroup(id,['current'],()=>[{type:'video',verified:true,url:
 check(ordinary.children[0].hidden&&ordinary.children[1].title==='下載當前媒體','ordinary video still hides GIF');
 const all=ui.makeGroup(id,['all'],()=>[gs],null,()=>true,false);
 check(all.children.length===1&&all.children[0].title==='下載此貼文全部媒體','all-only action unchanged');
+const timeline=ui.makeGroup(id,['current','all'],()=>[{type:'photo',verified:true,url:p}],null,()=>true,false);
+check(timeline.children.filter(b=>!b.hidden).map(b=>b.title).join('|')==='下載當前媒體|下載此貼文全部媒體','timeline action row current then all');
 // Delta frames: decode and composite the whole GIF, then require every displayed frame
 // to equal the full-frame quantized image (palette[indices]) pixel for pixel.
 function compositeGif(bytes){

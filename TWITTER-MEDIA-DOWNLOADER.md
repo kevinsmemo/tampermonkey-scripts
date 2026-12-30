@@ -1,8 +1,8 @@
-# Twitter Media Downloader 1.2.13
+# Twitter Media Downloader 1.2.14
 
 Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on Meta Media Downloader.
 
-- Timeline: one download control per tweet, fixed on the action row beside Share. Single-media tweets use current download, plus GIF when applicable. Multi-media tweets download media belonging to the exact tweet. Known ordinary videos and photos hide GIF.
+- Timeline: two download buttons per tweet, fixed on the action row beside Share. Current download saves the most visible photo or video. All download saves every attachment on that post. GIF stays available for the current video when applicable. Known ordinary videos and photos hide GIF.
 - The timeline control is not placed on the video. X replaces the player subtree, which made a top-right overlay vanish and return.
 - Photo/video viewer: current, optional GIF, and all controls when the active media and a safe host can be identified.
 - Original photos use the X image CDN's name=orig parameter. Video/GIF uses the highest available progressive MP4 bitrate; animated GIFs are saved as the available MP4 without re-encoding.
@@ -12,6 +12,10 @@ Standalone Tampermonkey userscript for x.com and twitter.com. No dependency on M
 - Incremental DOM discovery, native CSS anchor, no modification to the site's positioning or layout styles; if no safe host exists the thumbnail control is omitted. No backdrop blur.
 - Settings and bounded stage/status diagnostics through the Tampermonkey menu.
 - Synthetic regression tests cover media selection, direct MP4 downloads, metadata fallback and legacy preference handling. Real X browser layout, endpoint availability and actual media download have not been verified.
+
+## 1.2.14: current and all action-row buttons
+
+The timeline action row now matches the Instagram pair: download current saves the most visible photo or video, and download all saves every attachment on that post. Both buttons stay on the action row beside Share, reuse the same mounted control across re-renders, and are not placed on the video. Existing current-versus-all download matching is unchanged. Viewer controls are unchanged. No new permissions.
 
 ## 1.2.13: restore syndication video lookup
 
