@@ -49,7 +49,7 @@ check(combined.includes("CLASS+'-home-feed'")&&combined.includes('tm-threads-hom
 check(!meta.includes('tm-threads-home-feed')&&!meta.includes("CLASS+'-home-feed'"),'published Meta script keeps its original button placement');
 check(combined.includes(".'+CLASS+'-story-inset{position:fixed!important")&&combined.includes('function storyInsetPosition'),'Stories keep the current inset placement');
 check(combined.includes(".'+CLASS+'-media-overlay{position:absolute!important;top:12px;right:12px"),'opened Instagram posts keep the top-right overlay');
-check(combined.includes('Threads can paint a page-level layout wrapper above the post'),'Threads page overlays still count as the media hit');
+check(combined.includes('including opened posts, uses the action-row buttons.'),'opened Threads posts use the action-row buttons');
 check(combined.includes("GM_setValue('xmd-settings'")&&combined.includes("SETTINGS_KEY='mmd-settings-v1'"),'keeps separate Twitter and Meta storage keys');
 check(twitter.split('// ==/UserScript==')[1].trim()===combined.slice(combined.indexOf('    const bootTwitter=()=>{')+'    const bootTwitter=()=>{'.length,combined.indexOf('    };\n    // Twitter Media Downloader 1.2.18')).trim(),'Twitter body is copied unchanged');
 

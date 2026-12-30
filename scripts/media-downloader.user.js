@@ -3009,7 +3009,9 @@
   const threadsHomeFeedEntries=new Map();
   function threadsHomeFeedBrowsing(){
     const path=(location.pathname||'/').replace(/\/+$/,'')||'/';
-    return path==='/';
+    // Keep the fullscreen media viewer on its own controls. Every other
+    // Threads post card, including opened posts, uses the action-row buttons.
+    return !/\/post\/[A-Za-z0-9_-]+\/media$/.test(path);
   }
   function clearThreadsHomeFeed(){
     for(const entry of threadsHomeFeedEntries.values())entry.group.remove();

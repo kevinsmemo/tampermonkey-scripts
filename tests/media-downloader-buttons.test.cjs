@@ -115,6 +115,7 @@ video{display:block;width:480px;height:360px;background:#111}
 .player,.overlay{position:absolute;inset:0}
 .overlay{z-index:2}
 .page-layer{position:fixed;inset:0;z-index:1}
+.card button{width:36px;height:36px;margin-top:8px}
 </style></head><body>
 <div class="page-layer"></div>
 <div class="card">
@@ -385,8 +386,7 @@ async function waitChrome(port){
     })()`,awaitPromise:true,returnByValue:true});
     if(thProfileEval.exceptionDetails)throw new Error(thProfileEval.exceptionDetails.text+' '+JSON.stringify(thProfileEval.exceptionDetails.exception||{}));
     const thProfile=thProfileEval.result.value;
-    check(thProfile.path==='/@nasa'&&thProfile.home===0,'Threads profile does not use home-feed buttons');
-    check(thProfile.thumbs>=1,'Threads profile keeps the current thumbnail buttons');
+    check(thProfile.path==='/@nasa'&&thProfile.home>=1&&thProfile.thumbs===0,'Threads profile puts download buttons on the action row');
 
     await send('Page.navigate',{url:'https://www.threads.com:'+sitePort+'/@nasa/post/ABC123xyz'});
     await new Promise(r=>setTimeout(r,400));
@@ -396,7 +396,9 @@ async function waitChrome(port){
       document.body.appendChild(s);
       return new Promise(resolve=>setTimeout(()=>{
         const video=document.querySelector('video');
-        const group=document.querySelector('.tm-threads-media-thumb');
+        const group=document.querySelector('.tm-threads-home-feed');
+        const like=document.querySelector('[aria-label="Like"]');
+        const icon=group&&group.querySelector('svg');
         const box=el=>{if(!el)return null;const r=el.getBoundingClientRect();return {top:Math.round(r.top),bottom:Math.round(r.bottom),left:Math.round(r.left),right:Math.round(r.right),w:Math.round(r.width),h:Math.round(r.height)};};
         resolve({
           path:location.pathname,
@@ -404,16 +406,19 @@ async function waitChrome(port){
           thumbs:document.querySelectorAll('.tm-threads-media-thumb').length,
           hidden:!!(group&&group.hidden),
           ready:!!(video&&video.readyState>=1&&video.videoWidth>0),
-          group:box(group),video:box(video)
+          titles:group?[...group.querySelectorAll('button')].map(b=>b.title):[],
+          group:box(group),video:box(video),like:box(like),icon:box(icon)
         });
       },1200));
     })()`,awaitPromise:true,returnByValue:true});
     if(thPostEval.exceptionDetails)throw new Error(thPostEval.exceptionDetails.text+' '+JSON.stringify(thPostEval.exceptionDetails.exception||{}));
     const thPost=thPostEval.result.value;
-    check(thPost.path==='/@nasa/post/ABC123xyz'&&thPost.home===0,'opened Threads posts do not use home-feed buttons');
+    check(thPost.path==='/@nasa/post/ABC123xyz'&&thPost.home===1&&thPost.thumbs===0,'opened Threads posts put download buttons on the action row');
     check(thPost.ready,'opened Threads video fixture is ready');
-    check(thPost.thumbs>=1&&!thPost.hidden&&thPost.group&&thPost.group.w>0,'opened Threads video posts keep a visible media download button');
-    check(thPost.group&&thPost.video&&thPost.group.top<thPost.video.bottom&&thPost.group.right<=thPost.video.right+8,'opened Threads video buttons stay on the media');
+    check(thPost.titles.join('|')==='下載當前圖片／影片|下載此貼文全部圖片／影片','opened Threads posts keep current and all buttons');
+    check(thPost.group&&thPost.video&&!thPost.hidden&&thPost.group.top>=thPost.video.bottom,'opened Threads video buttons stay off the media');
+    check(thPost.group&&thPost.like&&Math.abs((thPost.group.top+thPost.group.h/2)-(thPost.like.top+thPost.like.h/2))<=2,'opened Threads buttons align with the action icons');
+    check(thPost.icon&&thPost.icon.w===20&&thPost.icon.h===20,'opened Threads icons match the 20px action icons');
     ws.close();
     console.log(n+' combined button checks passed');
   }finally{
